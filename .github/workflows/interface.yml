@@ -83,3 +83,34 @@ jobs:
           path: "*.png"
           if-no-files-found: ignore
           retention-days: 14
+
+  # Telechargeable sans compte GitHub, toujours a la meme adresse :
+  # /releases/download/maquette/Mail.exe
+  publier:
+    needs: windows
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: 0.1.${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: recu
+          merge-multiple: true
+      - name: Replace the files of the release
+        run: |
+          set -euo pipefail
+          find recu -type f
+          mkdir pub
+          find recu -name '*.exe' -exec cp {} pub/Mail.exe \;
+          find recu -name '*.png' -exec cp {} pub/ \;
+          notes="Version $VERSION. La fenetre de l'appli, avec des mails inventes : elle ne se connecte a rien et n'envoie rien. Telecharger Mail.exe et l'ouvrir, sans installation. Les images montrent l'appli ouverte sous Windows par GitHub."
+          gh release view maquette > /dev/null 2>&1 ||
+            gh release create maquette --prerelease --target "$GITHUB_SHA" --title "Maquette" --notes "$notes"
+          gh release edit maquette --prerelease --title "Maquette $VERSION" --notes "$notes"
+          gh release upload maquette pub/* --clobber
