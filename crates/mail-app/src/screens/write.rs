@@ -5,7 +5,7 @@ use crate::{
     with,
 };
 use zgx::{
-    compose::prelude::*,
+    compose::{menu, menu_item, prelude::*},
     input::{EventContext, InputEvent, Key},
     reactive::Signal,
     scene::Insets,
@@ -96,8 +96,45 @@ fn content(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .items_stretch()
         .on_event(keys_down)
         .child(top)
+        .when(app.several(), |view| view.child(line("De", sender(app, writing))))
         .child(line("À", to))
         .child(line("Objet", subject))
         .child(body)
         .child(bottom)
+}
+
+/// The address it leaves from, and the way to take another. An answer leaves
+/// from the one that has the mail.
+fn sender(app: &App, writing: &Writing) -> View {
+    let from = writing.from.clone();
+    let address = with!([app, from] move || {
+        let line = app.lines.iter().find(|line| line.number == from.get());
+        line.map(|line| line.owner.address.clone()).unwrap_or_default()
+    });
+    let address = text_signal(address).text_size(14.);
+    if writing.is_answer() {
+        return filling(address);
+    }
+    let app = app.clone();
+    component(move |cx| {
+        let open = cx.state(false);
+        let anchor = plain("Choisir l'adresse d'envoi")
+            .gap(6.)
+            .items_center()
+            .child(address)
+            .child(icon(Icon::Down, 14., MUTED))
+            .on_click(on_or_off(&open));
+        let choice = |line: &std::rc::Rc<crate::app::Line>| {
+            let number = line.number;
+            menu_item(line.owner.address.clone()).on_click(with!([from] move || {
+                from.set(number);
+            }))
+        };
+        menu("Adresse d'envoi", open, anchor)
+            .bg(BACKGROUND)
+            .border_1()
+            .border_color(EDGE)
+            .rounded(8.)
+            .children(app.lines.iter().map(choice).collect::<Vec<_>>())
+    })
 }

@@ -1,10 +1,26 @@
 //! Ce que la fenêtre demande à une boîte mail, sans savoir d'où viennent les
 //! mails. `mail_store::Store` y répond avec une vraie boîte, `demo::Demo` avec de
 //! faux mails.
+pub mod accounts;
 pub mod demo;
 pub mod text;
 
-use std::{fmt, sync::Arc};
+pub use accounts::Accounts;
+
+use std::{collections::HashSet, fmt, sync::Arc};
+
+/// A mail among those of every account.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MailId {
+    /// The number of its account.
+    pub account: u32,
+    /// Its id there.
+    pub local: String,
+}
+
+/// The addresses, in lower case, whose mails stay out of the inbox. They are
+/// put aside on this computer alone: nothing moves on the server.
+pub type Blocked = HashSet<String>;
 
 /// What a folder is for. Their names and ids belong to the account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -33,7 +49,7 @@ pub struct Person {
 /// A mail as a list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Summary {
-    pub id: String,
+    pub id: MailId,
     pub folder: Role,
     pub from: Person,
     pub to: String,
@@ -47,10 +63,27 @@ pub struct Summary {
     pub attached: bool,
 }
 
+impl Summary {
+    /// Whether it would be in the inbox, had its sender not been blocked.
+    pub fn is_blocked(&self, blocked: &Blocked) -> bool {
+        self.folder == Role::Inbox && !blocked.is_empty() && blocked.contains(&self.from.address.to_lowercase())
+    }
+
+    pub fn is_in(&self, place: Place, blocked: &Blocked) -> bool {
+        let apart = || matches!(self.folder, Role::Trash | Role::Spam) || self.is_blocked(blocked);
+        match place {
+            Place::Folder(role) => self.folder == role && !self.is_blocked(blocked),
+            Place::Blocked => self.is_blocked(blocked),
+            Place::Starred => self.starred && !apart(),
+            Place::Everywhere => !apart(),
+        }
+    }
+}
+
 /// A mail as it is read. What changes about it is in its `Summary`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
-    pub id: String,
+    pub id: MailId,
     pub folder: Role,
     pub from: Person,
     pub to: String,
@@ -72,7 +105,7 @@ pub struct Draft {
     pub subject: String,
     pub body: String,
     /// The mail it answers.
-    pub answers: Option<String>,
+    pub answers: Option<MailId>,
 }
 
 impl Draft {
@@ -81,12 +114,16 @@ impl Draft {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where to look. The trash, the spam and the blocked mails are apart: only
+/// their own places show them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Place {
     Folder(Role),
-    /// The starred ones of every folder but the trash and the spam.
+    /// The received mails whose sender is blocked.
+    Blocked,
+    /// The starred ones of every folder.
     Starred,
-    /// Every folder but the trash and the spam.
+    /// Every folder.
     Everywhere,
 }
 
@@ -97,7 +134,8 @@ pub struct Query {
     pub text: String,
     pub unread_only: bool,
     /// Listed even once read: the mail open must not leave under the reader.
-    pub keep: Option<String>,
+    pub keep: Option<MailId>,
+    pub blocked: Arc<Blocked>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,9 +148,9 @@ pub enum Change {
 /// How a mail was before a change, for `Mailbox::undo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Before {
-    pub id: String,
+    pub id: MailId,
     /// Its id since the change: a mail moved may take another.
-    pub now: String,
+    pub now: MailId,
     pub folder: Role,
     pub seen: bool,
     pub starred: bool,
@@ -166,12 +204,15 @@ pub struct Exchange {
     pub blocked: bool,
 }
 
-/// One account. These calls may read the disk: never on the interface's
+/// One account, which knows its mails by their local ids. These calls may read the disk: never on the interface's
 /// thread.
 pub trait Mailbox: Send + Sync {
+    /// The one that tells it from the other accounts.
+    fn number(&self) -> u32;
     /// Whose mails these are.
     fn owner(&self) -> Person;
-    fn folders(&self) -> Result<Vec<Folder>, Error>;
+    /// The inbox is counted without the blocked mails.
+    fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error>;
     /// The latest first.
     fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error>;
     fn read(&self, id: &str) -> Result<Message, Error>;

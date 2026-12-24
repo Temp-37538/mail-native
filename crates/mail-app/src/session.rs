@@ -1,7 +1,10 @@
-//! Whether there is an account, and the passage from one state to the other.
-use crate::app::{App, Exits, Peek};
-use mail_data::{Error, Mailbox};
-use mail_store::{Account, Home, Store};
+//! The accounts there are, and the passage from one state to the other.
+use crate::{
+    app::{App, Exits, Peek},
+    layout::Layout,
+};
+use mail_data::{Accounts, Error, Mailbox};
+use mail_store::{Account, Home, Homes, Store};
 use std::{
     cell::RefCell,
     ops::Deref,
@@ -46,7 +49,11 @@ impl PartialEq for Stage {
 }
 
 pub struct Shared {
-    home: Home,
+    homes: Homes,
+    /// Those connected, in the order of their numbers.
+    stores: RefCell<Vec<Arc<Store>>>,
+    /// The mails, while an account is being connected too.
+    mails: RefCell<Option<App>>,
     runtime: Runtime,
     pub tasks: TaskSpawner,
     worker: BackgroundPool,
@@ -74,8 +81,8 @@ impl Deref for Session {
 }
 
 impl Session {
-    /// Goes on with the account of the last time, if there is one.
-    pub fn new(home: Home, runtime: &Runtime, tasks: &TaskSpawner) -> Result<Self, String> {
+    /// Goes on with the accounts of the last time, if there are any.
+    pub fn new(homes: Homes, runtime: &Runtime, tasks: &TaskSpawner) -> Result<Self, String> {
         let r = runtime;
         let session = Self(Rc::new(Shared {
             runtime: r.clone(),
@@ -89,11 +96,28 @@ impl Session {
             page: r.signal(None),
             given_up: RefCell::default(),
             problem: r.signal(None),
-            home,
+            homes,
+            stores: RefCell::default(),
+            mails: RefCell::default(),
         }));
-        if let Some(account) = Account::saved(&session.home) {
-            session.remember(&account);
-            session.open(Store::open(session.home.clone(), account));
+        let mut failures = Vec::new();
+        for (home, account) in session.homes.saved() {
+            let address = account.address.clone();
+            match Store::open(home, account) {
+                Ok(store) => session.stores.borrow_mut().push(Arc::new(store)),
+                Err(error) => failures.push(format!("{address} : {error}")),
+            }
+        }
+        let none = session.stores.borrow().is_empty();
+        match failures.is_empty() {
+            false if none => {
+                session.stage.set(Stage::Stopped(failures.join("\n")));
+            }
+            _ => session.show_mails(),
+        }
+        // One that does not open leaves the others working.
+        if let Some(app) = &*session.mails.borrow() {
+            failures.into_iter().for_each(|failure| app.missing(failure));
         }
         Ok(session)
     }
@@ -109,19 +133,63 @@ impl Session {
         self.address.set(account.address.clone());
     }
 
-    fn open(&self, store: Result<Store, Error>) {
-        let app = store.map_err(|error| error.to_string()).and_then(|store| {
-            let store = Arc::new(store);
-            let (again, session, leaving) = (self.clone(), self.clone(), store.clone());
-            let exits = Exits {
-                sign_in: Rc::new(move || {
-                    again.stage.set(Stage::Connect);
-                }),
-                leave: Rc::new(move || session.leave(leaving.clone())),
-            };
-            App::new(store as Arc<dyn Mailbox>, &self.runtime, &self.tasks, exits)
-        });
+    /// Shows the mails of the accounts there are now, or asks for a first one.
+    fn show_mails(&self) {
+        if let Some(before) = self.mails.take() {
+            before.stop();
+        }
+        if let Err(error) = self.homes.write_agents() {
+            self.problem.set(Some(error.to_string()));
+        }
+        let boxes: Vec<_> = self.stores.borrow().iter().map(|store| store.clone() as Arc<dyn Mailbox>).collect();
+        if boxes.is_empty() {
+            self.stage.set(Stage::Connect);
+            return;
+        }
+        let [adding, again, leaving] = [self.clone(), self.clone(), self.clone()];
+        let exits = Exits {
+            add: Rc::new(move || adding.ask_for_another()),
+            sign_in: Rc::new(move |number| again.sign_in(number)),
+            leave: Rc::new(move |number| leaving.leave(number)),
+        };
+        let data = &self.homes.data;
+        let layout = Layout::open(Some(data.join("barre.txt")), &self.runtime);
+        let app = Accounts::new(boxes, Some(data.join("bloques.txt")))
+            .map_err(|error| error.to_string())
+            .and_then(|accounts| App::new(accounts, layout, &self.runtime, &self.tasks, exits));
+        self.mails.replace(app.as_ref().ok().cloned());
         self.stage.set(app.map_or_else(Stage::Stopped, Stage::Mails));
+    }
+
+    /// Whether there are mails to go back to.
+    pub fn has_mails(&self) -> bool {
+        self.mails.borrow().is_some()
+    }
+
+    pub fn back_to_mails(&self) {
+        self.choose(None);
+        self.password.set(String::new());
+        if let Some(app) = self.mails.borrow().clone() {
+            self.stage.set(Stage::Mails(app));
+        }
+    }
+
+    fn ask_for_another(&self) {
+        self.choose(None);
+        self.address.set(String::new());
+        self.password.set(String::new());
+        self.stage.set(Stage::Connect);
+    }
+
+    fn store(&self, number: u32) -> Option<Arc<Store>> {
+        self.stores.borrow().iter().find(|store| store.number() == number).cloned()
+    }
+
+    fn sign_in(&self, number: u32) {
+        let Some(store) = self.store(number) else { return };
+        self.problem.set(None);
+        self.remember(&store.account());
+        self.stage.set(Stage::Connect);
     }
 
     /// Goes to the choice of a service, or to what the one chosen needs.
@@ -138,29 +206,53 @@ impl Session {
         }
         self.service.set(Some(service));
         let (address, password) = (self.address.get_untracked(), self.password.get_untracked());
+        // One already here keeps its place and its mails.
+        let typed = address.trim().to_lowercase();
+        let known = self.stores.borrow().iter().find(|store| store.account().address == typed).cloned();
+        let same = |store: &Arc<Store>| match service {
+            Service::Google => store.account().is_gmail(),
+            Service::Microsoft => store.account().is_outlook(),
+        };
+        if known.as_ref().is_some_and(|store| !same(store)) {
+            self.problem.set(Some("Cette adresse est déjà dans l'appli, avec l'autre service.".into()));
+            return;
+        }
         self.busy.set(true);
         self.problem.set(None);
         let given_up = Arc::new(AtomicBool::new(false));
         self.given_up.replace(given_up.clone());
         let page = Arc::new(Mutex::new(None));
         self.show(page.clone(), given_up.clone());
-        let home = self.home.clone();
+        let homes = self.homes.clone();
         self.work(
             move || {
                 let open = |url: &str| *page.lock().unwrap() = Some(url.to_owned());
-                let account = match service {
-                    Service::Google => Account::connect_google(&home, &address, &password)?,
-                    Service::Microsoft => Account::connect_outlook(&home, &address, open, &given_up)?,
+                let connect = |home: &Home| match service {
+                    Service::Google => Account::connect_google(home, &address, &password),
+                    Service::Microsoft => Account::connect_outlook(home, &address, open, &given_up),
                 };
-                Ok((account.clone(), Store::open(home, account)?))
+                match known {
+                    Some(store) => store.renew(connect).map(|()| store),
+                    None => {
+                        let home = homes.free();
+                        let account = connect(&home)?;
+                        Store::open(home, account).map(Arc::new)
+                    }
+                }
             },
             |session, store| {
                 let given_up = session.given_up.borrow().swap(true, Ordering::Relaxed);
                 session.page.set(None);
                 match store {
-                    Ok((account, store)) => {
-                        session.remember(&account);
-                        session.open(Ok(store));
+                    Ok(store) => {
+                        session.password.set(String::new());
+                        let mut stores = session.stores.borrow_mut();
+                        if !stores.iter().any(|known| known.number() == store.number()) {
+                            stores.push(store);
+                            stores.sort_by_key(|store| store.number());
+                        }
+                        drop(stores);
+                        session.show_mails();
                     }
                     Err(_) if given_up => {}
                     Err(error) => {
@@ -205,17 +297,24 @@ impl Session {
         self.given_up.borrow().store(true, Ordering::Relaxed);
     }
 
-    fn leave(&self, store: Arc<Store>) {
+    fn leave(&self, number: u32) {
+        let Some(store) = self.store(number) else { return };
+        self.stores.borrow_mut().retain(|store| store.number() != number);
         self.busy.set(true);
         self.choose(None);
         self.address.set(String::new());
         self.password.set(String::new());
-        self.stage.set(Stage::Connect);
+        self.show_mails();
         self.work(
             move || store.forget(),
             |session, outcome| {
+                let outcome = outcome.and_then(|()| session.homes.write_agents());
                 if let Err(error) = outcome {
-                    session.problem.set(Some(format!("Tout n'a pas pu être retiré de ce PC. {error}")));
+                    let why = format!("Tout n'a pas pu être retiré de ce PC. {error}");
+                    match &*session.mails.borrow() {
+                        Some(app) => app.missing(why),
+                        None => drop(session.problem.set(Some(why))),
+                    }
                 }
             },
         );

@@ -1,6 +1,6 @@
 //! The drafts, kept on this computer: not every server keeps those it is
 //! given. A mail being sent stays among them, hidden, until it has left.
-use mail_data::{Before, Draft, Error, Person, Role, Summary, text::preview};
+use mail_data::{Before, Draft, Error, MailId, Person, Role, Summary, text::preview};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf, sync::Arc};
 
@@ -39,6 +39,8 @@ impl Entry {
 pub struct Drafts {
     file: PathBuf,
     entries: Vec<Entry>,
+    /// The number of the account.
+    account: u32,
 }
 
 pub fn is_draft(id: &str) -> bool {
@@ -46,14 +48,18 @@ pub fn is_draft(id: &str) -> bool {
 }
 
 impl Drafts {
-    pub fn open(file: PathBuf) -> Result<Self, Error> {
+    pub fn open(file: PathBuf, account: u32) -> Result<Self, Error> {
         let mut entries: Vec<Entry> = match fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|_| Error::Storage(format!("Brouillons illisibles : {}", file.display())))?,
             Err(_) => Vec::new(),
         };
         entries.retain(|entry| !entry.trashed);
-        Ok(Self { file, entries })
+        Ok(Self { file, entries, account })
+    }
+
+    fn id(&self, local: &str) -> MailId {
+        MailId { account: self.account, local: local.to_owned() }
     }
 
     /// Whole or not at all: a cut leaves the previous file.
@@ -74,7 +80,7 @@ impl Drafts {
 
     pub fn listed(&self, owner: &Person) -> Vec<Arc<Summary>> {
         let summary = |entry: &Entry| Summary {
-            id: entry.id(),
+            id: self.id(&entry.id()),
             folder: Role::Drafts,
             from: owner.clone(),
             to: entry.to.clone(),
@@ -91,6 +97,7 @@ impl Drafts {
     /// Saves over the draft `id`, or a new one.
     pub fn save(&mut self, id: Option<&str>, draft: Draft, date: i64) -> Result<String, Error> {
         let Draft { to, subject, body, answers } = draft;
+        let answers = answers.map(|id| id.local);
         let known = id.filter(|id| is_draft(id));
         let id = match known {
             Some(id) => {
@@ -111,8 +118,9 @@ impl Drafts {
     }
 
     pub fn change(&mut self, id: &str, starred: Option<bool>, trashed: Option<bool>) -> Result<Before, Error> {
+        let whole = self.id(id);
         let entry = self.find(id)?;
-        let before = Before { id: id.into(), now: id.into(), folder: Role::Drafts, seen: true, starred: entry.starred };
+        let before = Before { id: whole.clone(), now: whole, folder: Role::Drafts, seen: true, starred: entry.starred };
         entry.starred = starred.unwrap_or(entry.starred);
         entry.trashed = trashed.unwrap_or(entry.trashed);
         self.write()?;

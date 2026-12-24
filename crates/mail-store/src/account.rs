@@ -9,11 +9,9 @@ use mail_data::Error;
 use serde::{Deserialize, Serialize};
 use std::{fs, sync::atomic::AtomicBool};
 
-/// The name of the account in every configuration and in the store.
+/// The name of an account in its own configurations and in its store.
 pub const NAME: &str = "compte";
-/// The name of its secret in the vault.
-pub const SECRET: &str = "compte-1";
-const FILE: &str = "compte.json";
+pub const FILE: &str = "compte.json";
 
 /// How a server takes the password. Not all of them say which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,34 +88,28 @@ impl Account {
             return Err(Error::Refused("Il manque la clé.".into()));
         }
         let mut account = Self::known(&address)?;
-        fs::create_dir_all(&home.data)?;
-        vault::keep(SECRET, key.as_bytes())?;
-        let outcome = account.try_servers(home).and_then(|()| account.save(home));
-        let _ = fs::remove_file(home.data.join("serveur.toml"));
-        if outcome.is_err() {
-            vault::erase(SECRET)?;
-        }
-        outcome.map(|()| account)
+        with_access(home, || {
+            vault::keep(&home.secret(), key.as_bytes())?;
+            let outcome = account.try_servers(home).and_then(|()| account.save(home));
+            let _ = fs::remove_file(home.data.join("serveur.toml"));
+            outcome.map(|()| account)
+        })
     }
 
     /// Connects the Gmail mailbox of this address with an app password, which
-    /// goes to the vault, and leaves it if Google refuses it. What is here of
-    /// the same mailbox is kept.
+    /// goes to the vault, and leaves it if Google refuses it.
     pub fn connect_google(home: &Home, address: &str, password: &str) -> Result<Self, Error> {
         let address = address.trim().to_lowercase();
         if !is_address(&address) {
             return Err(Error::Refused("Cette adresse mail n'est pas complète.".into()));
         }
         let password = google::app_password(password)?;
-        fs::create_dir_all(&home.data)?;
-        vault::keep(SECRET, password.as_bytes())?;
-        let outcome = google::sign_in(home, &address).and_then(|folders| {
-            Self::replace(home, Self { address, access: Access::Gmail { folders }, blocked: false })
-        });
-        if outcome.is_err() {
-            vault::erase(SECRET)?;
-        }
-        outcome
+        with_access(home, || {
+            vault::keep(&home.secret(), password.as_bytes())?;
+            let folders = google::sign_in(home, &address)?;
+            let account = Self { address, access: Access::Gmail { folders }, blocked: false };
+            account.save(home).map(|()| account)
+        })
     }
 
     /// Connects the Outlook mailbox of this address, in the browser that `open`
@@ -132,19 +124,11 @@ impl Account {
         if !is_address(&address) {
             return Err(Error::Refused("Cette adresse mail n'est pas complète.".into()));
         }
-        fs::create_dir_all(&home.data)?;
-        let sends = microsoft::sign_in(home, &address, open, given_up)?;
-        Self::replace(home, Self { address, access: Access::Outlook, blocked: !sends })
-    }
-
-    /// Takes the place of the account of before. What is here of the same
-    /// mailbox is kept.
-    fn replace(home: &Home, account: Self) -> Result<Self, Error> {
-        if Self::saved(home).is_some_and(|before| before.address != account.address) {
-            Self::remove_files(home)?;
-        }
-        account.save(home)?;
-        Ok(account)
+        with_access(home, || {
+            let sends = microsoft::sign_in(home, &address, open, given_up)?;
+            let account = Self { address, access: Access::Outlook, blocked: !sends };
+            account.save(home).map(|()| account)
+        })
     }
 
     pub fn is_gmail(&self) -> bool {
@@ -179,7 +163,10 @@ impl Account {
 
     fn save(&self, home: &Home) -> Result<(), Error> {
         let saved = serde_json::to_vec_pretty(self).map_err(|error| Error::Storage(error.to_string()))?;
-        Ok(fs::write(home.data.join(FILE), saved)?)
+        // Whole or not at all: a cut leaves the previous file.
+        let partial = home.data.join("compte.partiel");
+        fs::write(&partial, saved)?;
+        Ok(fs::rename(&partial, home.data.join(FILE))?)
     }
 
     fn try_servers(&mut self, home: &Home) -> Result<(), Error> {
@@ -206,7 +193,7 @@ impl Account {
             Mechanism::Plain => "plain",
             Mechanism::Login => "login",
         };
-        let (address, password) = (quoted(&self.address), command_line(&home.tools.vault("lire", SECRET)));
+        let (address, password) = (quoted(&self.address), command_line(&home.tools.vault("lire", &home.secret())));
         format!(
             "imap.server = {}\nimap.sasl.{mechanism}.username = {address}\n\
              imap.sasl.{mechanism}.password.command = {password}\n\
@@ -243,7 +230,7 @@ impl Account {
     /// Takes the key out of the vault, and the copy of the mails off this
     /// computer. The mails do not change on the server.
     pub fn forget(home: &Home) -> Result<(), Error> {
-        vault::erase(SECRET)?;
+        vault::erase(&home.secret())?;
         Self::remove_files(home)
     }
 
@@ -268,6 +255,21 @@ impl Account {
         }
         Ok(())
     }
+}
+
+/// Connects an account. Its secret is the one of before if that fails: an
+/// account that worked goes on.
+fn with_access(home: &Home, connect: impl FnOnce() -> Result<Account, Error>) -> Result<Account, Error> {
+    fs::create_dir_all(&home.data)?;
+    let before = vault::read(&home.secret())?;
+    let outcome = connect();
+    if outcome.is_err() {
+        match before {
+            Some(secret) => vault::keep(&home.secret(), &secret)?,
+            None => vault::erase(&home.secret())?,
+        }
+    }
+    outcome
 }
 
 /// What a failure of the servers means to the person.

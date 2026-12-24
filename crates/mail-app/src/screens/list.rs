@@ -1,7 +1,7 @@
 //! The mails of a folder or of a search, under the search field.
 use super::sidebar::{place_icon, place_name, role_name};
 use crate::{
-    app::{App, Link, Peek},
+    app::{App, Peek},
     clock,
     ui::*,
     with,
@@ -27,7 +27,7 @@ pub fn list(app: &App) -> View {
         })));
         let content = switch(
             // The last one, for what an empty list says.
-            with!([app] move || (app.loaded.get(), app.items.with(Vec::is_empty), app.link.get() == Link::Starting)),
+            with!([app] move || (app.loaded.get(), app.items.with(Vec::is_empty), app.starting())),
             with!([app] move |(loaded, none, _), _| match (loaded, none) {
                 (false, _) => div(),
                 (true, true) => nothing(&app),
@@ -84,11 +84,15 @@ fn search_field(app: &App) -> View {
         .child(end.shrink_0())
 }
 
-/// What is listed, how many, and the unread filter.
+/// What is listed, how many or of which account, and the unread filter.
 fn title(app: &App) -> View {
-    let count = with!([app] move || match app.items.with(Vec::len) {
-        1 => "1 mail".to_owned(),
-        count => format!("{} mails", thousands(count)),
+    let count = with!([app] move || {
+        let only = app.only.get().filter(|_| app.listed() != Place::Everywhere);
+        match (app.lines.iter().find(|line| Some(line.number) == only), app.items.with(Vec::len)) {
+            (Some(line), _) => line.owner.address.clone(),
+            (None, 1) => "1 mail".to_owned(),
+            (None, count) => format!("{} mails", thousands(count)),
+        }
     });
     let on = with!([app] move || app.unread_only.get());
     let filter = plain("Non lus")
@@ -115,7 +119,7 @@ fn title(app: &App) -> View {
         .border_edges(Insets { bottom: 1., ..Default::default() })
         .border_color(BORDER)
         .child(text_signal(with!([app] move || place_name(app.listed()).to_owned())).text_size(15.).font_weight(600))
-        .child(filling(text_signal(count).text_size(12.).text_color(FAINT)))
+        .child(filling(text_signal(count).text_size(12.).text_color(FAINT).truncate()))
         .child(filter)
 }
 
@@ -123,7 +127,7 @@ fn nothing(app: &App) -> View {
     app.runtime.untracked(|| match (app.listed(), app.unread_only.get()) {
         (Place::Everywhere, _) => empty(Icon::Search, "Aucun résultat", "Essaie avec un autre mot."),
         (_, true) => empty(Icon::MailOpen, "Tout est lu", "Il n'y a aucun mail non lu ici."),
-        _ if app.link.get() == Link::Starting => {
+        _ if app.starting() => {
             empty(Icon::Inbox, "Réception des mails", "La première fois peut prendre quelques minutes.")
         }
         (place, false) => empty(place_icon(place), "Aucun mail", "Ce dossier est vide."),
@@ -137,8 +141,13 @@ fn mails(app: &App) -> View {
         6,
         with!([app] move || app.items.with(Vec::len)),
         // A mail that changes is another line.
-        with!([app] move |at| app.items.with(|items| items.get(at).cloned())),
-        with!([app] move |_, mail: Option<Arc<Summary>>, _| mail.map_or_else(div, |mail| line(&app, &mail))),
+        with!([app] move |at| {
+            let mixed = app.several() && (app.only.get().is_none() || app.listed() == Place::Everywhere);
+            app.items.with(|items| items.get(at).cloned()).map(|mail| (mail, mixed))
+        }),
+        with!([app] move |_, mail: Option<(Arc<Summary>, bool)>, _| {
+            mail.map_or_else(div, |(mail, mixed)| line(&app, &mail, mixed))
+        }),
     )
     .on_mount(with!([app] move |node| *app.list.borrow_mut() = Some(node)))
     .scrollbar_style(edge_bar())
@@ -162,17 +171,18 @@ pub fn subject(subject: &str) -> &str {
     if subject.trim().is_empty() { "(sans objet)" } else { subject }
 }
 
-fn line(app: &App, mail: &Summary) -> View {
+/// `mixed`: the mails of several accounts are listed, and each says its own.
+fn line(app: &App, mail: &Summary, mixed: bool) -> View {
     let id = mail.id.clone();
     let selected = with!([app, id] move || app.selected.with(|now| now.as_ref() == Some(&id)));
     let strong = if mail.seen { 400 } else { 600 };
     let found = app.runtime.untracked(|| app.listed()) == Place::Everywhere;
     // The mail open is the one bright mark among the lines.
-    let mark = with!([selected] move || match selected() {
+    let bar = with!([selected] move || match selected() {
         true => Styles::new().bg(PRIMARY),
         false => Styles::new(),
     });
-    let mark = div().absolute().left(0.).top(0.).w(2.).h(HEIGHT - 1.).reactive_style(mark);
+    let bar = div().absolute().left(0.).top(0.).w(2.).h(HEIGHT - 1.).reactive_style(bar);
     let dot = div().size(7., 7.).shrink_0().rounded(3.5).when(!mail.seen, |view| view.bg(PRIMARY));
     let top = row()
         .w_full()
@@ -194,12 +204,15 @@ fn line(app: &App, mail: &Summary) -> View {
                 .truncate(),
         ))
         .when(found, |view| view.child(text(role_name(mail.folder)).text_size(11.).text_color(FAINT).shrink_0()));
-    let words = column()
-        .gap(4.)
-        .items_stretch()
-        .child(top)
-        .child(middle)
-        .child(text(mail.preview.clone()).text_size(12.5).text_color(FAINT).truncate());
+    let words = column().gap(4.).items_stretch().child(top).child(middle).child(
+        row()
+            .w_full()
+            .h(16.)
+            .gap(6.)
+            .items_center()
+            .child(filling(text(mail.preview.clone()).text_size(12.5).text_color(FAINT).truncate()))
+            .when(mixed, |view| view.child(mark(&app.mark(mail.id.account), 16.))),
+    );
     row()
         .w_full()
         .h(HEIGHT)
@@ -220,7 +233,7 @@ fn line(app: &App, mail: &Summary) -> View {
         }))
         .selected_when(selected)
         .relative()
-        .child(mark)
+        .child(bar)
         .child(dot)
         .child(filling(words))
         .on_click(with!([app] move || {

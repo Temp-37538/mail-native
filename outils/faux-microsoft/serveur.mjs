@@ -6,7 +6,7 @@
 // Usage : node serveur.mjs <dossier> <greenmail.jar>, puis
 // MAIL_MICROSOFT=<dossier> pour l'appli. Il faut java et openssl.
 //
-// Trois adresses : moi@ marche, neuf@ ne peut pas envoyer (comme beaucoup de
+// Quatre adresses : moi@ et pro@ marchent, neuf@ ne peut pas envoyer (comme beaucoup de
 // comptes récents), ferme@ a IMAP coupé. Le domaine est boite.example.
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -270,7 +270,7 @@ const ready = (port) =>
     socket.on("error", () => setTimeout(() => ready(port).then(done), 200));
   });
 await Promise.all(Object.values(BEHIND).map(ready));
-for (const user of ["moi", "neuf"]) await fill(`${user}@boite.example`);
+for (const user of ["moi", "pro", "neuf"]) await fill(`${user}@boite.example`);
 
 writeFileSync(path.join(folder, "microsoft.toml"), `client-id = "essai"
 endpoints.authorization = "http://127.0.0.1:${OAUTH}/authorize"

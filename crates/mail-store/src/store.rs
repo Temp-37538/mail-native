@@ -25,14 +25,18 @@ use io_pimdir::{
 };
 use jiff::Timestamp;
 use mail_data::{
-    Attachment, Before, Change, Draft, Error, Exchange, Folder, Mailbox, Message, Person, Place, Query, Role, Summary,
+    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role,
+    Summary,
     text::{fold, words},
 };
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const SEEN: &str = "\\Seen";
@@ -88,7 +92,9 @@ struct State {
 
 pub struct Store {
     home: Home,
-    account: Account,
+    account: RwLock<Account>,
+    /// The person is giving the access again: nothing is exchanged meanwhile.
+    renewing: AtomicBool,
     state: Mutex<State>,
     previews: Previews,
     /// One exchange at a time. Holds what the last one could not believe,
@@ -147,7 +153,7 @@ fn known(flags: &PimdirFlags) -> BTreeSet<String> {
 }
 
 impl Mail {
-    fn new(item: PimdirItem, folder: Role, collection: &str, previews: &Previews) -> Self {
+    fn new(item: PimdirItem, account: u32, folder: Role, collection: &str, previews: &Previews) -> Self {
         let PimdirItem { seq, link_id: link, flags, object, summary, .. } = item;
         let mail = match summary {
             Some(PimdirSummary::Mail(mail)) => Some(mail),
@@ -165,7 +171,7 @@ impl Mail {
         let searched = fold(&format!("{}\n{}\n{to}\n{subject}", from.name, from.address));
         let preview = object.as_ref().and_then(|object| previews.known().get(object.as_str()).map(|p| p.to_string()));
         let summary = Summary {
-            id: id(seq, collection),
+            id: MailId { account, local: id(seq, collection) },
             folder,
             from,
             to,
@@ -210,7 +216,8 @@ impl State {
                 continue;
             }
             let items = reader.list_summaries(&collection.id, None, ALL).map_err(told)?;
-            let mails = items.into_iter().map(|item| Mail::new(item, role, &collection.id, previews)).collect();
+            let mails =
+                items.into_iter().map(|item| Mail::new(item, home.number, role, &collection.id, previews)).collect();
             folders.push(Mails { role, collection: collection.id, mails });
         }
         for one in self.moves.all() {
@@ -268,7 +275,8 @@ fn show_moved(folders: &mut [Mails], one: &Move) {
     if to.mails.iter().any(|mail| mail.seq == one.seq) {
         return;
     }
-    let summary = Summary { id: id(one.seq, &one.to), folder: to.role, ..(*mail.summary).clone() };
+    let id = MailId { account: mail.summary.id.account, local: id(one.seq, &one.to) };
+    let summary = Summary { id, folder: to.role, ..(*mail.summary).clone() };
     (mail.summary, mail.still) = (Arc::new(summary), Some(one.from.clone()));
     to.mails.push(mail);
 }
@@ -277,10 +285,39 @@ impl Store {
     pub fn open(home: Home, account: Account) -> Result<Self, Error> {
         account.write_configs(&home)?;
         let previews = Previews::open(home.data.join(previews::FILE));
-        let drafts = Drafts::open(home.data.join(drafts::FILE))?;
+        let drafts = Drafts::open(home.data.join(drafts::FILE), home.number)?;
         let moves = Moves::open(home.data.join(moves::FILE))?;
         let state = State { reader: None, stamp: None, folders: Vec::new(), drafts, queued: HashMap::new(), moves };
-        Ok(Self { home, account, state: Mutex::new(state), previews, exchange: Mutex::new(Vec::new()) })
+        Ok(Self {
+            home,
+            account: RwLock::new(account),
+            renewing: AtomicBool::new(false),
+            state: Mutex::new(state),
+            previews,
+            exchange: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn account(&self) -> RwLockReadGuard<'_, Account> {
+        self.account.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Has `connect` give the access to the same mailbox again. What is here
+    /// stays, and an access that still worked is kept if this one fails.
+    pub fn renew(&self, connect: impl FnOnce(&Home) -> Result<Account, Error>) -> Result<(), Error> {
+        self.renewing.store(true, Ordering::Relaxed);
+        let _alone = lock(&self.exchange);
+        let outcome = connect(&self.home).and_then(|account| {
+            account.write_configs(&self.home)?;
+            *self.account.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = account;
+            Ok(())
+        });
+        self.renewing.store(false, Ordering::Relaxed);
+        outcome
+    }
+
+    fn id(&self, local: &str) -> MailId {
+        MailId { account: self.home.number, local: local.to_owned() }
     }
 
     /// Takes the account off this computer. See [`Account::forget`].
@@ -372,7 +409,7 @@ impl Store {
             let answer = self.sync(&["--init"])?;
             if !matches!(answer.code, 0 | 3) {
                 self.home.log("echange", &answer.reason());
-                return Err(self.account.failure(&self.home, &answer.reason()));
+                return Err(self.account().failure(&self.home, &answer.reason()));
             }
             state = self.state()?;
         }
@@ -380,7 +417,7 @@ impl Store {
         drop(state);
         let mut refused = 0;
         for (route, uids) in groups {
-            match google::relocate(&self.home, &self.account.address, &route.0, &route.1, &uids) {
+            match google::relocate(&self.home, &self.account().address, &route.0, &route.1, &uids) {
                 Ok(true) => {}
                 Ok(false) => {
                     refused += uids.len();
@@ -457,16 +494,16 @@ impl Store {
             let sent = state.folder(Role::Sent).or(state.folder(Role::Inbox)).map(|folder| folder.collection.clone());
             let sent =
                 sent.ok_or_else(|| Error::Refused("Attends la fin de la première réception, puis renvoie-le.".into()))?;
-            (sent, draft.answers.as_deref().and_then(|id| self.body(&state, id).ok()))
+            (sent, draft.answers.as_ref().and_then(|id| self.body(&state, &id.local).ok()))
         };
         let message = self.compose(&draft, &recipients, source)?;
         let mut queue = self.queue()?;
         let submit = PimdirSubmit {
             source: queue.performer(&sent, "mail.submit", None).map_err(told)?,
-            from: self.account.address.clone(),
+            from: self.account().address.clone(),
             rcpts: recipients,
             subject: Some(draft.subject),
-            copy: (!self.account.files_sent()).then(|| sent.as_str().into()),
+            copy: (!self.account().files_sent()).then(|| sent.as_str().into()),
         };
         let action = submit.to_action(queue.hash(&message)).map_err(|error| Error::Storage(error.to_string()))?;
         Ok(queue.enqueue_with_body(&sent, &message, |_| action).map_err(told)?.handle)
@@ -580,11 +617,16 @@ fn recipients(to: &str) -> Result<Vec<String>, Error> {
 }
 
 impl Mailbox for Store {
-    fn owner(&self) -> Person {
-        Person { name: self.account.address.clone(), address: self.account.address.clone() }
+    fn number(&self) -> u32 {
+        self.home.number
     }
 
-    fn folders(&self) -> Result<Vec<Folder>, Error> {
+    fn owner(&self) -> Person {
+        let address = self.account().address.clone();
+        Person { name: address.clone(), address }
+    }
+
+    fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error> {
         let state = self.state()?;
         let mut folders: Vec<Folder> = state
             .folders
@@ -592,7 +634,7 @@ impl Mailbox for Store {
             .map(|Mails { role, mails, .. }| Folder {
                 role: *role,
                 total: mails.len(),
-                unread: mails.iter().filter(|mail| !mail.summary.seen).count(),
+                unread: mails.iter().filter(|mail| !mail.summary.seen && !mail.summary.is_blocked(blocked)).count(),
             })
             .collect();
         let drafts = state.drafts.listed(&self.owner()).len();
@@ -608,13 +650,9 @@ impl Mailbox for Store {
         let found = if words.is_empty() { HashSet::new() } else { self.found(&words) };
         let state = self.state()?;
         let holds = |text: &str| words.iter().all(|word| text.contains(word.as_str()));
-        let in_place = |summary: &Summary| match query.place {
-            Place::Folder(role) => summary.folder == role,
-            Place::Starred => summary.starred && !matches!(summary.folder, Role::Trash | Role::Spam),
-            Place::Everywhere => !matches!(summary.folder, Role::Trash | Role::Spam),
-        };
         let wanted = |summary: &Summary| {
-            in_place(summary) && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id))
+            summary.is_in(query.place, &query.blocked)
+                && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id))
         };
         // A mail to oneself is in two folders. The inbox comes first.
         let mut once = HashSet::new();
@@ -628,8 +666,10 @@ impl Mailbox for Store {
             .map(|mail| mail.summary.clone())
             .collect();
         let of_draft = |draft: &Arc<Summary>| {
-            let text =
-                state.drafts.get(&draft.id).map(|entry| format!("{}\n{}\n{}", entry.to, entry.subject, entry.body));
+            let text = state
+                .drafts
+                .get(&draft.id.local)
+                .map(|entry| format!("{}\n{}\n{}", entry.to, entry.subject, entry.body));
             wanted(draft) && holds(&fold(&text.unwrap_or_default()))
         };
         list.extend(state.drafts.listed(&self.owner()).into_iter().filter(of_draft));
@@ -642,7 +682,7 @@ impl Mailbox for Store {
         if is_draft(id) {
             let entry = state.drafts.get(id)?.clone();
             return Ok(Message {
-                id: id.to_owned(),
+                id: self.id(id),
                 folder: Role::Drafts,
                 from: self.owner(),
                 to: entry.to,
@@ -676,7 +716,7 @@ impl Mailbox for Store {
         }
         let (folder, mail) = state.find(id)?;
         let Summary { seen, starred, .. } = *mail.summary;
-        let mut before = Before { id: id.to_owned(), now: id.to_owned(), folder: folder.role, seen, starred };
+        let mut before = Before { id: self.id(id), now: self.id(id), folder: folder.role, seen, starred };
         match change {
             Change::Seen(seen) => self.set_flag(&folder.collection, mail, SEEN, seen)?,
             Change::Starred(starred) => self.set_flag(&folder.collection, mail, STARRED, starred)?,
@@ -688,15 +728,15 @@ impl Mailbox for Store {
                 if to.collection == folder.collection {
                     return Ok(before);
                 }
-                if self.account.is_gmail() {
+                if self.account().is_gmail() {
                     let to = to.collection.clone();
-                    before.now = self::id(mail.seq, &to);
+                    before.now = self.id(&self::id(mail.seq, &to));
                     self.relocate(&mut state, id, &to)?;
                 } else {
                     let action = PimdirAction::Move { seq: mail.seq, to: to.collection.as_str().into() };
-                    before.now = self::id(mail.seq, &to.collection);
+                    before.now = self.id(&self::id(mail.seq, &to.collection));
                     let queued = self.enqueue(&folder.collection, &action)?;
-                    state.queued.insert(before.now.clone(), queued);
+                    state.queued.insert(before.now.local.clone(), queued);
                 }
             }
         }
@@ -704,17 +744,17 @@ impl Mailbox for Store {
     }
 
     fn undo(&self, before: Before) -> Result<(), Error> {
-        let mut state = self.state_for(&before.now)?;
-        if is_draft(&before.id) {
-            return state.drafts.change(&before.id, Some(before.starred), Some(false)).map(drop);
+        let mut state = self.state_for(&before.now.local)?;
+        if is_draft(&before.id.local) {
+            return state.drafts.change(&before.id.local, Some(before.starred), Some(false)).map(drop);
         }
-        let (seq, now) = split(&before.now)?;
-        let (_, then) = split(&before.id)?;
+        let (seq, now) = split(&before.now.local)?;
+        let (_, then) = split(&before.id.local)?;
         // Back first: the store takes no change of a mail on its way.
-        if now != then && self.account.is_gmail() {
-            self.relocate(&mut state, &before.now, then)?;
+        if now != then && self.account().is_gmail() {
+            self.relocate(&mut state, &before.now.local, then)?;
         } else if now != then {
-            let withdrawn = match state.queued.remove(&before.now) {
+            let withdrawn = match state.queued.remove(&before.now.local) {
                 Some(action) => self.withdraw(&state, &action)?,
                 None => false,
             };
@@ -726,7 +766,7 @@ impl Mailbox for Store {
             state.update(&self.home, &self.previews)?;
             // Not there yet when an exchange held the store: it comes back
             // with the flags it left with.
-            let Ok((folder, mail)) = state.find(&before.id) else { break };
+            let Ok((folder, mail)) = state.find(&before.id.local) else { break };
             let on = if flag == SEEN { before.seen } else { before.starred };
             self.set_flag(&folder.collection, mail, flag, on)?;
         }
@@ -756,18 +796,21 @@ impl Mailbox for Store {
     }
 
     fn exchange(&self, whole: bool) -> Result<Exchange, Error> {
+        if self.renewing.load(Ordering::Relaxed) {
+            return Err(Error::Offline);
+        }
         let mut doubts = lock(&self.exchange);
         let refused_moves = if whole { self.move_there()? } else { 0 };
         let answer = match whole {
             true => self.receive(&mut doubts)?,
             false => self.sync(&["--intents-only"])?,
         };
-        let blocked = self.account.is_send_blocked(&answer.json.to_string());
+        let blocked = self.account().is_send_blocked(&answer.json.to_string());
         if blocked {
             self.keep_here()?;
         }
         let mut exchange = self.settle()?;
-        exchange.blocked = blocked || self.account.blocked;
+        exchange.blocked = blocked || self.account().blocked;
         // What did not leave is told by itself, and all the rest went well.
         let whole_but_sent = blocked && answer.only_sending_failed();
         let held = if whole_but_sent { Vec::new() } else { answer.held() };
@@ -783,7 +826,7 @@ impl Mailbox for Store {
         if !matches!(answer.code, 0 | 3) && !whole_but_sent {
             let reason = answer.reason();
             self.home.log("echange", &reason);
-            return match self.account.failure(&self.home, &reason) {
+            return match self.account().failure(&self.home, &reason) {
                 Error::SignIn => Err(Error::SignIn),
                 // What was sent or refused is worth more than the failure.
                 _ if answer.code == INCOMPLETE && (exchange.sent > 0 || !exchange.refused.is_empty()) => Ok(exchange),

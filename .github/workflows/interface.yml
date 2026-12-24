@@ -135,7 +135,7 @@ jobs:
           Press "^{ENTER}" 3
           Save-Screen 6-envoye
           # Archiver, a la souris.
-          Click-At $app 616 56 2
+          Click-At $app 656 56 2
           Save-Screen 7-archive
           Start-Sleep -Seconds 8
           Test-Alive $app
@@ -145,6 +145,18 @@ jobs:
           $app = Open-App
           Save-Screen 8-reouverture
           Close-App $app
+          # Trois comptes inventes : tous ensemble, puis un seul, a la souris.
+          $env:MAIL_DEMO = "1"
+          $app = Open-App
+          Save-Screen 9-comptes
+          Click-At $app 120 178 1
+          Click-At $app 440 180 2
+          Save-Screen 10-un-compte
+          Click-At $app 72 766 2
+          Save-Screen 11-reglages
+          Press "{ESC}" 1
+          Close-App $app
+          Remove-Item Env:MAIL_DEMO
           $data = "$env:LOCALAPPDATA/mail-native"
           Get-ChildItem $data -Recurse -File | ForEach-Object { "$($_.Length) $($_.FullName.Substring($data.Length))" }
           Get-ChildItem $data -Filter journal-*.txt | ForEach-Object { $_.Name; Get-Content $_ }

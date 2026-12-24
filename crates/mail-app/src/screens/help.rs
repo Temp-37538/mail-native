@@ -6,13 +6,14 @@ use crate::{
 };
 use zgx::compose::prelude::*;
 
-const SHORTCUTS: [(&str, &[&str]); 15] = [
+const SHORTCUTS: [(&str, &[&str]); 16] = [
     ("Mail suivant, précédent", &["↓", "↑", "J", "K"]),
     ("Sauter une page", &["Page ↓", "Page ↑"]),
     ("Archiver, ou remettre en réception", &["E"]),
     ("Supprimer", &["Suppr"]),
     ("Marquer comme lu ou non lu", &["U"]),
     ("Suivre", &["S"]),
+    ("Bloquer ou débloquer l'expéditeur", &["B"]),
     ("Annuler la dernière action", &["Z", "Ctrl Z"]),
     ("Nouveau mail", &["C", "Ctrl N"]),
     ("Répondre", &["R"]),
