@@ -64,7 +64,10 @@ fn accept(page: &str) {
 }
 
 fn open(name: &str) -> Trial {
-    let home = home(name);
+    open_in(home(name))
+}
+
+fn open_in(home: Home) -> Trial {
     let given_up = AtomicBool::new(false);
     let account = if var("MAIL_GOOGLE").is_ok() {
         Account::connect_google(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), GMAIL)
@@ -97,8 +100,23 @@ impl Trial {
             if let Some(mail) = self.find(role, subject) {
                 return mail;
             }
-            assert!(start.elapsed() < Duration::from_secs(180), "un mail n'arrive pas dans {role:?}");
+            if start.elapsed() > Duration::from_secs(180) {
+                self.tell_missing(role, subject);
+                panic!("un mail n'arrive pas dans {role:?}");
+            }
             sleep(Duration::from_secs(3));
+        }
+    }
+
+    /// Whose fault it is: the server's, or what was received here before.
+    fn tell_missing(&self, role: Role, subject: &str) {
+        // Its key leaves with it, not the one of this mailbox.
+        let there = open_in(Home { number: 9, ..home("temoin") });
+        there.store.exchange(true).expect("exchanged");
+        for (name, trial) in [("ici", self), ("réception neuve", &there)] {
+            let count = trial.list(Place::Folder(role), "").len();
+            let held = fs::read_to_string(trial.home.data.join("journal-reste.txt")).unwrap_or_default();
+            println!("{name} : {count} mails, le mail y est : {}, reste : {held}", trial.find(role, subject).is_some());
         }
     }
 
@@ -108,6 +126,40 @@ impl Trial {
         let exchange = self.store.exchange(false).expect("sent");
         assert_eq!((exchange.sent, exchange.waiting, exchange.refused), (1, 0, Vec::new()));
     }
+}
+
+/// TEMPORAIRE : cherche pourquoi un mail n'apparaît pas.
+#[test]
+#[ignore = "temporaire"]
+fn arrivals_are_all_seen() {
+    let address = var("MAIL_ESSAI_ADRESSE").unwrap();
+    let here = open("arrivees");
+    here.store.exchange(true).expect("received");
+    let mut missed = 0;
+    for turn in 0..10 {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+        let subject = format!("Arrivée {stamp}");
+        here.send(Draft { to: address.clone(), subject: subject.clone(), body: "Essai.".into(), answers: None });
+        let start = Instant::now();
+        let mut tries = 0;
+        let seen = loop {
+            here.store.exchange(true).expect("exchanged");
+            tries += 1;
+            if here.find(Role::Inbox, &subject).is_some() {
+                break true;
+            }
+            if start.elapsed() > Duration::from_secs(30) {
+                break false;
+            }
+        };
+        let sent = here.find(Role::Sent, &subject).is_some();
+        println!("{turn} : vu {seen}, {tries} échanges, {:.1} s, envoyés {sent}", start.elapsed().as_secs_f32());
+        if !seen {
+            missed += 1;
+            here.tell_missing(Role::Inbox, &subject);
+        }
+    }
+    println!("manqués : {missed}");
 }
 
 /// GreenMail starts with an inbox alone.
