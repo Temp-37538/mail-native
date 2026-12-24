@@ -9,7 +9,8 @@
 - Reste à faire par le propriétaire : l'essai sur une boîte Gmail d'essai, avec `essai.exe`. Puis le même avec Outlook.
 - La répétition ne couvre ni l'API de Gmail, ni la connexion Google : seul l'essai réel les prouve.
 
-- `essai imap` refait le parcours sur une vraie boîte IMAP, sans personne : le workflow s'en sert avec l'adresse AgentMail réservée à Claude, dès que le secret `AGENTMAIL_CLE` existe dans le dépôt. AgentMail ne garde pas les brouillons par IMAP : ils n'y sont pas essayés.
+- Essai réel réussi le 24 décembre, par internet, sur l'adresse AgentMail réservée à Claude (`essai imap`, depuis un vrai Windows) : synchro, lecture et recherche serveurs coupés, envoi mis en file, parti une seule fois et reçu. Le workflow le refait à chaque changement du code, avec le secret `AGENTMAIL_CLE`.
+- AgentMail ne garde pas les brouillons par IMAP : ils n'y sont pas essayés. Il refuse aussi la recherche par date (`SENTSINCE`) : pas de `mail.filter.since` avec lui.
 
 ## Le code
 
