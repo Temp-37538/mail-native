@@ -49,9 +49,8 @@ jobs:
         env:
           MAIL_ESSAI_ADRESSE: moi@boite.example
         run: |
-          (cd outils/faux-google && npm ci --silent)
           node outils/faux-google/serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
-          for _ in $(seq 60); do grep -q "Google pr" google.log && break; sleep 1; done
+          for _ in $(seq 60); do grep -q "Gmail pr" google.log && break; sleep 1; done
           cat google.log
           export MAIL_GOOGLE="$(cygpath -w "$RUNNER_TEMP/google")"
           cargo test --locked -p mail-store --test boite gmail -- --ignored --nocapture --test-threads=1

@@ -44,14 +44,16 @@ fn home(name: &str) -> Home {
         neverest: program("neverest"),
         himalaya: program("himalaya"),
         ortie: program("ortie"),
-        google: tools.join("google.toml"),
         microsoft: tools.join("microsoft.toml"),
         vault,
     };
     Home { data: temp_dir().join(format!("mail-store-{name}-{}", std::process::id())), tools }
 }
 
-/// The fake services accept at once: a browser would only follow it.
+/// The app password of the fake Gmail, as Google shows them.
+const GMAIL: &str = "abcd efgh ijkl mnop";
+
+/// The fake Microsoft accepts at once: a browser would only follow it.
 fn accept(page: &str) {
     let page = page.to_owned();
     spawn(move || {
@@ -65,7 +67,7 @@ fn open(name: &str) -> Trial {
     let home = home(name);
     let given_up = AtomicBool::new(false);
     let account = if var("MAIL_GOOGLE").is_ok() {
-        Account::connect_google(&home, accept, &given_up)
+        Account::connect_google(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), GMAIL)
     } else if var("MAIL_MICROSOFT").is_ok() {
         Account::connect_outlook(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), accept, &given_up)
     } else {
@@ -219,21 +221,17 @@ fn a_mailbox_from_end_to_end() {
 }
 
 #[test]
-#[ignore = "il faut le faux Google"]
+#[ignore = "il faut le faux Gmail"]
 fn gmail_is_connected_refused_and_left() {
     var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
-    let nobody = home("abandon");
-    let given_up = Account::connect_google(&nobody, |_| {}, &AtomicBool::new(true));
-    assert!(matches!(given_up, Err(Error::Refused(_))));
-    let refuse = |page: &str| {
-        // What Google answers to « Annuler ».
-        let query = |name: &str| page.split(['?', '&']).find_map(|part| part.strip_prefix(name)).unwrap().to_owned();
-        let back = query("redirect_uri=").replace("%3A", ":").replace("%2F", "/");
-        accept(&format!("{back}?error=access_denied&state={}", query("state=")));
-    };
-    let refused = Account::connect_google(&nobody, refuse, &AtomicBool::new(false));
-    assert!(matches!(&refused, Err(Error::Refused(why)) if why.contains("pas donné l'accès")), "{refused:?}");
-    assert_eq!(Account::saved(&nobody), None);
+    let address = var("MAIL_ESSAI_ADRESSE").unwrap();
+    let nobody = home("refus-gmail");
+    for (password, why) in [("MonMotDePasse1", "16 lettres"), ("abcd efgh ijkl mnoz", "Google refuse")] {
+        let refused = Account::connect_google(&nobody, &address, password);
+        assert!(matches!(&refused, Err(Error::Refused(said)) if said.contains(why)), "{refused:?}");
+        assert_eq!(Account::saved(&nobody), None);
+        assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
+    }
     fs::remove_dir_all(nobody.data).unwrap();
 
     let here = open("gmail");
@@ -244,6 +242,7 @@ fn gmail_is_connected_refused_and_left() {
     }
     let mail = here.find(Role::Inbox, "Votre relevé de décembre est disponible").expect("reçu");
     let body = here.store.read(&mail.id).unwrap().body;
+    assert!(here.find(Role::Inbox, "Bien trop ancien").is_none(), "plus de 90 jours");
     assert!(body.contains("Votre relevé du mois de décembre est disponible."), "{body}");
     let before = here.store.change(&mail.id, Change::Move(Role::Archive)).unwrap();
     here.store.exchange(true).unwrap();
@@ -259,7 +258,7 @@ fn gmail_is_connected_refused_and_left() {
 
 /// Gmail keeps one copy of a mail: what leaves its trash must stay the same.
 #[test]
-#[ignore = "il faut le faux Google"]
+#[ignore = "il faut le faux Gmail"]
 fn gmail_gives_back_what_was_deleted() {
     var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
     let here = open("corbeille");
@@ -308,18 +307,18 @@ fn gmail_gives_back_what_was_deleted() {
     check(Role::Inbox, received);
 
     // Without internet: deleted, tried, taken back.
-    let config = here.home.data.join("neverest.toml");
-    let online = fs::read_to_string(&config).unwrap();
+    let network = PathBuf::from(var("MAIL_GOOGLE").unwrap()).join("reseau.toml");
+    let online = fs::read_to_string(&network).unwrap();
     let offline: Vec<_> = online
         .lines()
-        .map(|l| if l.starts_with("gmail.proxy") { "gmail.proxy.url = \"http://127.0.0.1:9\"" } else { l })
+        .map(|l| if l.starts_with("imap.server") { "imap.server = \"imaps://localhost:9\"" } else { l })
         .collect();
     let mail = here.find(Role::Inbox, received).unwrap();
     let before = here.store.change(&mail.id, Change::Move(Role::Trash)).unwrap();
-    fs::write(&config, offline.join("\n")).unwrap();
+    fs::write(&network, offline.join("\n")).unwrap();
     assert!(here.store.exchange(true).is_err(), "hors ligne");
     here.store.undo(before).unwrap();
-    fs::write(&config, online).unwrap();
+    fs::write(&network, online).unwrap();
     check(Role::Inbox, received);
 }
 

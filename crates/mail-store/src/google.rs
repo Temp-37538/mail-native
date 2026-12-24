@@ -1,121 +1,180 @@
-//! Connecting a Gmail mailbox, through the API of Google.
-use crate::{Home, account::NAME, ortie, tools};
-use mail_data::{Error, Role};
-use serde_json::Value;
-use std::{env, fs, path::PathBuf, sync::atomic::AtomicBool};
+//! Connecting a Gmail mailbox, by IMAP and SMTP with an app password: the
+//! person makes one in their Google account, for this program alone. Google
+//! blocks the application of Pimalaya, which it has not verified.
+use crate::{
+    Home,
+    account::{NAME, SECRET},
+    tools::{self, command_line, quoted},
+};
+use mail_data::Error;
+use std::{env, fs, path::PathBuf};
 
 /// The label that stands for the archives. Gmail has none: archiving there
 /// takes a mail out of the inbox, and this program would lose sight of it.
-pub const ARCHIVE: &str = "Archive";
+const ARCHIVE: &str = "Archive";
 /// How far back mails are brought to this computer.
 const SINCE: &str = "90d";
-const ASKED: &str = "scopes = [\"https://mail.google.com/\"]\nextras.prompt = \"select_account consent\"\n";
+const SERVERS: &str = "imap.server = \"imaps://imap.gmail.com:993\"\nsmtp.server = \"smtps://smtp.gmail.com:465\"\n";
+/// How long an app password is. Google shows it in four groups.
+const LENGTH: usize = 16;
 
-/// For tests: the folder of a Google of this computer (`outils/faux-google`).
+/// For tests: the folder of a Gmail of this computer (`outils/faux-google`).
 fn fake() -> Option<PathBuf> {
     env::var_os("MAIL_GOOGLE").map(PathBuf::from)
 }
 
-fn write_ortie(home: &Home) -> Result<(), Error> {
-    let application = fake().map_or_else(|| home.tools.google.clone(), |folder| folder.join("google.toml"));
-    ortie::write_config(home, &application, ASKED)
-}
-
-/// How Neverest and Himalaya reach Gmail.
-fn server(home: &Home) -> Result<String, Error> {
-    let network = fake().map(|folder| fs::read_to_string(folder.join("reseau.toml"))).transpose()?;
-    Ok(format!("gmail.auth.token.command = {}\n{}", ortie::token_command(home), network.unwrap_or_default()))
-}
-
-/// What Neverest is told of the account, after the place of its store.
-pub fn neverest_config(home: &Home) -> Result<String, Error> {
-    write_ortie(home)?;
-    // Archiving is a move, for which Neverest asks both permissions. The
-    // window never asks for a deletion.
-    Ok(format!(
-        "mail.filter.since = \"{SINCE}\"\n\
-         gmail.collection.filter.include = [\"INBOX\", \"SENT\", \"SPAM\", \"TRASH\", \"{ARCHIVE}\"]\n\
-         gmail.collection.create = false\ngmail.collection.rename = false\ngmail.collection.delete = false\n\
-         gmail.item.create = true\ngmail.item.delete = true\n{}",
-        server(home)?
+/// The app password as Google takes it. Anything else, first of all the
+/// password of the account itself, is refused before it is kept or sent.
+pub fn app_password(typed: &str) -> Result<String, Error> {
+    let password: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
+    if password.len() == LENGTH && password.chars().all(|c| c.is_ascii_alphabetic()) {
+        return Ok(password.to_lowercase());
+    }
+    Err(Error::Refused(
+        "Ce n'est pas un mot de passe d'application : il a 16 lettres, sans chiffre. Ce n'est pas ton mot de passe \
+         Google habituel."
+            .into(),
     ))
 }
 
-/// Has the person accept in the browser that `open` shows, and tells whose
-/// mailbox it is.
-pub fn sign_in(home: &Home, open: impl FnOnce(&str), given_up: &AtomicBool) -> Result<String, Error> {
-    write_ortie(home)?;
-    ortie::sign_in(home, "Google", open, given_up)?;
-    whose(home)
+fn servers(home: &Home, address: &str) -> Result<String, Error> {
+    let servers = fake().map(|folder| fs::read_to_string(folder.join("reseau.toml"))).transpose()?;
+    let (address, password) = (quoted(address), command_line(&home.tools.vault("lire", SECRET)));
+    Ok(format!(
+        "{}imap.sasl.plain.username = {address}\nimap.sasl.plain.password.command = {password}\n\
+         smtp.sasl.plain.username = {address}\nsmtp.sasl.plain.password.command = {password}\n",
+        servers.as_deref().unwrap_or(SERVERS),
+    ))
 }
 
-/// Asks the API of Gmail directly, through Himalaya.
-struct Gmail<'a> {
-    home: &'a Home,
-    config: PathBuf,
+/// What Neverest is told of the account, after the place of its store. Only
+/// `folders` are brought here: « Tous les messages » repeats all the others.
+pub fn neverest_config(home: &Home, address: &str, folders: &[String]) -> Result<String, Error> {
+    // Neither additions nor deletions: see `moves`.
+    Ok(format!(
+        "mail.filter.since = \"{SINCE}\"\n\
+         imap.collection.filter.include = {}\n\
+         imap.collection.create = false\nimap.collection.rename = false\nimap.collection.delete = false\n\
+         imap.item.create = false\nimap.item.delete = false\n{}",
+        command_line(folders),
+        servers(home, address)?
+    ))
 }
 
-impl<'a> Gmail<'a> {
-    fn open(home: &'a Home) -> Result<Self, Error> {
-        let config = home.data.join("serveur.toml");
-        fs::write(&config, format!("[accounts.{NAME}]\ndefault = true\n{}", server(home)?))?;
-        Ok(Self { home, config })
-    }
-
-    fn call(&self, arguments: &[&str]) -> Result<Value, Error> {
-        let answer = tools::call(&self.home.tools.himalaya, &self.config, &[&["gmail"], arguments].concat())?;
-        if answer.code == 0 {
-            return Ok(answer.json);
+/// Tries the mailbox with the password of the vault. Answers the folders to
+/// bring here, whose names are in the language of the person.
+pub fn sign_in(home: &Home, address: &str) -> Result<Vec<String>, Error> {
+    let config = home.data.join("serveur.toml");
+    let outcome = (|| {
+        let servers = servers(home, address)?;
+        fs::write(
+            &config,
+            format!("[accounts.{NAME}]\nstore.root = {}\n{servers}", quoted(home.store().to_string_lossy())),
+        )?;
+        let answer = tools::call(&home.tools.neverest, &config, &["account", "check"])?;
+        let mailbox = &answer.json["accounts"][0]["backends"][0];
+        if let Some(reason) = mailbox["error"].as_str().or(mailbox["smtp"]["error"].as_str()) {
+            home.log("acces", reason);
+            return Err(refusal(reason));
         }
-        self.home.log("acces", &answer.reason());
-        Err(match answer.json["refusal"]["status"].as_u64() {
-            Some(403) => Error::Refused(
-                "Google n'a pas donné accès aux mails. Réessaie, et coche l'accès à Gmail s'il est proposé.".into(),
-            ),
-            Some(_) => Error::Refused("Gmail refuse la demande. Réessaie dans quelques minutes.".into()),
-            None => Error::Offline,
-        })
-    }
+        if mailbox["ok"] != true {
+            home.log("acces", &answer.reason());
+            return Err(Error::Offline);
+        }
+        let mut folders = Vec::new();
+        let mut archive = None;
+        for folder in mailbox["collections"].as_array().into_iter().flatten() {
+            let Some(id) = folder["id"].as_str() else { continue };
+            if matches!(folder["role"].as_str(), Some("inbox" | "sent" | "junk" | "trash")) {
+                folders.push(id.to_owned());
+            } else if id.eq_ignore_ascii_case(ARCHIVE) {
+                archive = Some(id.to_owned());
+            }
+        }
+        if archive.is_none() {
+            fs::write(&config, format!("[accounts.{NAME}]\ndefault = true\n{servers}"))?;
+            let made = tools::call(&home.tools.himalaya, &config, &["mailbox", "create", ARCHIVE])?;
+            // Without it, all but archiving works.
+            match made.code {
+                0 => archive = Some(ARCHIVE.to_owned()),
+                _ => home.log("acces", &made.reason()),
+            }
+        }
+        folders.extend(archive);
+        Ok(folders)
+    })();
+    let _ = fs::remove_file(config);
+    outcome
+}
 
-    /// The id of the label of the archives, if there is one.
-    fn archive(&self) -> Result<Option<String>, Error> {
-        let labels = self.call(&["labels", "list"])?;
-        let mut labels = labels["labels"].as_array().into_iter().flatten();
-        let found = labels.find(|label| label["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(ARCHIVE)));
-        Ok(found.and_then(|label| label["id"].as_str()).map(str::to_owned))
+/// Moves mails from a folder to another by their numbers, as one command of
+/// Gmail: they stay the same mails. One already gone is passed over. Answers
+/// whether Gmail took it. The folders are named as in the store.
+pub fn relocate(home: &Home, address: &str, from: &str, to: &str, uids: &[String]) -> Result<bool, Error> {
+    let source = format!("{NAME}/imap/");
+    let [from, to] = [from, to].map(|folder| folder.strip_prefix(&source).unwrap_or(folder));
+    let config = home.data.join("serveur.toml");
+    fs::write(&config, format!("[accounts.{NAME}]\ndefault = true\n{}", servers(home, address)?))?;
+    let answer = tools::call(&home.tools.himalaya, &config, &["imap", "move", "-m", from, &uids.join(","), to]);
+    let _ = fs::remove_file(config);
+    let answer = answer?;
+    match answer.json["status"].as_str() {
+        Some("OK") => Ok(true),
+        Some(_) => {
+            home.log("deplacement", answer.json["text"].as_str().unwrap_or_default());
+            Ok(false)
+        }
+        None => {
+            let reason = answer.reason();
+            home.log("deplacement", &reason);
+            Err(if is_refused(&reason) { Error::SignIn } else { Error::Offline })
+        }
     }
 }
 
-impl Drop for Gmail<'_> {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.config);
-    }
+/// Whether Google said no to the password, rather than being out of reach or
+/// asked too much, which passes.
+pub fn is_refused(reason: &str) -> bool {
+    let reason = reason.to_lowercase();
+    ["invalid credentials", "application-specific password", "password not accepted"]
+        .iter()
+        .any(|no| reason.contains(no))
 }
 
-fn whose(home: &Home) -> Result<String, Error> {
-    let gmail = Gmail::open(home)?;
-    let profile = gmail.call(&["profile", "get"])?;
-    let address = profile["emailAddress"].as_str().ok_or(Error::SignIn)?.to_lowercase();
-    if gmail.archive()?.is_none() {
-        gmail.call(&["labels", "create", ARCHIVE])?;
+/// Why the mailbox did not open.
+fn refusal(reason: &str) -> Error {
+    if is_refused(reason) {
+        return Error::Refused(
+            "Google refuse ce mot de passe. Vérifie l'adresse et recopie bien les 16 lettres. Un mot de passe \
+             d'application ne marche plus si tu as changé celui de ton compte : crées-en un autre."
+                .into(),
+        );
     }
-    Ok(address)
+    if reason.to_lowercase().contains("web login required") {
+        return Error::Refused(
+            "Google veut vérifier que c'est bien toi. Ouvre gmail.com dans ton navigateur, puis réessaie.".into(),
+        );
+    }
+    Error::Offline
 }
 
-/// Takes the message `id` of Gmail out of the trash, by its labels alone: it
-/// stays the same message.
-pub fn restore(home: &Home, id: &str, to: Role) -> Result<(), Error> {
-    let gmail = Gmail::open(home)?;
-    let label = match to {
-        Role::Inbox => Some("INBOX".to_owned()),
-        Role::Spam => Some("SPAM".to_owned()),
-        Role::Archive => gmail.archive()?,
-        // Gmail never took these labels off.
-        Role::Sent | Role::Drafts | Role::Trash => None,
-    };
-    let mut arguments = vec!["messages", "modify", id, "--remove-label", "TRASH"];
-    if let Some(label) = &label {
-        arguments.extend(["--add-label", label]);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_app_password_is_taken() {
+        assert_eq!(app_password(" abcd efgh\u{a0}ijkl mnop\n").unwrap(), "abcdefghijklmnop");
+        for typed in ["", "abcd efgh ijkl", "MonMotDePasse123", "abcd efgh ijkl mno1", "motdepassebeaucouptroplong"] {
+            assert!(matches!(app_password(typed), Err(Error::Refused(_))), "{typed}");
+        }
     }
-    gmail.call(&arguments).map(drop)
+
+    #[test]
+    fn a_busy_google_is_not_a_wrong_password() {
+        assert!(is_refused("IMAP AUTHENTICATE PLAIN failed: NO Invalid credentials (Failure)"));
+        assert!(is_refused("SMTP AUTH PLAIN failed: rejected 535 5.7.8 Username and Password not accepted."));
+        assert!(!is_refused("IMAP AUTHENTICATE PLAIN failed: NO Too many simultaneous connections. (Failure)"));
+        assert_eq!(refusal("Connection refused (os error 111)"), Error::Offline);
+    }
 }

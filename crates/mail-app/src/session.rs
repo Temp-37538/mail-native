@@ -18,7 +18,7 @@ use zgx::{
 };
 use zgx_desktop::TaskSpawner;
 
-/// Whose page the person accepts on.
+/// Who keeps the mailbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Service {
     Google,
@@ -52,9 +52,11 @@ pub struct Shared {
     worker: BackgroundPool,
     pub stage: Signal<Stage>,
     pub busy: Signal<bool>,
-    /// The one chosen. Microsoft needs the address first.
+    /// The one chosen. Both need the address first.
     pub service: Signal<Option<Service>>,
     pub address: Signal<String>,
+    /// The app password of a Gmail mailbox, until it is in the vault.
+    pub password: Signal<String>,
     /// The page where it waits for the person's answer.
     pub page: Signal<Option<String>>,
     given_up: RefCell<Arc<AtomicBool>>,
@@ -83,6 +85,7 @@ impl Session {
             busy: r.signal(false),
             service: r.signal(None),
             address: r.signal(String::new()),
+            password: r.signal(String::new()),
             page: r.signal(None),
             given_up: RefCell::default(),
             problem: r.signal(None),
@@ -97,7 +100,12 @@ impl Session {
 
     /// Has the person start from the same account, should they reconnect.
     fn remember(&self, account: &Account) {
-        self.service.set(account.is_outlook().then_some(Service::Microsoft));
+        self.service.set(match () {
+            () if account.is_outlook() => Some(Service::Microsoft),
+            () if account.is_gmail() => Some(Service::Google),
+            () => None,
+        });
+        self.password.set(String::new());
         self.address.set(account.address.clone());
     }
 
@@ -122,14 +130,14 @@ impl Session {
         self.service.set(service);
     }
 
-    /// Has the person accept on the page of the service, then opens their
-    /// mailbox.
+    /// Opens the mailbox of the person: Google takes the password they gave,
+    /// Microsoft has them accept on its page.
     pub fn connect(&self, service: Service) {
         if self.busy.get_untracked() {
             return;
         }
         self.service.set(Some(service));
-        let address = self.address.get_untracked();
+        let (address, password) = (self.address.get_untracked(), self.password.get_untracked());
         self.busy.set(true);
         self.problem.set(None);
         let given_up = Arc::new(AtomicBool::new(false));
@@ -141,7 +149,7 @@ impl Session {
             move || {
                 let open = |url: &str| *page.lock().unwrap() = Some(url.to_owned());
                 let account = match service {
-                    Service::Google => Account::connect_google(&home, open, &given_up)?,
+                    Service::Google => Account::connect_google(&home, &address, &password)?,
                     Service::Microsoft => Account::connect_outlook(&home, &address, open, &given_up)?,
                 };
                 Ok((account.clone(), Store::open(home, account)?))
@@ -178,7 +186,13 @@ impl Session {
     }
 
     pub fn open_page(&self) {
-        let Some(url) = self.page.get_untracked() else { return };
+        if let Some(url) = self.page.get_untracked() {
+            self.visit(url);
+        }
+    }
+
+    pub fn visit(&self, url: impl Into<String>) {
+        let url = url.into();
         let session = self.clone();
         self.tasks.spawn(async move {
             if zgx_desktop::open_url(url).await.is_err() {
@@ -195,6 +209,7 @@ impl Session {
         self.busy.set(true);
         self.choose(None);
         self.address.set(String::new());
+        self.password.set(String::new());
         self.stage.set(Stage::Connect);
         self.work(
             move || store.forget(),

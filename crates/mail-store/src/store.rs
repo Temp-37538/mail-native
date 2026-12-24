@@ -5,6 +5,7 @@ use crate::{
     body_text,
     drafts::{self, Drafts, is_draft},
     google,
+    moves::{self, Move, Moves},
     previews::{self, Previews},
     tools::{self, Answer},
 };
@@ -46,8 +47,11 @@ const INCOMPLETE: i32 = 4;
 /// A mail as the store has it.
 struct Mail {
     seq: i64,
-    /// Its key in the store, by which its place on the server is found.
+    /// Its key in the store, by which its number on the server is found.
     link: PimdirLinkId,
+    /// The folder where the store still has it, when it is on its way to the
+    /// one that shows it.
+    still: Option<String>,
     summary: Arc<Summary>,
     flags: PimdirFlags,
     object: Option<PimdirHash>,
@@ -68,6 +72,7 @@ struct Stamp {
     changes: PimdirChangeCursor,
     queue: Vec<i64>,
     previews: usize,
+    moves: u64,
 }
 
 struct State {
@@ -75,8 +80,10 @@ struct State {
     stamp: Option<Stamp>,
     folders: Vec<Mails>,
     drafts: Drafts,
-    /// The moves asked since the start, by the id each gave.
-    moves: HashMap<String, PimdirActionHandle>,
+    /// The moves given to Neverest since the start, by the id each gave.
+    queued: HashMap<String, PimdirActionHandle>,
+    /// Those that Gmail is asked, see [`crate::moves`].
+    moves: Moves,
 }
 
 pub struct Store {
@@ -169,7 +176,7 @@ impl Mail {
             starred: flags.contains(STARRED),
             attached: mail.and_then(|mail| mail.attachment).unwrap_or_default(),
         };
-        Self { seq, link, summary: Arc::new(summary), flags, object, searched }
+        Self { seq, link, still: None, summary: Arc::new(summary), flags, object, searched }
     }
 }
 
@@ -190,6 +197,7 @@ impl State {
             changes: reader.change_cursor().map_err(told)?,
             queue: reader.list_pending_actions().map_err(told)?.iter().map(|action| action.id).collect(),
             previews: previews.known().len(),
+            moves: self.moves.version,
         };
         if self.stamp.as_ref() == Some(&stamp) {
             return Ok(());
@@ -205,6 +213,9 @@ impl State {
             let mails = items.into_iter().map(|item| Mail::new(item, role, &collection.id, previews)).collect();
             folders.push(Mails { role, collection: collection.id, mails });
         }
+        for one in self.moves.all() {
+            show_moved(&mut folders, one);
+        }
         (self.folders, self.stamp) = (folders, Some(stamp));
         Ok(())
     }
@@ -218,6 +229,48 @@ impl State {
         let folder = self.folders.iter().find(|folder| folder.collection == collection).ok_or(Error::Missing)?;
         Ok((folder, folder.mails.iter().find(|mail| mail.seq == seq).ok_or(Error::Missing)?))
     }
+
+    /// The number Gmail gave a mail in this folder.
+    fn uid(&self, folder: &str, link: &PimdirLinkId) -> Result<Option<String>, Error> {
+        let Some(reader) = &self.reader else { return Ok(None) };
+        let bindings = reader.item_bindings(folder, link.as_str()).map_err(told)?;
+        Ok(bindings.into_values().find(|binding| binding.base.is_some()).map(|binding| binding.handle.0))
+    }
+
+    /// Forgets the moves the last reception showed done, and those of mails
+    /// no longer there. Answers how many Gmail left undone.
+    fn settle_moves(&mut self) -> Result<usize, Error> {
+        let mut over = Vec::new();
+        let mut left = 0;
+        for one in self.moves.all() {
+            let Some(reader) = &self.reader else { return Ok(0) };
+            let there = match reader.get_item(&one.from, one.seq).map_err(told)? {
+                Some(item) => self.uid(&one.from, &item.link_id)?.as_ref() == Some(&one.uid),
+                None => false,
+            };
+            if !there {
+                over.push(one.clone());
+            } else if one.asked {
+                left += 1;
+            }
+        }
+        self.moves.retain(|one| !over.contains(one))?;
+        Ok(left)
+    }
+}
+
+/// Shows a mail where it goes, before the store has it there.
+fn show_moved(folders: &mut [Mails], one: &Move) {
+    let Some(from) = folders.iter_mut().find(|folder| folder.collection == one.from) else { return };
+    let Some(at) = from.mails.iter().position(|mail| mail.seq == one.seq) else { return };
+    let mut mail = from.mails.remove(at);
+    let Some(to) = folders.iter_mut().find(|folder| folder.collection == one.to) else { return };
+    if to.mails.iter().any(|mail| mail.seq == one.seq) {
+        return;
+    }
+    let summary = Summary { id: id(one.seq, &one.to), folder: to.role, ..(*mail.summary).clone() };
+    (mail.summary, mail.still) = (Arc::new(summary), Some(one.from.clone()));
+    to.mails.push(mail);
 }
 
 impl Store {
@@ -225,7 +278,8 @@ impl Store {
         account.write_configs(&home)?;
         let previews = Previews::open(home.data.join(previews::FILE));
         let drafts = Drafts::open(home.data.join(drafts::FILE))?;
-        let state = State { reader: None, stamp: None, folders: Vec::new(), drafts, moves: HashMap::new() };
+        let moves = Moves::open(home.data.join(moves::FILE))?;
+        let state = State { reader: None, stamp: None, folders: Vec::new(), drafts, queued: HashMap::new(), moves };
         Ok(Self { home, account, state: Mutex::new(state), previews, exchange: Mutex::new(Vec::new()) })
     }
 
@@ -264,29 +318,81 @@ impl Store {
         Ok(tools::call(&self.home.tools.himalaya, &config, &cancel)?.code == 0)
     }
 
-    /// Whether these ids are of a mail leaving the trash of Gmail, which has a
-    /// way of its own: see [`Store::restore`].
-    fn leaves_gmail_trash(&self, id: &str) -> Result<bool, Error> {
-        Ok(self.account.is_gmail() && self.state()?.find(id).is_ok_and(|(folder, _)| folder.role == Role::Trash))
+    /// The state, once no answer of Gmail about this mail is awaited.
+    fn state_for(&self, id: &str) -> Result<MutexGuard<'_, State>, Error> {
+        let asked = |state: &State| {
+            split(id).is_ok_and(|(seq, folder)| state.moves.to(seq, folder).is_some_and(|one| one.asked))
+        };
+        let state = self.state()?;
+        if !asked(&state) {
+            return Ok(state);
+        }
+        drop(state);
+        // The exchange under way tells; one cut short is done again.
+        let _alone = lock(&self.exchange);
+        let state = self.state()?;
+        if !asked(&state) {
+            return Ok(state);
+        }
+        drop(state);
+        self.sync(&["--init", "--accept-absences"])?;
+        let mut state = self.state()?;
+        state.settle_moves()?;
+        state.update(&self.home, &self.previews)?;
+        if asked(&state) { Err(Error::Offline) } else { Ok(state) }
     }
 
-    /// Takes a mail out of the trash of Gmail, asked of Gmail itself so that
-    /// the message stays the same one. Called with no exchange under way.
-    fn restore(&self, state: &mut State, id: &str, to: Role) -> Result<(), Error> {
+    /// Has Gmail move a mail at the next exchange.
+    fn relocate(&self, state: &mut State, id: &str, to: &str) -> Result<(), Error> {
         let (folder, mail) = state.find(id)?;
+        if mail.still.is_some() {
+            let one = state.moves.to(mail.seq, &folder.collection).cloned().ok_or(Error::Missing)?;
+            return state.moves.redirect(&one, to);
+        }
+        let (seq, from) = (mail.seq, folder.collection.clone());
+        let uid = state.uid(&from, &mail.link)?.ok_or(Error::Missing)?;
+        state.moves.add(Move { seq, from, to: to.to_owned(), uid, asked: false })
+    }
+
+    /// Asks Gmail the moves that wait. Answers how many it refused.
+    fn move_there(&self) -> Result<usize, Error> {
+        let mut state = self.state()?;
+        state.settle_moves()?;
+        if state.moves.all().is_empty() {
+            return Ok(0);
+        }
+        // A mail leaves with the changes made to it before.
         let reader = state.reader.as_ref().ok_or(Error::Missing)?;
-        let bindings = reader.item_bindings(&folder.collection, mail.link.as_str()).map_err(told)?;
-        let Some(binding) = bindings.values().find(|binding| binding.base.is_some()) else {
-            // Gmail does not know yet that it was deleted: only this computer
-            // has to change.
-            let to = state.folder(to).ok_or(Error::Missing)?;
-            let action = PimdirAction::Move { seq: mail.seq, to: to.collection.as_str().into() };
-            return self.enqueue(&folder.collection, &action).map(drop);
-        };
-        google::restore(&self.home, binding.handle.as_str(), to)?;
-        // Seen here at once. If not, the next exchange brings it.
-        self.sync(&["--init"])?;
-        state.update(&self.home, &self.previews)
+        let changed = reader.list_pending_actions().map_err(told)?.iter().any(|queued| {
+            let PimdirAction::SetFlags { seq, .. } = &queued.action else { return false };
+            state.moves.all().iter().any(|one| one.seq == *seq && one.from == queued.collection)
+        });
+        if changed {
+            drop(state);
+            let answer = self.sync(&["--init"])?;
+            if !matches!(answer.code, 0 | 3) {
+                self.home.log("echange", &answer.reason());
+                return Err(self.account.failure(&self.home, &answer.reason()));
+            }
+            state = self.state()?;
+        }
+        let groups = state.moves.ask()?;
+        drop(state);
+        let mut refused = 0;
+        for (route, uids) in groups {
+            match google::relocate(&self.home, &self.account.address, &route.0, &route.1, &uids) {
+                Ok(true) => {}
+                Ok(false) => {
+                    refused += uids.len();
+                    lock(&self.state).moves.retain(|one| (&one.from, &one.to) != (&route.0, &route.1))?;
+                }
+                Err(error) => {
+                    lock(&self.state).moves.wait(&route)?;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(refused)
     }
 
     /// The ids, in the store, of the mails whose text holds these words.
@@ -309,6 +415,7 @@ impl Store {
     }
 
     fn set_flag(&self, collection: &str, mail: &Mail, flag: &str, on: bool) -> Result<(), Error> {
+        let collection = mail.still.as_deref().unwrap_or(collection);
         let mut flags = known(&mail.flags);
         let changed = if on { flags.insert(flag.to_owned()) } else { flags.remove(flag) };
         if !changed {
@@ -558,10 +665,7 @@ impl Mailbox for Store {
     }
 
     fn change(&self, id: &str, change: Change) -> Result<Before, Error> {
-        let moved = matches!(change, Change::Move(role) if role != Role::Trash);
-        let restored = moved && self.leaves_gmail_trash(id)?;
-        let _alone = restored.then(|| lock(&self.exchange));
-        let mut state = self.state()?;
+        let mut state = self.state_for(id)?;
         if is_draft(id) {
             return match change {
                 Change::Seen(_) => state.drafts.change(id, None, None),
@@ -581,14 +685,18 @@ impl Mailbox for Store {
                     let name = if role == Role::Archive { "d'archives" } else { "pour ça" };
                     Error::Refused(format!("Cette boîte mail n'a pas de dossier {name}."))
                 })?;
-                if restored {
-                    before.now = self::id(mail.seq, &to.collection);
-                    self.restore(&mut state, id, role)?;
-                } else if to.collection != folder.collection {
+                if to.collection == folder.collection {
+                    return Ok(before);
+                }
+                if self.account.is_gmail() {
+                    let to = to.collection.clone();
+                    before.now = self::id(mail.seq, &to);
+                    self.relocate(&mut state, id, &to)?;
+                } else {
                     let action = PimdirAction::Move { seq: mail.seq, to: to.collection.as_str().into() };
                     before.now = self::id(mail.seq, &to.collection);
                     let queued = self.enqueue(&folder.collection, &action)?;
-                    state.moves.insert(before.now.clone(), queued);
+                    state.queued.insert(before.now.clone(), queued);
                 }
             }
         }
@@ -596,23 +704,21 @@ impl Mailbox for Store {
     }
 
     fn undo(&self, before: Before) -> Result<(), Error> {
-        let restored = before.now != before.id && !is_draft(&before.id) && self.leaves_gmail_trash(&before.now)?;
-        let _alone = restored.then(|| lock(&self.exchange));
-        let mut state = self.state()?;
+        let mut state = self.state_for(&before.now)?;
         if is_draft(&before.id) {
             return state.drafts.change(&before.id, Some(before.starred), Some(false)).map(drop);
         }
         let (seq, now) = split(&before.now)?;
         let (_, then) = split(&before.id)?;
         // Back first: the store takes no change of a mail on its way.
-        if now != then {
-            let withdrawn = match state.moves.remove(&before.now) {
+        if now != then && self.account.is_gmail() {
+            self.relocate(&mut state, &before.now, then)?;
+        } else if now != then {
+            let withdrawn = match state.queued.remove(&before.now) {
                 Some(action) => self.withdraw(&state, &action)?,
                 None => false,
             };
-            if !withdrawn && restored {
-                self.restore(&mut state, &before.now, before.folder)?;
-            } else if !withdrawn {
+            if !withdrawn {
                 self.enqueue(now, &PimdirAction::Move { seq, to: then.into() })?;
             }
         }
@@ -651,6 +757,7 @@ impl Mailbox for Store {
 
     fn exchange(&self, whole: bool) -> Result<Exchange, Error> {
         let mut doubts = lock(&self.exchange);
+        let refused_moves = if whole { self.move_there()? } else { 0 };
         let answer = match whole {
             true => self.receive(&mut doubts)?,
             false => self.sync(&["--intents-only"])?,
@@ -665,7 +772,14 @@ impl Mailbox for Store {
         let whole_but_sent = blocked && answer.only_sending_failed();
         let held = if whole_but_sent { Vec::new() } else { answer.held() };
         self.home.log("reste", &held.join("\n"));
-        exchange.held = held.len();
+        exchange.held = held.len() + refused_moves;
+        if whole && matches!(answer.code, 0 | 3) {
+            let left = self.state()?.settle_moves()?;
+            // A folder just emptied is believed at the next exchange.
+            if doubts.is_empty() {
+                exchange.held += left;
+            }
+        }
         if !matches!(answer.code, 0 | 3) && !whole_but_sent {
             let reason = answer.reason();
             self.home.log("echange", &reason);

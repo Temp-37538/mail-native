@@ -25,7 +25,6 @@ pub fn tools(data: &Path) -> Result<Tools, String> {
         neverest: program("neverest"),
         himalaya: program("himalaya"),
         ortie: program("ortie"),
-        google: folder.join("google.toml"),
         microsoft: folder.join("microsoft.toml"),
         vault: vault()?,
     })

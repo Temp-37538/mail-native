@@ -1,24 +1,26 @@
 # La fenêtre
 
-Au 24 décembre 2026 : un seul exe, connecté à Gmail ou à Outlook. Rien n'a encore été essayé avec un vrai compte Gmail ou Outlook : seulement avec les faux Google et Microsoft de `outils`. Lire, chercher, écrire, répondre, envoyer, suivre, archiver, mettre à la corbeille, annuler.
+Au 24 décembre 2026 : un seul exe, connecté à Gmail ou à Outlook. Rien n'a encore été essayé avec un vrai compte Gmail ou Outlook : seulement avec les faux Gmail et Microsoft de `outils`. Lire, chercher, écrire, répondre, envoyer, suivre, archiver, mettre à la corbeille, annuler.
 
 ## Le code
 
 - `crates/mail-data` : ce que la fenêtre demande à une boîte mail (`Mailbox`), et une boîte fictive (`demo`, avec la variable `MAIL_DEMO`). Aucune dépendance.
-- `crates/mail-store` : la vraie réponse à `Mailbox`. Elle lit le stockage local de Neverest, y met les actions en attente et lance Neverest, seul à parler au serveur. L'accès va dans le coffre de Windows. `ortie.rs` fait la connexion par le navigateur, `google.rs` et `microsoft.rs` ce qui est propre à chacun. Les boîtes à mot de passe (AgentMail) ne servent qu'aux essais : aucun écran n'en demande.
+- `crates/mail-store` : la vraie réponse à `Mailbox`. Elle lit le stockage local de Neverest, y met les actions en attente et lance Neverest, seul à parler au serveur. L'accès va dans le coffre de Windows. `google.rs` et `microsoft.rs` ont ce qui est propre à chacun, `ortie.rs` la connexion par le navigateur, pour Microsoft, et `moves.rs` les déplacements de Gmail. Les boîtes à mot de passe (AgentMail) ne servent qu'aux essais : aucun écran n'en demande.
 - `crates/mail-app` : l'interface zgx. `session.rs` passe de l'écran de connexion aux mails, `carried.rs` déballe Neverest, Himalaya et Ortie, emportés dans l'exe.
 
-Neverest demande un jeton à Ortie, qui lit et écrit le coffre en appelant l'exe lui-même : `Mail.exe coffre lire <nom>` et `ecrire <nom>`.
+Pour Gmail, Neverest et Himalaya lisent le mot de passe dans le coffre. Pour Outlook, Neverest demande un jeton à Ortie, qui lit et écrit le coffre en appelant l'exe lui-même : `Mail.exe coffre lire <nom>` et `ecrire <nom>`.
 
-Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.json`, `compte.json` (l'adresse, jamais l'accès) et `journal-*.txt`, la dernière erreur de chaque sorte.
+Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.json`, `deplacements.json`, `compte.json` (l'adresse, jamais l'accès) et `journal-*.txt`, la dernière erreur de chaque sorte.
 
 ## Gmail
 
-- L'application déclarée chez Google est celle de Pimalaya. Google ne l'a pas encore validée : il affiche un avertissement et la limite à 100 personnes. Si cette limite est atteinte, il faudra la nôtre.
-- L'accord demandé par Pimalaya est affiché au-dessus du bouton « Continuer avec Google » : ce bouton vaut accord (`--agree-data-use`). Ne pas retirer ce texte.
+- Par IMAP et SMTP, avec un mot de passe d'application : 16 lettres que la personne crée dans son compte Google, une fois la validation en deux étapes activée. L'appli refuse tout ce qui n'a pas cette forme, d'abord le mot de passe du compte.
+- Pas par l'application que Pimalaya a déclarée chez Google : elle n'est pas validée, et Google affiche « Cette appli est bloquée » (constaté le 24 décembre 2026). C'est ce qu'il montre quand une application non validée a atteint ses 100 personnes, limite qui ne se remet pas à zéro (<https://support.google.com/cloud/answer/7454865>). La remettre seulement si Google valide Pimalaya : le code est dans l'historique (`2c7492b`).
+- Google supprime les mots de passe d'application quand celui du compte change : il faut alors en créer un autre. Il n'en propose pas aux comptes en Protection Avancée, ni à ceux dont la validation en deux étapes n'a que des clés de sécurité (<https://support.google.com/accounts/answer/185833>).
+- Neverest n'a le droit ni d'ajouter ni de supprimer (`item.create` et `item.delete` à `false`). Un déplacement attend dans `deplacements.json`, puis Himalaya le demande à Gmail en une seule commande (`UID MOVE`) avant chaque réception : le mail reste le même. Ne pas revenir à la file de Neverest pour Gmail.
+- Les dossiers reçus sont choisis à la connexion d'après leur rôle, car leurs noms suivent la langue du compte. Si elle change, il faut se reconnecter. « Tous les messages » n'est pas reçu : il répète les autres.
 - Les mails des 90 derniers jours sont reçus (`SINCE`). Gmail n'a pas d'archives : l'appli crée un libellé « Archive » et y range.
 - Un mail envoyé ne quitte « Envoyés » que pour la corbeille.
-- Un mail sort de la corbeille par ses libellés, demandé à Gmail par Himalaya (`google::restore`), et non par la file de Neverest : il doit rester le même message. Il faut donc internet.
 
 ## Outlook
 
@@ -50,8 +52,8 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 
 - `cargo test -p mail-app -p mail-data -p mail-store`, `cargo clippy -p mail-app -p mail-data -p mail-store --all-targets -- -D warnings`, `cargo fmt`.
 - Sous Linux sans écran : `libdbus-1-dev`, `xvfb`, `openbox`, `xdotool`, `libxkbcommon-x11-0`. Lancer dans `dbus-run-session` avec `ZGX_RENDERER=gpu`.
-- Sans vrai compte : `npm ci` puis `node serveur.mjs <dossier>` dans `outils/faux-google`, et ouvrir l'appli avec `MAIL_GOOGLE=<dossier>`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger).
+- Sans vrai compte : `node outils/faux-google/serveur.mjs <dossier>` (adresse et mot de passe en tête du fichier), et ouvrir l'appli avec `MAIL_GOOGLE=<dossier>`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger).
 - Pour Outlook : `node outils/faux-microsoft/serveur.mjs <dossier> <greenmail.jar>`, puis `MAIL_MICROSOFT=<dossier>`. `moi@boite.example` marche, `neuf@` ne peut pas envoyer, `ferme@` a IMAP coupé.
-- Workflow **Boite** : `mail-store` sous Windows, sur un faux serveur, sur les faux Google et Microsoft, puis sur l'adresse AgentMail d'essai.
-- Workflow **Interface** : construit l'exe, l'ouvre sous Windows sur le faux Google, se connecte, répond, photographie, puis remplace les fichiers de la préversion `maquette` (`Mail.exe` et les captures).
+- Workflow **Boite** : `mail-store` sous Windows, sur un faux serveur, sur les faux Gmail et Microsoft, puis sur l'adresse AgentMail d'essai.
+- Workflow **Interface** : construit l'exe, l'ouvre sous Windows sur le faux Gmail, se connecte, répond, photographie, puis remplace les fichiers de la préversion `maquette` (`Mail.exe` et les captures).
 - L'exe sans GitHub, depuis Linux : `mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, puis `MAIL_OUTILS_GZ=<dossier des .gz> cargo build --release --locked -p mail-app --target x86_64-pc-windows-gnu`.

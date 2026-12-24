@@ -27,7 +27,10 @@ enum Mechanism {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Access {
-    Gmail,
+    /// By an app password, with the folders to bring here.
+    Gmail {
+        folders: Vec<String>,
+    },
     Outlook,
     /// By a password, for the trials: no screen asks for one.
     Servers {
@@ -97,15 +100,28 @@ impl Account {
         outcome.map(|()| account)
     }
 
-    /// Connects a Gmail mailbox: `open` shows the page where the person
-    /// accepts. What is here of the same mailbox is kept.
-    pub fn connect_google(home: &Home, open: impl FnOnce(&str), given_up: &AtomicBool) -> Result<Self, Error> {
+    /// Connects the Gmail mailbox of this address with an app password, which
+    /// goes to the vault, and leaves it if Google refuses it. What is here of
+    /// the same mailbox is kept.
+    pub fn connect_google(home: &Home, address: &str, password: &str) -> Result<Self, Error> {
+        let address = address.trim().to_lowercase();
+        if !is_address(&address) {
+            return Err(Error::Refused("Cette adresse mail n'est pas complète.".into()));
+        }
+        let password = google::app_password(password)?;
         fs::create_dir_all(&home.data)?;
-        let address = google::sign_in(home, open, given_up)?;
-        Self::replace(home, Self { address, access: Access::Gmail, blocked: false })
+        vault::keep(SECRET, password.as_bytes())?;
+        let outcome = google::sign_in(home, &address).and_then(|folders| {
+            Self::replace(home, Self { address, access: Access::Gmail { folders }, blocked: false })
+        });
+        if outcome.is_err() {
+            vault::erase(SECRET)?;
+        }
+        outcome
     }
 
-    /// Connects the Outlook mailbox of this address, as `connect_google`.
+    /// Connects the Outlook mailbox of this address, in the browser that `open`
+    /// shows. What is here of the same mailbox is kept.
     pub fn connect_outlook(
         home: &Home,
         address: &str,
@@ -132,7 +148,7 @@ impl Account {
     }
 
     pub fn is_gmail(&self) -> bool {
-        self.access == Access::Gmail
+        matches!(self.access, Access::Gmail { .. })
     }
 
     pub fn is_outlook(&self) -> bool {
@@ -141,20 +157,17 @@ impl Account {
 
     /// Whether the server files what is sent by itself.
     pub fn files_sent(&self) -> bool {
-        matches!(self.access, Access::Outlook | Access::Servers { files_sent: true, .. })
+        matches!(self.access, Access::Gmail { .. } | Access::Outlook | Access::Servers { files_sent: true, .. })
     }
 
     /// What a failed exchange means to the person.
     pub fn failure(&self, home: &Home, reason: &str) -> Error {
         match self.access {
-            // Gmail refuses with a 401 the token of an access taken back.
-            Access::Gmail if reason.contains("Resolve the credentials") || reason.contains("401") => {
-                ortie::refusal(home)
-            }
+            Access::Gmail { .. } if google::is_refused(reason) => Error::SignIn,
+            Access::Gmail { .. } => Error::Offline,
             Access::Outlook if reason.contains("Resolve the credentials") => ortie::refusal(home),
             // It says so too when it is asked too much: it passes.
             Access::Outlook if reason.contains("not connected") => Error::Offline,
-            Access::Gmail => Error::Offline,
             Access::Outlook | Access::Servers { .. } => failure(reason),
         }
     }
@@ -207,8 +220,8 @@ impl Account {
     /// no secret: agents can use it while the window is closed.
     pub fn write_configs(&self, home: &Home) -> Result<(), Error> {
         let store = quoted(home.store().to_string_lossy());
-        let access = match self.access {
-            Access::Gmail => google::neverest_config(home)?,
+        let access = match &self.access {
+            Access::Gmail { folders } => google::neverest_config(home, &self.address, folders)?,
             Access::Outlook => microsoft::neverest_config(home, &self.address)?,
             // Archiving is a move, which a server takes as an addition and a
             // deletion. The window asks for no other deletion.
@@ -230,13 +243,20 @@ impl Account {
     /// Takes the key out of the vault, and the copy of the mails off this
     /// computer. The mails do not change on the server.
     pub fn forget(home: &Home) -> Result<(), Error> {
-        ortie::revoke(home);
         vault::erase(SECRET)?;
         Self::remove_files(home)
     }
 
     fn remove_files(home: &Home) -> Result<(), Error> {
-        let files = [FILE, "neverest.toml", "himalaya.toml", "ortie.toml", crate::drafts::FILE, crate::previews::FILE];
+        let files = [
+            FILE,
+            "neverest.toml",
+            "himalaya.toml",
+            "ortie.toml",
+            crate::drafts::FILE,
+            crate::moves::FILE,
+            crate::previews::FILE,
+        ];
         for name in files {
             match fs::remove_file(home.data.join(name)) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),

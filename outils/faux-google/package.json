@@ -1,7 +1,0 @@
-{
-  "name": "faux-google",
-  "private": true,
-  "type": "module",
-  "description": "Un faux Google, pour essayer la connexion Gmail sans aucun vrai compte",
-  "dependencies": { "emulate": "0.15.0" }
-}

@@ -18,8 +18,8 @@ pub fn dialog(app: &App) -> View {
         let about = "Te déconnecter retire de ce PC l'accès, les mails, les brouillons et ce qui attend de partir. \
                      Les mails reçus et envoyés restent dans ta boîte, sur internet.";
         let leave = quiet(None, "Se déconnecter").on_click(with!([app] move || app.leave()));
-        // Only when the mailbox refuses: Google takes an access back when the
-        // password changes, for one.
+        // Only when the mailbox refuses: Google takes a password back when the
+        // one of the account changes, for one.
         let refused = with!([app] move || matches!(app.link.get(), Link::Failed(_)));
         let again = switch_or_none(
             refused,

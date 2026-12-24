@@ -5,6 +5,7 @@ mod account;
 mod drafts;
 mod google;
 mod microsoft;
+mod moves;
 mod ortie;
 mod previews;
 mod store;

@@ -1,7 +1,7 @@
 name: Interface
 
 # Construit l'exe Windows de chaque version, un seul fichier, et verifie qu'il
-# s'ouvre, se connecte a un faux Google, lit et envoie.
+# s'ouvre, se connecte a un faux Gmail, lit et envoie.
 on:
   push:
     paths: ["crates/mail-app/**", "crates/mail-data/**", "crates/mail-store/**", "crates/coffre/**", "outils/**", "Cargo.*", "rustfmt.toml", ".github/workflows/interface.yml"]
@@ -36,7 +36,7 @@ jobs:
           outils/telecharger.sh windows paquet
           ls -la paquet
           mkdir emporte
-          for file in paquet/{neverest,himalaya,ortie}.exe paquet/{google,microsoft}.toml paquet/LICENCE*; do
+          for file in paquet/{neverest,himalaya,ortie}.exe paquet/microsoft.toml paquet/LICENCE*; do
             gzip -9 -n -c "$file" > "emporte/$(basename "$file").gz"
           done
           ls -la emporte
@@ -57,12 +57,10 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       # Jamais une vraie boite ici : le depot est public, les captures aussi.
-      - name: Start a fake Google
-        working-directory: outils/faux-google
+      - name: Start a fake Gmail
         run: |
-          npm ci --silent
-          node serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
-          for _ in $(seq 60); do grep -q "Google pr" google.log && break; sleep 1; done
+          node outils/faux-google/serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
+          for _ in $(seq 60); do grep -q "Gmail pr" google.log && break; sleep 1; done
           cat google.log
           echo "MAIL_GOOGLE=$(cygpath -w "$RUNNER_TEMP/google")" >> "$GITHUB_ENV"
       - name: Open it, connect, read, write and take pictures
@@ -103,23 +101,26 @@ jobs:
           }
           $app = Open-App
           Save-Screen 1-connexion
-          # Le navigateur s'ouvre devant ; le faux Google accepte aussitot.
-          Press "{TAB}{ENTER}" 30
-          Show-App $app
-          Save-Screen 2-reception
+          Press "{TAB}{ENTER}" 2
+          Save-Screen 2-gmail
+          Press "moi@boite.example" 1
+          Press "{TAB}" 1
+          Press "abcd efgh ijkl mnop" 1
+          Press "{ENTER}" 25
+          Save-Screen 3-reception
           Press "{DOWN}" 2
-          Save-Screen 3-lecture
+          Save-Screen 4-lecture
           Press "r" 2
           Press "Merci, c'est parfait." 1
-          Save-Screen 4-reponse
+          Save-Screen 5-reponse
           Press "^{ENTER}" 3
-          Save-Screen 5-envoye
+          Save-Screen 6-envoye
           Test-Alive $app
           "Titre : $($app.MainWindowTitle), memoire : $([int]($app.WorkingSet64 / 1MB)) Mo"
           Close-App $app
           # L'acces vient maintenant du coffre de Windows : rien a refaire.
           $app = Open-App
-          Save-Screen 6-reouverture
+          Save-Screen 7-reouverture
           Close-App $app
           $data = "$env:LOCALAPPDATA/mail-native"
           Get-ChildItem $data -Recurse -File | ForEach-Object { "$($_.Length) $($_.FullName.Substring($data.Length))" }
@@ -127,7 +128,7 @@ jobs:
           if (-not (Test-Path "$data/compte.json")) { Write-Error "Pas connecte"; exit 1 }
       - name: Check that the answer left
         run: |
-          paquet/himalaya.exe envelope list -m SENT -c "$LOCALAPPDATA/mail-native/himalaya.toml" | tee envoyes.txt
+          paquet/himalaya.exe envelope list -m sent -c "$LOCALAPPDATA/mail-native/himalaya.toml" | tee envoyes.txt
           grep -q "Re: Plans du salon" envoyes.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -163,7 +164,7 @@ jobs:
           mkdir pub
           find recu -name '*.exe' -exec cp {} pub/Mail.exe \;
           find recu -name '*.png' -exec cp {} pub/ \;
-          notes="Version $VERSION. L'appli mail, un seul fichier : telecharger Mail.exe et l'ouvrir, sans installation. Elle se connecte a une boite Gmail et envoie de vrais mails. Les images montrent l'appli ouverte sous Windows par GitHub, sur un faux Google et des mails inventes."
+          notes="Version $VERSION. L'appli mail, un seul fichier : telecharger Mail.exe et l'ouvrir, sans installation. Elle se connecte a une boite Gmail ou Outlook et envoie de vrais mails. Les images montrent l'appli ouverte sous Windows par GitHub, sur un faux Gmail et des mails inventes."
           gh release view maquette > /dev/null 2>&1 ||
             gh release create maquette --prerelease --target "$GITHUB_SHA" --title "Mail" --notes "$notes"
           gh release edit maquette --prerelease --title "Mail $VERSION" --notes "$notes"

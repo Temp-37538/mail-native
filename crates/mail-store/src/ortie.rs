@@ -75,16 +75,3 @@ pub fn refusal(home: &Home) -> Error {
         _ => Error::Offline,
     }
 }
-
-/// Gives the access back to the service, if it has a way. Without internet it
-/// stays in the list of the person's account, with no key left to use it.
-pub fn revoke(home: &Home) {
-    let config = fs::read_to_string(home.ortie_config()).unwrap_or_default();
-    // Microsoft has none.
-    if config.lines().any(|line| line.starts_with("endpoints.revocation"))
-        && let Ok(answer) = tools::call(&home.tools.ortie, &home.ortie_config(), &["token", "revoke"])
-        && answer.code != 0
-    {
-        home.log("acces", &answer.reason());
-    }
-}

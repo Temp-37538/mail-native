@@ -12,9 +12,7 @@ pub struct Tools {
     pub neverest: PathBuf,
     pub himalaya: PathBuf,
     pub ortie: PathBuf,
-    /// The application by which Google knows Ortie.
-    pub google: PathBuf,
-    /// The one by which Microsoft knows it.
+    /// The application by which Microsoft knows Ortie.
     pub microsoft: PathBuf,
     /// The command of the vault, before `lire` or `ecrire` and a name.
     pub vault: Vec<String>,

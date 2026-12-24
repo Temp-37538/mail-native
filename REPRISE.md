@@ -8,6 +8,7 @@
 - Le workflow `Base` la refait sous Linux et Windows. Une étiquette `essai-*` publie en plus le dossier d'essai en préversion sur GitHub.
 - Reste à faire par le propriétaire : l'essai sur une boîte Gmail d'essai, avec `essai.exe`. Puis le même avec Outlook.
 - Outlook se connecte dans l'appli, par IMAP et SMTP, essayé sur un faux Microsoft seulement : voir `crates/mail-app/README.md`.
+- Gmail se connecte dans l'appli par IMAP et SMTP, avec un mot de passe d'application : Google bloque l'application de Pimalaya (24 décembre). `essai.exe` passe encore par elle et ne marche donc plus sur Gmail.
 - La répétition ne couvre ni l'API de Gmail, ni la connexion Google : seul l'essai réel les prouve.
 
 - Essai réel réussi le 24 décembre, par internet, sur l'adresse AgentMail réservée à Claude (`essai imap`, depuis un vrai Windows) : synchro, lecture et recherche serveurs coupés, envoi mis en file, parti une seule fois et reçu. Le workflow le refait à chaque changement du code, avec le secret `AGENTMAIL_CLE`.
