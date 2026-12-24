@@ -141,7 +141,8 @@ jobs:
   # /releases/download/maquette/Mail.exe
   publier:
     needs: windows
-    if: github.event_name == 'push'
+    # Une seule branche publie : les autres remplaceraient l'exe du proprietaire.
+    if: github.event_name == 'push' && github.ref_name == 'temp/project-thread-jpl2bf'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
