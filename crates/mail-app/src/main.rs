@@ -1,23 +1,28 @@
-//! L'interface : une fenêtre zgx sur une boîte mail. Pour l'instant une
-//! maquette, sur la boîte fictive de `mail_data::demo`.
+//! L'interface : une fenêtre zgx sur une boîte mail, celle de `mail_store`. Avec
+//! `MAIL_DEMO`, la boîte fictive de `mail_data::demo`, sans aucun compte.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod carried;
 mod clock;
 mod motion;
 mod native;
 mod reply;
 mod screens;
+mod session;
 mod toaster;
 mod ui;
 
 use app::App;
-use mail_data::{Mailbox, demo::Demo};
-use std::{path::PathBuf, sync::Arc};
+use mail_data::demo::Demo;
+use mail_store::Home;
+use session::{Session, Stage};
+use std::{io::Write, path::PathBuf, process::ExitCode, rc::Rc, sync::Arc, time::Duration};
 use zgx::{
     compose::prelude::*,
+    reactive::Runtime,
     theme::{self, ThemeKind, Themes},
 };
-use zgx_desktop::{Application, FontData, Titlebar, WindowOptions};
+use zgx_desktop::{Application, FontData, TaskSpawner, Titlebar, WindowOptions};
 
 const FONTS: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/Geist-Regular.ttf"),
@@ -26,7 +31,14 @@ const FONTS: [&[u8]; 3] = [
 ];
 const THEME: &str = "mail-sombre";
 
-fn main() {
+fn main() -> ExitCode {
+    // Called by Neverest, which needs the key to open the mailbox.
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let [vault, read, name] = &arguments[..]
+        && (vault.as_str(), read.as_str()) == ("coffre", "lire")
+    {
+        return hand_over(name);
+    }
     // No console on Windows: an error at start is written to a file.
     if let Err(error) = run() {
         eprintln!("{error}");
@@ -34,14 +46,21 @@ fn main() {
             let _ = std::fs::create_dir_all(&folder);
             let _ = std::fs::write(folder.join("erreur.txt"), error.to_string());
         }
-        std::process::exit(1);
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+/// Writes a secret of the vault to the program that asked.
+fn hand_over(name: &str) -> ExitCode {
+    let mut output = std::io::stdout();
+    match mail_store::vault::read(name) {
+        Ok(Some(secret)) if output.write_all(&secret).and_then(|()| output.flush()).is_ok() => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
     }
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    // The one line to change for the real mails.
-    let mailbox: Arc<dyn Mailbox> = Arc::new(Demo::new(clock::now));
-
     let mut application = Application::new().application_id("fr.temp37538.mail-native")?;
     for font in FONTS {
         application = application.font(FontData::new(Arc::<[u8]>::from(font))?);
@@ -61,20 +80,54 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             register_theme(cx.ui.theme());
             // Ctrl + F goes to the app's own search.
             cx.ui.set_find_in_page(false);
-            match App::new(mailbox, cx) {
-                Ok(app) => cx.render(screens::shell::shell(&app)),
-                Err(error) => cx.render(
-                    column()
-                        .w_full()
-                        .h_full()
-                        .bg(ui::BACKGROUND)
-                        .text_color(ui::TEXT)
-                        .font_family(ui::SANS)
-                        .child(ui::empty(ui::Icon::Alert, "Impossible d'ouvrir la boîte mail", &error)),
-                ),
+            let (runtime, tasks) = (cx.ui.runtime.clone(), cx.tasks.clone());
+            let stage = match start(&runtime, &tasks) {
+                Ok(view) => view,
+                Err(error) => stopped(&error),
             };
+            let outlined = with!([tasks] move |_| {
+                tasks.spawn(async {
+                    // The window is there once it has drawn.
+                    zgx::timer::sleep(Duration::from_millis(50)).await;
+                    native::outline();
+                });
+            });
+            cx.render(
+                column()
+                    .w_full()
+                    .h_full()
+                    .items_stretch()
+                    .bg(ui::BACKGROUND)
+                    .text_color(ui::TEXT)
+                    .font_family(ui::SANS)
+                    .text_size(14.)
+                    .on_mount(outlined)
+                    .child(stage),
+            );
         })?;
     Ok(())
+}
+
+/// What fills the window, from now until it closes.
+fn start(runtime: &Runtime, tasks: &TaskSpawner) -> Result<View, String> {
+    if std::env::var_os("MAIL_DEMO").is_some() {
+        let app = App::new(Arc::new(Demo::new(clock::now)), runtime, tasks, Rc::new(|| {}))?;
+        return Ok(screens::shell::shell(&app));
+    }
+    let data = data_folder().ok_or("Le dossier de l'appli est introuvable.")?;
+    std::fs::create_dir_all(&data).map_err(|error| error.to_string())?;
+    let session = Session::new(Home { tools: carried::tools(&data)?, data }, runtime, tasks)?;
+    let shown = with!([session] move || session.stage.get());
+    let view = switch(shown, move |stage, _| match stage {
+        Stage::Connect => screens::connect::connect(&session),
+        Stage::Mails(app) => screens::shell::shell(&app),
+        Stage::Stopped(error) => stopped(&error),
+    });
+    Ok(view.flex_col().items_stretch().w_full().h_full())
+}
+
+fn stopped(error: &str) -> View {
+    ui::empty(ui::Icon::Alert, "Impossible d'ouvrir la boîte mail", error)
 }
 
 /// The colours of what zgx draws itself: fields, tooltips, scrollbars.
@@ -110,6 +163,9 @@ fn register_theme(themes: &Themes) {
 }
 
 fn data_folder() -> Option<PathBuf> {
+    if let Some(folder) = std::env::var_os("MAIL_DOSSIER") {
+        return Some(folder.into());
+    }
     if cfg!(windows) {
         return Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("mail-native"));
     }

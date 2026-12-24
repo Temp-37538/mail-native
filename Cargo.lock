@@ -1881,7 +1881,9 @@ name = "mail-app"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "flate2",
  "mail-data",
+ "mail-store",
  "winresource",
  "zgx",
  "zgx-desktop",

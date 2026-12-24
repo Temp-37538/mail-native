@@ -14,6 +14,7 @@ pub fn reply(message: &Message) -> Draft {
         to: message.from.address.clone(),
         subject: prefixed("Re:", &message.subject),
         body: format!("\n\nLe {}, {} a écrit :\n{quoted}", clock::long(message.date), message.from.name),
+        answers: None,
     }
 }
 
@@ -28,6 +29,7 @@ pub fn forward(message: &Message) -> Draft {
             from.address,
             clock::long(*date),
         ),
+        answers: None,
     }
 }
 

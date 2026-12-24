@@ -1,8 +1,8 @@
 //! The window around the parts, and its keys.
-use super::{help, list, reader, sidebar, write};
+use super::{account, help, list, reader, sidebar, write};
 use crate::{
     app::{App, Peek},
-    native, toaster,
+    toaster,
     ui::*,
     with,
 };
@@ -37,21 +37,7 @@ pub fn shell(app: &App) -> View {
         .child(sidebar::sidebar(app))
         .child(list::list(app))
         .child(reader::reader(app));
-    let window = column()
-        .w_full()
-        .h_full()
-        .items_stretch()
-        .child(
-            div()
-                .w_full()
-                .h(TITLE_BAR)
-                .shrink_0()
-                .bg(BACKGROUND)
-                .border_edges(Insets { bottom: 1., ..Default::default() })
-                .border_color(BORDER)
-                .window_drag(),
-        )
-        .child(parts);
+    let window = column().w_full().h_full().items_stretch().child(title_bar()).child(parts);
     overlay()
         .w_full()
         .h_full()
@@ -59,26 +45,32 @@ pub fn shell(app: &App) -> View {
         .text_color(TEXT)
         .font_family(SANS)
         .text_size(14.)
-        .on_mount(with!([app] move |node| {
-            *root.borrow_mut() = Some(node);
-            app.tasks.spawn(async {
-                // The window is there once it has drawn.
-                zgx::timer::sleep(Duration::from_millis(50)).await;
-                native::outline();
-            });
-        }))
+        .on_mount(move |node| *root.borrow_mut() = Some(node))
         .on_event(keys)
         .takes_unfocused_keys()
         .child(window)
         .child(write::dialog(app))
         .child(help::dialog(app))
+        .child(account::dialog(app))
         .child(toaster::host(app))
+}
+
+/// Empty: Windows draws its buttons over it.
+pub fn title_bar() -> View {
+    div()
+        .w_full()
+        .h(TITLE_BAR)
+        .shrink_0()
+        .bg(BACKGROUND)
+        .border_edges(Insets { bottom: 1., ..Default::default() })
+        .border_color(BORDER)
+        .window_drag()
 }
 
 /// Whether the key was one of the app's.
 fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bool) -> bool {
     // A dialog is over the rest, and has its own keys.
-    if app.writing.with_untracked(Option::is_some) || app.help.get_untracked() {
+    if app.writing.with_untracked(Option::is_some) || app.help.get_untracked() || app.account.get_untracked() {
         return false;
     }
     let Modifiers { control, alt, meta, .. } = modifiers;
@@ -98,6 +90,7 @@ fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bo
         return true;
     }
     match key {
+        Key::Function(5) if !repeat => app.exchange(true),
         Key::ArrowDown => app.step(1),
         Key::ArrowUp => app.step(-1),
         Key::Escape if typing => app.clear_search(),

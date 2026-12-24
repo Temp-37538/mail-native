@@ -27,6 +27,12 @@ fn local(seconds: i64) -> DateTime<Local> {
     DateTime::from_timestamp(seconds, 0).unwrap_or_default().with_timezone(&Local)
 }
 
+/// `14:32`
+pub fn time(seconds: i64) -> String {
+    let at = local(seconds);
+    format!("{:02}:{:02}", at.hour(), at.minute())
+}
+
 /// In a list: `14:32`, `Hier`, `mardi`, `3 déc.` or `03/12/2025`.
 pub fn short(seconds: i64) -> String {
     short_from(local(seconds), Local::now())

@@ -1,7 +1,7 @@
 //! The mails of a folder or of a search, under the search field.
 use super::sidebar::{place_icon, place_name, role_name};
 use crate::{
-    app::{App, Peek},
+    app::{App, Link, Peek},
     clock,
     ui::*,
     with,
@@ -26,8 +26,9 @@ pub fn list(app: &App) -> View {
             }
         })));
         let content = switch(
-            with!([app] move || (app.loaded.get(), app.items.with(Vec::is_empty))),
-            with!([app] move |(loaded, none), _| match (loaded, none) {
+            // The last one, for what an empty list says.
+            with!([app] move || (app.loaded.get(), app.items.with(Vec::is_empty), app.link.get() == Link::Starting)),
+            with!([app] move |(loaded, none, _), _| match (loaded, none) {
                 (false, _) => div(),
                 (true, true) => nothing(&app),
                 (true, false) => mails(&app),
@@ -122,6 +123,9 @@ fn nothing(app: &App) -> View {
     app.runtime.untracked(|| match (app.listed(), app.unread_only.get()) {
         (Place::Everywhere, _) => empty(Icon::Search, "Aucun résultat", "Essaie avec un autre mot."),
         (_, true) => empty(Icon::MailOpen, "Tout est lu", "Il n'y a aucun mail non lu ici."),
+        _ if app.link.get() == Link::Starting => {
+            empty(Icon::Inbox, "Réception des mails", "La première fois peut prendre quelques minutes.")
+        }
         (place, false) => empty(place_icon(place), "Aucun mail", "Ce dossier est vide."),
     })
 }

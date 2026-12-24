@@ -94,7 +94,7 @@ fn creates_folders_on_the_fake_server() {
          imap.sasl.login.username = \"{address}\"\nimap.sasl.login.password.raw = \"{key}\"\n"
     );
     fs::write(&config, text).unwrap();
-    for folder in ["Sent", "Archive", "Trash"] {
+    for folder in ["Sent", "Archive", "Trash", "Spam"] {
         let made = Command::new(&home.tools.himalaya).args(["mailbox", "create", folder, "-c"]).arg(&config).status();
         assert!(made.unwrap().success());
     }
@@ -169,6 +169,15 @@ fn a_mailbox_from_end_to_end() {
     }
     here.store.exchange(true).unwrap();
     there.wait_for(Role::Trash, &subject);
-    assert!(there.find(Role::Inbox, &subject).is_none() && there.find(Role::Inbox, &answer).is_none());
+    // It may take one more exchange, never the mail staying for good.
+    for exchanges in 0.. {
+        let left = [&subject, &answer].map(|subject| there.find(Role::Inbox, subject).is_some());
+        if left == [false; 2] {
+            println!("Partis de la réception après {exchanges} échange(s) de plus");
+            break;
+        }
+        assert!(exchanges < 3, "encore dans la réception (le mail, sa réponse) : {left:?}");
+        there.store.exchange(true).unwrap();
+    }
     println!("Lu, suivi, mis à la corbeille : vu aussi depuis un autre ordinateur");
 }

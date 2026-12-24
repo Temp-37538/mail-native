@@ -11,7 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flate2 = "1"
 mail-data = { path = "../mail-data" }
+mail-store = { path = "../mail-store" }
 zgx = { workspace = true }
 zgx-desktop = { workspace = true }
 

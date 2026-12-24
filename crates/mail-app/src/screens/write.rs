@@ -87,7 +87,7 @@ fn content(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .border_color(BORDER)
         .child(primary(Some(Icon::Send), "Envoyer").on_click(with!([app] move || app.send())))
         .child(keys("Ctrl Entrée"))
-        .child(filling(div()))
+        .child(filling(problem(&writing.problem)))
         .child(quiet(None, "Abandonner").on_click(with!([app] move || app.drop_writing())));
     column()
         .w_full()

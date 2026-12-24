@@ -1,10 +1,10 @@
 name: Interface
 
 # Construit l'exe Windows de chaque version, un seul fichier, et verifie qu'il
-# s'ouvre et repond au clavier.
+# s'ouvre, se connecte a un faux serveur mail, lit et envoie.
 on:
   push:
-    paths: ["crates/mail-app/**", "crates/mail-data/**", "Cargo.*", "rustfmt.toml", ".github/workflows/interface.yml"]
+    paths: ["crates/mail-app/**", "crates/mail-data/**", "crates/mail-store/**", "crates/coffre/**", "outils/**", "Cargo.*", "rustfmt.toml", ".github/workflows/interface.yml"]
   workflow_dispatch:
 
 permissions:
@@ -25,10 +25,21 @@ jobs:
       VERSION: 0.1.${{ github.run_number }}
       # Runtime C statique : rien d'autre a installer.
       RUSTFLAGS: -C target-feature=+crt-static
+      # Les programmes que l'exe emporte.
+      MAIL_OUTILS_GZ: ${{ github.workspace }}/emporte
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt -p mail-app -p mail-data --check
+      - name: Pack the programs the exe carries
+        run: |
+          outils/telecharger.sh windows paquet
+          ls -la paquet
+          mkdir emporte
+          for file in paquet/neverest.exe paquet/himalaya.exe paquet/LICENCE*; do
+            gzip -9 -n -c "$file" > "emporte/$(basename "$file").gz"
+          done
+          ls -la emporte
       # Sous Windows, pour voir aussi le code propre a Windows.
       - run: cargo clippy --release --locked -p mail-app -p mail-data --all-targets -- -D warnings
       - run: cargo test --release --locked -p mail-app -p mail-data
@@ -45,8 +56,17 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 90
-      - name: Open it, press keys and take pictures
+      # Jamais une vraie boite ici : le depot est public, les captures aussi.
+      - name: Fill a fake mail server
+        run: |
+          java -Dgreenmail.setup.test.all -Dgreenmail.hostname=127.0.0.1 -Dgreenmail.users.login=email \
+            -Dgreenmail.users=moi:cle@boite.example -jar paquet/greenmail.jar > greenmail.log 2>&1 &
+          sleep 15
+          outils/faux-serveur.sh "$PWD/paquet"
+      - name: Open it, connect, read, write and take pictures
         shell: pwsh
+        env:
+          MAIL_SERVEURS: imap://127.0.0.1:3143 smtp://127.0.0.1:3025
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           function Save-Screen($name) {
@@ -55,27 +75,63 @@ jobs:
             [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
             $picture.Save("$pwd/$name.png")
           }
-          $app = Start-Process "out/Mail-$env:VERSION.exe" -PassThru
-          Start-Sleep -Seconds 15
-          Save-Screen 1-ouverture
-          $app.Refresh()
-          $reason = "$env:LOCALAPPDATA/mail-native/erreur.txt"
-          if (Test-Path $reason) { Get-Content $reason }
-          if ($app.HasExited) { Write-Error "Ferme avec le code $($app.ExitCode)"; exit 1 }
-          (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
-          Start-Sleep -Seconds 1
-          foreach ($step in @(@("{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}", "2-lecture"), @("e", "3-archive"), @("r", "4-reponse"))) {
-            [System.Windows.Forms.SendKeys]::SendWait($step[0])
-            Start-Sleep -Seconds 2
-            Save-Screen $step[1]
+          function Press($keys, $seconds) {
+            [System.Windows.Forms.SendKeys]::SendWait($keys)
+            Start-Sleep -Seconds $seconds
           }
-          [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
-          Start-Sleep -Seconds 1
-          $app.Refresh()
-          if ($app.HasExited) { Write-Error "Ferme avec le code $($app.ExitCode)"; exit 1 }
+          function Test-Alive($app) {
+            $app.Refresh()
+            $reason = "$env:LOCALAPPDATA/mail-native/erreur.txt"
+            if (Test-Path $reason) { Get-Content $reason }
+            if ($app.HasExited) { Write-Error "Ferme avec le code $($app.ExitCode)"; exit 1 }
+          }
+          function Open-App {
+            $app = Start-Process "out/Mail-$env:VERSION.exe" -PassThru
+            Start-Sleep -Seconds 12
+            Test-Alive $app
+            (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
+            Start-Sleep -Seconds 1
+            $app
+          }
+          function Close-App($app) {
+            Test-Alive $app
+            $app.CloseMainWindow() | Out-Null
+            if (-not $app.WaitForExit(5000)) { Write-Error "Ne se ferme pas"; exit 1 }
+          }
+          $app = Open-App
+          Press "moi@boite.example{TAB}cle" 1
+          Save-Screen 1-connexion
+          Press "{ENTER}" 15
+          Save-Screen 2-reception
+          Press "{DOWN}" 2
+          Save-Screen 3-lecture
+          Press "r" 2
+          Press "Merci, c'est parfait." 1
+          Save-Screen 4-reponse
+          Press "^{ENTER}" 3
+          Save-Screen 5-envoye
+          Test-Alive $app
           "Titre : $($app.MainWindowTitle), memoire : $([int]($app.WorkingSet64 / 1MB)) Mo"
-          $app.CloseMainWindow() | Out-Null
-          if (-not $app.WaitForExit(5000)) { Write-Error "Ne se ferme pas"; exit 1 }
+          Close-App $app
+          # La cle vient maintenant du coffre de Windows : rien a retaper.
+          $app = Open-App
+          Save-Screen 6-reouverture
+          Close-App $app
+          $data = "$env:LOCALAPPDATA/mail-native"
+          Get-ChildItem $data -Recurse -File | ForEach-Object { "$($_.Length) $($_.FullName.Substring($data.Length))" }
+          Get-ChildItem $data -Filter journal-*.txt | ForEach-Object { $_.Name; Get-Content $_ }
+          if (-not (Test-Path "$data/compte.json")) { Write-Error "Pas connecte"; exit 1 }
+      - name: Check that the answer left
+        run: |
+          cat > lire.toml <<'FIN'
+          [accounts.faux]
+          default = true
+          imap.server = "imap://127.0.0.1:3143"
+          imap.sasl.login.username = "moi@boite.example"
+          imap.sasl.login.password.raw = "cle"
+          FIN
+          paquet/himalaya.exe envelope list -m Sent -c lire.toml | tee envoyes.txt
+          grep -q "Re: Plans du salon" envoyes.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -109,8 +165,11 @@ jobs:
           mkdir pub
           find recu -name '*.exe' -exec cp {} pub/Mail.exe \;
           find recu -name '*.png' -exec cp {} pub/ \;
-          notes="Version $VERSION. La fenetre de l'appli, avec des mails inventes : elle ne se connecte a rien et n'envoie rien. Telecharger Mail.exe et l'ouvrir, sans installation. Les images montrent l'appli ouverte sous Windows par GitHub."
+          notes="Version $VERSION. L'appli mail, un seul fichier : telecharger Mail.exe et l'ouvrir, sans installation. Elle se connecte pour l'instant a une boite AgentMail et envoie de vrais mails. Les images montrent l'appli ouverte sous Windows par GitHub, sur une boite et des mails inventes."
           gh release view maquette > /dev/null 2>&1 ||
-            gh release create maquette --prerelease --target "$GITHUB_SHA" --title "Maquette" --notes "$notes"
-          gh release edit maquette --prerelease --title "Maquette $VERSION" --notes "$notes"
+            gh release create maquette --prerelease --target "$GITHUB_SHA" --title "Mail" --notes "$notes"
+          gh release edit maquette --prerelease --title "Mail $VERSION" --notes "$notes"
+          # Les images d'avant, qui n'auraient plus le meme nom.
+          gh release view maquette --json assets -q '.assets[].name' | { grep '\.png$' || true; } |
+            while read -r old; do gh release delete-asset maquette "$old" --yes; done
           gh release upload maquette pub/* --clobber

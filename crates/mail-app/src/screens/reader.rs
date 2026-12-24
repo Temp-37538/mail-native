@@ -66,16 +66,20 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
 
 fn toolbar(app: &App, is_draft: bool) -> View {
     let put_away = with!([app] move || {
-        app.current().is_some_and(|mail| matches!(mail.folder, Role::Archive | Role::Trash))
+        app.current().is_some_and(|mail| matches!(mail.folder, Role::Archive | Role::Trash | Role::Spam))
     });
-    let archive = switch(
-        put_away,
-        with!([app] move |away, _| {
+    let can_archive = with!([app] move || app.has(Role::Archive));
+    let archive = switch_or_none(
+        move || (put_away(), can_archive()),
+        with!([app] move |(away, can_archive): (bool, bool), _| {
+            if !away && !can_archive {
+                return None;
+            }
             let (symbol, label, hint) = match away {
                 true => (Icon::Back, "Remettre en réception", "Remettre en réception (E)"),
                 false => (Icon::Archive, "Archiver", "Archiver (E)"),
             };
-            icon_button(icon(symbol, 17., MUTED), label, hint).on_click(with!([app] move || app.archive()))
+            Some(icon_button(icon(symbol, 17., MUTED), label, hint).on_click(with!([app] move || app.archive())))
         }),
     );
     let delete = icon_button(icon(Icon::Trash, 17., MUTED), "Supprimer", "Supprimer (Suppr)")

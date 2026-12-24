@@ -1,25 +1,29 @@
 # La fenêtre
 
-Maquette au 24 décembre 2026 : la fenêtre complète, sur une boîte fictive. Aucun compte, aucun réseau, aucun envoi. Rien n'est gardé à la fermeture, sauf la place de la fenêtre.
+Au 24 décembre 2026 : un seul exe, sur une vraie boîte AgentMail. Lire, chercher, écrire, répondre, envoyer, suivre, archiver, mettre à la corbeille, annuler.
 
 ## Le code
 
-- `crates/mail-data` : ce que la fenêtre demande à une boîte mail (`Mailbox`), et la boîte fictive (`demo`). Aucune dépendance.
-- `crates/mail-app` : l'interface zgx. Elle ne connaît que `Mailbox`.
+- `crates/mail-data` : ce que la fenêtre demande à une boîte mail (`Mailbox`), et une boîte fictive (`demo`, avec la variable `MAIL_DEMO`). Aucune dépendance.
+- `crates/mail-store` : la vraie réponse à `Mailbox`. Elle lit le stockage local de Neverest, y met les actions en attente et lance Neverest, seul à parler au serveur. La clé va dans le coffre de Windows.
+- `crates/mail-app` : l'interface zgx. `session.rs` passe de l'écran de connexion aux mails, `carried.rs` déballe Neverest et Himalaya, emportés dans l'exe.
 
-## Brancher les vrais mails
+Neverest obtient la clé en appelant l'exe lui-même : `Mail.exe coffre lire <nom>`.
 
-Écrire une deuxième réponse à `Mailbox`, sur le stockage local que lit Himalaya, et la donner dans `run()` de `main.rs` à la place de `Demo`. Restent alors à adapter :
+Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.json`, `compte.json` (l'adresse, jamais la clé) et `journal-*.txt`, la dernière erreur de chaque sorte.
 
-- les mails HTML (WebView2, JavaScript coupé, images distantes bloquées) : la maquette n'affiche que du texte ;
-- l'envoi : « Envoyer » range le mail dans les brouillons, et le dit ;
+## Reste à faire
+
+- Gmail : l'accord Google passe par Ortie, à emporter aussi dans l'exe ;
+- les mails HTML (WebView2, JavaScript coupé, images distantes bloquées) : leur texte seul s'affiche ;
 - les pièces jointes : elles s'affichent, mais ne s'ouvrent pas et ne s'ajoutent pas ;
-- l'arrivée de nouveaux mails : appeler `App::refresh` ;
-- les dossiers propres au compte : `Role` n'a que les cinq habituels.
+- les dossiers propres au compte : `Role` n'a que les six habituels ;
+- les brouillons restent sur le PC ;
+- les notifications.
 
 ## À savoir
 
-- `App::ask` fait tout le travail de la boîte sur un seul autre fil, dans l'ordre demandé.
+- `App::ask` fait le travail de la boîte sur un autre fil, dans l'ordre demandé. `App::exchange` attend le serveur sur un deuxième : chaque minute, après un changement, après un envoi et sur F5.
 - Un mail compte comme lu après 0,6 s : ceux que les flèches traversent restent non lus.
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
 - Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes, `BORDER` entre les parties, `EDGE` autour des boutons, des champs et des dialogues). Le blanc est réservé au texte, au mail ouvert, aux non lus et au bouton principal. Des bordures blanches ont été essayées et jugées trop fortes. Sous Windows 11, `native.rs` donne la même couleur au bord de la fenêtre.
@@ -27,7 +31,9 @@ Maquette au 24 décembre 2026 : la fenêtre complète, sur une boîte fictive. A
 
 ## Vérifier son travail
 
-- `cargo test -p mail-app -p mail-data`, `cargo clippy -p mail-app -p mail-data --all-targets -- -D warnings`, `cargo fmt`.
+- `cargo test -p mail-app -p mail-data -p mail-store`, `cargo clippy -p mail-app -p mail-data -p mail-store --all-targets -- -D warnings`, `cargo fmt`.
 - Sous Linux sans écran : `libdbus-1-dev`, `xvfb`, `openbox`, `xdotool`, `libxkbcommon-x11-0`. Lancer dans `dbus-run-session` avec `ZGX_RENDERER=gpu`.
-- GitHub Actions, workflow **Interface** : construit l'exe, l'ouvre et le photographie sous Windows, puis remplace les fichiers de la préversion `maquette` (`Mail.exe` et les captures).
-- L'exe sans GitHub, depuis Linux : `mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, puis `cargo build --release --locked -p mail-app --target x86_64-pc-windows-gnu`.
+- Sans vraie boîte : lancer GreenMail comme dans `interface.yml`, le remplir avec `outils/faux-serveur.sh`, puis ouvrir l'appli avec `MAIL_SERVEURS`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger).
+- Workflow **Boite** : `mail-store` sous Windows, sur le faux serveur puis sur l'adresse AgentMail d'essai.
+- Workflow **Interface** : construit l'exe, l'ouvre sous Windows sur le faux serveur, se connecte, répond, photographie, puis remplace les fichiers de la préversion `maquette` (`Mail.exe` et les captures).
+- L'exe sans GitHub, depuis Linux : `mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, puis `MAIL_OUTILS_GZ=<dossier des .gz> cargo build --release --locked -p mail-app --target x86_64-pc-windows-gnu`.

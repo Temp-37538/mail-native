@@ -222,6 +222,15 @@ impl Store {
         Ok(Self { home, account, state: Mutex::new(state), previews, exchange: Mutex::new(()) })
     }
 
+    /// Takes the account off this computer. See [`Account::forget`].
+    pub fn forget(&self) -> Result<(), Error> {
+        let _alone = lock(&self.exchange);
+        let mut state = lock(&self.state);
+        // Its files are open until then.
+        (state.reader, state.stamp, state.folders) = (None, None, Vec::new());
+        Account::forget(&self.home)
+    }
+
     /// The state, as the store is now.
     fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
         let mut state = lock(&self.state);
@@ -305,6 +314,27 @@ impl Store {
         let mut message = source.map(|source| thread_fields(&source)).unwrap_or_default();
         message += &String::from_utf8_lossy(&output.stdout);
         Ok(message.replace("\r\n", "\n").replace('\n', "\r\n").into_bytes())
+    }
+
+    fn enqueue_mail(&self, draft: Draft, recipients: Vec<String>) -> Result<PimdirActionHandle, Error> {
+        let (sent, source) = {
+            let state = self.state()?;
+            let sent = state.folder(Role::Sent).or(state.folder(Role::Inbox)).map(|folder| folder.collection.clone());
+            let sent =
+                sent.ok_or_else(|| Error::Refused("Attends la fin de la première réception, puis renvoie-le.".into()))?;
+            (sent, draft.answers.as_deref().and_then(|id| self.body(&state, id).ok()))
+        };
+        let message = self.compose(&draft, &recipients, source)?;
+        let mut queue = self.queue()?;
+        let submit = PimdirSubmit {
+            source: queue.performer(&sent, "mail.submit", None).map_err(told)?,
+            from: self.account.address.clone(),
+            rcpts: recipients,
+            subject: Some(draft.subject),
+            copy: (!self.account.files_sent).then(|| sent.as_str().into()),
+        };
+        let action = submit.to_action(queue.hash(&message)).map_err(|error| Error::Storage(error.to_string()))?;
+        Ok(queue.enqueue_with_body(&sent, &message, |_| action).map_err(told)?.handle)
     }
 
     /// Looks at what became of the mails that were leaving.
@@ -532,27 +562,19 @@ impl Mailbox for Store {
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
         let recipients = recipients(&draft.to)?;
         // A draft first: nothing that follows can lose it.
-        let id = self.save_draft(id, draft.clone())?;
-        let (sent, source) = {
-            let state = self.state()?;
-            let sent = state.folder(Role::Sent).or(state.folder(Role::Inbox)).map(|folder| folder.collection.clone());
-            let sent = sent.ok_or_else(|| {
-                Error::Refused("La boîte n'a pas encore été reçue. Le mail est dans les brouillons.".into())
-            })?;
-            (sent, draft.answers.as_deref().and_then(|id| self.body(&state, id).ok()))
-        };
-        let message = self.compose(&draft, &recipients, source)?;
-        let mut queue = self.queue()?;
-        let submit = PimdirSubmit {
-            source: queue.performer(&sent, "mail.submit", None).map_err(told)?,
-            from: self.account.address.clone(),
-            rcpts: recipients,
-            subject: Some(draft.subject),
-            copy: (!self.account.files_sent).then(|| sent.as_str().into()),
-        };
-        let action = submit.to_action(queue.hash(&message)).map_err(|error| Error::Storage(error.to_string()))?;
-        let queued = queue.enqueue_with_body(&sent, &message, |_| action).map_err(told)?;
-        lock(&self.state).drafts.set_leaving(&id, Some(queued.handle.to_string()))
+        let saved = self.save_draft(id, draft.clone())?;
+        let outcome = self.enqueue_mail(draft, recipients);
+        let mut state = lock(&self.state);
+        match outcome {
+            Ok(row) => state.drafts.set_leaving(&saved, Some(row.to_string())),
+            Err(error) => {
+                // Still in the hands of the window, which has no draft of it.
+                if id != Some(&saved) {
+                    state.drafts.remove(&saved)?;
+                }
+                Err(error)
+            }
+        }
     }
 
     fn exchange(&self, whole: bool) -> Result<Exchange, Error> {

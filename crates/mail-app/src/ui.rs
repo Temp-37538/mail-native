@@ -8,6 +8,7 @@ use zgx::{
     compose::{ScrollbarStyle, prelude::*},
     reactive::Signal,
     scene::Color,
+    semantics::Live,
     theme::mix,
 };
 
@@ -51,7 +52,7 @@ macro_rules! icons {
 icons! {
     Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Clip = "paperclip", Done = "circle-check",
     Draft = "file-pen-line", Failed = "octagon-x", File = "file-text", Forward = "forward", Inbox = "inbox",
-    Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Pencil = "pencil", Reply = "reply",
+    Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
     Search = "search", Send = "send", Star = "star", Trash = "trash", Write = "square-pen", X = "x",
 }
 
@@ -205,6 +206,13 @@ pub fn keys(label: &str) -> View {
 /// A field drawn by what holds it.
 pub fn bare_field(field: View) -> View {
     field.p(0.).bg(rgba(0)).border(0.).focus(|s| s.border(0.).stroke(0., rgba(0), StrokeAlign::Inside))
+}
+
+/// Why what was asked cannot be done, next to where it was.
+pub fn problem(why: &Signal<Option<String>>) -> View {
+    switch_or_none(with!([why] move || why.get()), |why, _| {
+        why.map(|why| text(why).text_size(13.).text_color(DANGER).text_wrap(true).live(Live::Assertive))
+    })
 }
 
 /// Nothing to show, and why.

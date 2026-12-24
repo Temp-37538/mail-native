@@ -1,4 +1,6 @@
 //! The parts of the window.
+mod account;
+pub mod connect;
 mod help;
 mod list;
 mod reader;
