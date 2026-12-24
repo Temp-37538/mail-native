@@ -55,6 +55,22 @@ impl Answer {
         accounts.flat_map(|account| account["report"]["absences"].as_array().cloned().unwrap_or_default()).collect()
     }
 
+    /// What an exchange that went well could not bring to the server, without
+    /// the names of the messages. Empty when all of it got there.
+    pub fn held(&self) -> String {
+        let mut held = Vec::new();
+        for account in self.json["accounts"].as_array().into_iter().flatten() {
+            for list in ["errors", "parked", "collisions", "unsettled", "waiting", "disagreed", "forbidden"] {
+                for one in account["report"][list].as_array().into_iter().flatten() {
+                    let said = ["kind", "action", "collection", "reason", "error", "sources"];
+                    let said = said.iter().filter_map(|name| one.get(name)).map(Value::to_string);
+                    held.push(format!("{list} : {}", said.collect::<Vec<_>>().join(", ")));
+                }
+            }
+        }
+        held.join("\n")
+    }
+
     /// Why it failed. The rest of a result names messages, which have no
     /// place in a log.
     pub fn reason(&self) -> String {

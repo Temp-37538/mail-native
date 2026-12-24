@@ -602,6 +602,7 @@ impl Mailbox for Store {
             false => self.sync(&["--intents-only"])?,
         };
         let exchange = self.settle()?;
+        self.home.log("reste", &answer.held());
         if !matches!(answer.code, 0 | 3) {
             let reason = answer.reason();
             self.home.log("echange", &reason);

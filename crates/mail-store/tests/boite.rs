@@ -174,6 +174,7 @@ fn a_mailbox_from_end_to_end() {
     let back = here.find(Role::Inbox, &subject).expect("revenu");
     assert_eq!((&back.id, back.seen, back.starred), (&mail.id, true, true));
     here.store.exchange(true).unwrap();
+    println!("reste : {}", fs::read_to_string(here.home.data.join("journal-reste.txt")).unwrap());
     let there = open("ailleurs");
     let seen = there.wait_for(Role::Inbox, &subject);
     assert!(seen.seen && seen.starred, "lu et suivi sur le serveur");
@@ -190,11 +191,13 @@ fn a_mailbox_from_end_to_end() {
         here.store.change(&mail.id, Change::Move(Role::Trash)).unwrap();
     }
     here.store.exchange(true).unwrap();
+    println!("reste : {}", fs::read_to_string(here.home.data.join("journal-reste.txt")).unwrap());
     // How far each computer got, should the next wait fail. The last one
     // knows nothing but what the server has now.
     let new = open("neuf");
     for (name, trial) in [("ici", &here), ("ailleurs", &there), ("neuf", &new)] {
         trial.store.exchange(true).unwrap();
+        println!("{name} : {}", fs::read_to_string(trial.home.data.join("journal-reste.txt")).unwrap());
         for role in [Role::Inbox, Role::Trash] {
             let found = [&subject, &answer].map(|subject| trial.find(role, subject).is_some());
             println!("{name}, {role:?} : {found:?}");
