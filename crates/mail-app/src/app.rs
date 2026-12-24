@@ -33,6 +33,9 @@ const READ_AFTER: Duration = Duration::from_millis(600);
 const TELL_AFTER: Duration = Duration::from_millis(1500);
 /// How often new mails are asked for.
 const ASK_EVERY: Duration = Duration::from_secs(60);
+/// Why Microsoft takes no mail from here, for a recent account mostly.
+const BLOCKED: &str =
+    "Microsoft n'autorise pas cette boîte à envoyer depuis une autre appli que la sienne. Envoie depuis outlook.com.";
 /// How often what arrives is shown, the first time.
 const SHOW_EVERY: Duration = Duration::from_secs(3);
 /// How many changes can be taken back.
@@ -135,6 +138,8 @@ pub struct Shared {
     pub waiting: Signal<usize>,
     /// The changes the server did not take, at the last whole exchange.
     held: Cell<usize>,
+    /// Whether the person knows that this mailbox may not send from here.
+    blocked: Cell<bool>,
     /// What to do once the exchange under way ends: nothing, or another one,
     /// whole or not.
     next: Cell<Option<bool>>,
@@ -188,6 +193,7 @@ impl App {
             exchanging: r.signal(false),
             waiting: r.signal(0),
             held: Cell::new(0),
+            blocked: Cell::new(false),
             next: Cell::new(None),
             telling: Cell::new(false),
             closed: Cell::new(false),
@@ -315,7 +321,7 @@ impl App {
     }
 
     fn exchanged(&self, answer: Result<Exchange, Error>, whole: bool) {
-        let Exchange { sent, waiting, refused, held } = match answer {
+        let Exchange { sent, waiting, refused, held, blocked } = match answer {
             Ok(exchange) => {
                 if whole {
                     self.link.set(Link::UpToDate(clock::now()));
@@ -347,8 +353,14 @@ impl App {
             1 => self.tell("Mail envoyé"),
             _ => self.tell(&format!("{sent} mails envoyés")),
         }
+        // Said on connecting, and again for each mail that stays.
+        if blocked && !self.blocked.replace(true) && refused.is_empty() {
+            let about = format!("{BLOCKED} Recevoir, lire et ranger marchent.");
+            self.toast(Kind::Failed, "Tu ne peux pas encore envoyer d'ici", Some(about), None);
+        }
         for subject in refused {
-            let about = format!("Vérifie l'adresse. « {subject} » est de nouveau dans les brouillons.");
+            let why = if blocked { BLOCKED } else { "Vérifie l'adresse." };
+            let about = format!("{why} « {subject} » est de nouveau dans les brouillons.");
             self.toast(Kind::Failed, "Un mail n'est pas parti", Some(about), None);
         }
     }

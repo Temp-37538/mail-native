@@ -36,7 +36,7 @@ jobs:
           outils/telecharger.sh windows paquet
           ls -la paquet
           mkdir emporte
-          for file in paquet/{neverest,himalaya,ortie}.exe paquet/google.toml paquet/LICENCE*; do
+          for file in paquet/{neverest,himalaya,ortie}.exe paquet/{google,microsoft}.toml paquet/LICENCE*; do
             gzip -9 -n -c "$file" > "emporte/$(basename "$file").gz"
           done
           ls -la emporte

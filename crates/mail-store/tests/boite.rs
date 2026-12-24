@@ -5,7 +5,8 @@
 //! Asked for by name, with these variables: `MAIL_OUTILS` (the folder of the
 //! programs), `MAIL_ESSAI_ADRESSE`, `MAIL_ESSAI_CLE`, and `MAIL_SERVEURS` for
 //! servers other than those the address is known for. `MAIL_GOOGLE`, the folder
-//! of `outils/faux-google`, stands for the last two.
+//! of `outils/faux-google`, stands for the last two, and so does
+//! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
 use mail_data::{Change, Draft, Error, Mailbox, Place, Query, Role, Summary};
 use mail_store::{Account, Home, Store, Tools};
 use std::{
@@ -44,12 +45,13 @@ fn home(name: &str) -> Home {
         himalaya: program("himalaya"),
         ortie: program("ortie"),
         google: tools.join("google.toml"),
+        microsoft: tools.join("microsoft.toml"),
         vault,
     };
     Home { data: temp_dir().join(format!("mail-store-{name}-{}", std::process::id())), tools }
 }
 
-/// The fake Google accepts at once: a browser would only follow it.
+/// The fake services accept at once: a browser would only follow it.
 fn accept(page: &str) {
     let page = page.to_owned();
     spawn(move || {
@@ -61,9 +63,13 @@ fn accept(page: &str) {
 
 fn open(name: &str) -> Trial {
     let home = home(name);
-    let account = match var("MAIL_GOOGLE") {
-        Ok(_) => Account::connect_google(&home, accept, &AtomicBool::new(false)),
-        Err(_) => Account::connect(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), &var("MAIL_ESSAI_CLE").unwrap()),
+    let given_up = AtomicBool::new(false);
+    let account = if var("MAIL_GOOGLE").is_ok() {
+        Account::connect_google(&home, accept, &given_up)
+    } else if var("MAIL_MICROSOFT").is_ok() {
+        Account::connect_outlook(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), accept, &given_up)
+    } else {
+        Account::connect(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), &var("MAIL_ESSAI_CLE").unwrap())
     };
     let account = account.expect("connected");
     assert_eq!(Account::saved(&home).as_ref(), Some(&account));
@@ -248,5 +254,45 @@ fn gmail_is_connected_refused_and_left() {
 
     here.store.forget().unwrap();
     assert_eq!(Account::saved(&here.home), None);
+    assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
+}
+
+#[test]
+#[ignore = "il faut le faux Microsoft"]
+fn outlook_says_when_it_may_not_be_read_or_sent_from() {
+    var("MAIL_MICROSOFT").expect("jamais sur un vrai compte");
+    let connect = |home: &Home, address: &str| Account::connect_outlook(home, address, accept, &AtomicBool::new(false));
+    let nobody = home("ferme");
+    assert!(matches!(connect(&nobody, "moi"), Err(Error::Refused(why)) if why.contains("complète")));
+    let closed = connect(&nobody, "ferme@boite.example");
+    assert!(matches!(&closed, Err(Error::Refused(why)) if why.contains("IMAP")), "{closed:?}");
+    assert_eq!(Account::saved(&nobody), None);
+    fs::remove_dir_all(nobody.data).unwrap();
+
+    // It is read, and what it cannot send is a draft again.
+    let home = home("neuf");
+    let account = connect(&home, "neuf@boite.example").expect("connected");
+    assert!(account.blocked);
+    let here = Trial { store: Store::open(home.clone(), account).expect("opened"), home };
+    assert!(here.store.exchange(true).expect("received").blocked);
+    let mail = here.find(Role::Inbox, "Compte rendu de lundi").expect("reçu");
+    here.store.change(&mail.id, Change::Move(Role::Archive)).unwrap();
+    let draft = |subject: &str| Draft {
+        to: "a@b.example".into(),
+        subject: subject.into(),
+        body: "Bonjour".into(),
+        answers: None,
+    };
+    for (whole, subject) in [(false, "Un"), (true, "Deux")] {
+        here.store.send(None, draft(subject)).expect("queued");
+        let exchange = here.store.exchange(whole).expect("exchanged");
+        assert_eq!((exchange.sent, exchange.waiting, exchange.refused), (0, 0, vec![subject.to_owned()]));
+        assert!(exchange.blocked && here.find(Role::Drafts, subject).is_some());
+    }
+    let after = here.store.exchange(true).expect("nothing left to send");
+    assert_eq!((after.sent, after.waiting, after.held, after.refused), (0, 0, 0, Vec::new()));
+    assert!(here.find(Role::Archive, "Compte rendu de lundi").is_some());
+
+    here.store.forget().unwrap();
     assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
 }

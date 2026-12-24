@@ -1,11 +1,11 @@
 # La fenêtre
 
-Au 24 décembre 2026 : un seul exe, connecté à Gmail. Rien n'a encore été essayé avec un vrai compte Gmail : seulement avec le faux Google de `outils/faux-google`. Lire, chercher, écrire, répondre, envoyer, suivre, archiver, mettre à la corbeille, annuler.
+Au 24 décembre 2026 : un seul exe, connecté à Gmail ou à Outlook. Rien n'a encore été essayé avec un vrai compte Gmail ou Outlook : seulement avec les faux Google et Microsoft de `outils`. Lire, chercher, écrire, répondre, envoyer, suivre, archiver, mettre à la corbeille, annuler.
 
 ## Le code
 
 - `crates/mail-data` : ce que la fenêtre demande à une boîte mail (`Mailbox`), et une boîte fictive (`demo`, avec la variable `MAIL_DEMO`). Aucune dépendance.
-- `crates/mail-store` : la vraie réponse à `Mailbox`. Elle lit le stockage local de Neverest, y met les actions en attente et lance Neverest, seul à parler au serveur. L'accès va dans le coffre de Windows. `google.rs` fait la connexion à Gmail avec Ortie, par le navigateur. Les boîtes à mot de passe (AgentMail) ne servent qu'aux essais : aucun écran n'en demande.
+- `crates/mail-store` : la vraie réponse à `Mailbox`. Elle lit le stockage local de Neverest, y met les actions en attente et lance Neverest, seul à parler au serveur. L'accès va dans le coffre de Windows. `ortie.rs` fait la connexion par le navigateur, `google.rs` et `microsoft.rs` ce qui est propre à chacun. Les boîtes à mot de passe (AgentMail) ne servent qu'aux essais : aucun écran n'en demande.
 - `crates/mail-app` : l'interface zgx. `session.rs` passe de l'écran de connexion aux mails, `carried.rs` déballe Neverest, Himalaya et Ortie, emportés dans l'exe.
 
 Neverest demande un jeton à Ortie, qui lit et écrit le coffre en appelant l'exe lui-même : `Mail.exe coffre lire <nom>` et `ecrire <nom>`.
@@ -19,9 +19,18 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - Les mails des 90 derniers jours sont reçus (`SINCE`). Gmail n'a pas d'archives : l'appli crée un libellé « Archive » et y range.
 - Un mail envoyé ne quitte « Envoyés » que pour la corbeille, et n'en revient pas une fois Gmail prévenu.
 
+## Outlook
+
+- Par IMAP et SMTP, avec l'application déclarée chez Microsoft par Pimalaya. Pas par Graph : depuis novembre 2026, il répond « accepté » à des envois de comptes personnels qui n'arrivent jamais (`550 5.7.501 AS(130)`, <https://learn.microsoft.com/answers/c/2913248>). À revoir si Microsoft corrige.
+- Microsoft interdit l'envoi SMTP à beaucoup de comptes récents (`535 5.7.139`), sans réglage connu pour l'ouvrir. L'appli l'essaie à la connexion, le dit, et un mail qui ne part pas redevient un brouillon.
+- IMAP peut être coupé dans les réglages d'outlook.com : le message d'erreur dit où l'activer.
+- L'adresse est demandée avant : Microsoft ne la donne pas avec cet accès.
+- Microsoft range lui-même une copie des envois (`files_sent`). Il n'a pas d'adresse pour rendre l'accès : se déconnecter efface le jeton du PC, et l'autorisation se retire dans le compte Microsoft.
+- Les mails des 90 derniers jours sont reçus, de tous les dossiers.
+
 ## Reste à faire
 
-- Outlook (un autre travail en cours), puis plusieurs comptes ;
+- plusieurs comptes ;
 - les mails HTML (WebView2, JavaScript coupé, images distantes bloquées) : leur texte seul s'affiche ;
 - les pièces jointes : elles s'affichent, mais ne s'ouvrent pas et ne s'ajoutent pas ;
 - les dossiers propres au compte : `Role` n'a que les six habituels ;
@@ -41,6 +50,7 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - `cargo test -p mail-app -p mail-data -p mail-store`, `cargo clippy -p mail-app -p mail-data -p mail-store --all-targets -- -D warnings`, `cargo fmt`.
 - Sous Linux sans écran : `libdbus-1-dev`, `xvfb`, `openbox`, `xdotool`, `libxkbcommon-x11-0`. Lancer dans `dbus-run-session` avec `ZGX_RENDERER=gpu`.
 - Sans vrai compte : `npm ci` puis `node serveur.mjs <dossier>` dans `outils/faux-google`, et ouvrir l'appli avec `MAIL_GOOGLE=<dossier>`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger).
-- Workflow **Boite** : `mail-store` sous Windows, sur un faux serveur, sur le faux Google, puis sur l'adresse AgentMail d'essai.
+- Pour Outlook : `node outils/faux-microsoft/serveur.mjs <dossier> <greenmail.jar>`, puis `MAIL_MICROSOFT=<dossier>`. `moi@boite.example` marche, `neuf@` ne peut pas envoyer, `ferme@` a IMAP coupé.
+- Workflow **Boite** : `mail-store` sous Windows, sur un faux serveur, sur les faux Google et Microsoft, puis sur l'adresse AgentMail d'essai.
 - Workflow **Interface** : construit l'exe, l'ouvre sous Windows sur le faux Google, se connecte, répond, photographie, puis remplace les fichiers de la préversion `maquette` (`Mail.exe` et les captures).
 - L'exe sans GitHub, depuis Linux : `mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, puis `MAIL_OUTILS_GZ=<dossier des .gz> cargo build --release --locked -p mail-app --target x86_64-pc-windows-gnu`.

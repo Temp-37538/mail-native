@@ -108,10 +108,12 @@ fn role(collection: &PimdirCollection) -> Option<Role> {
     let name = fold(collection.name.rsplit(['/', '.']).next().unwrap_or_default());
     match name.as_str() {
         "inbox" => Some(Role::Inbox),
-        "sent" | "sent items" | "sent messages" | "sent mail" | "envoyes" => Some(Role::Sent),
+        "sent" | "sent items" | "sent messages" | "sent mail" | "envoyes" | "elements envoyes" => Some(Role::Sent),
         "drafts" | "draft" | "brouillons" => Some(Role::Drafts),
-        "trash" | "deleted items" | "deleted messages" | "corbeille" => Some(Role::Trash),
-        "spam" | "junk" | "junk e-mail" | "indesirables" => Some(Role::Spam),
+        "trash" | "deleted" | "deleted items" | "deleted messages" | "corbeille" | "elements supprimes" => {
+            Some(Role::Trash)
+        }
+        "spam" | "junk" | "junk e-mail" | "junk email" | "indesirables" | "courrier indesirable" => Some(Role::Spam),
         "archive" | "archives" => Some(Role::Archive),
         _ => None,
     }
@@ -353,6 +355,18 @@ impl Store {
         }
         doubts.clear();
         self.sync(&["--init", "--accept-absences"])
+    }
+
+    /// Makes drafts again of the mails that were leaving, once the service said
+    /// that it takes none from here. They would wait for good.
+    fn keep_here(&self) -> Result<(), Error> {
+        let state = self.state()?;
+        for entry in state.drafts.leaving() {
+            if let Some(action) = entry.leaving.as_deref().and_then(|row| row.parse().ok()) {
+                self.withdraw(&state, &action)?;
+            }
+        }
+        Ok(())
     }
 
     /// Looks at what became of the mails that were leaving.
@@ -601,11 +615,18 @@ impl Mailbox for Store {
             true => self.receive(&mut doubts)?,
             false => self.sync(&["--intents-only"])?,
         };
+        let blocked = self.account.is_send_blocked(&answer.json.to_string());
+        if blocked {
+            self.keep_here()?;
+        }
         let mut exchange = self.settle()?;
-        let held = answer.held();
+        exchange.blocked = blocked || self.account.blocked;
+        // What did not leave is told by itself, and all the rest went well.
+        let whole_but_sent = blocked && answer.only_sending_failed();
+        let held = if whole_but_sent { Vec::new() } else { answer.held() };
         self.home.log("reste", &held.join("\n"));
         exchange.held = held.len();
-        if !matches!(answer.code, 0 | 3) {
+        if !matches!(answer.code, 0 | 3) && !whole_but_sent {
             let reason = answer.reason();
             self.home.log("echange", &reason);
             return match self.account.failure(&self.home, &reason) {

@@ -161,6 +161,9 @@ pub struct Exchange {
     pub refused: Vec<String>,
     /// The changes the server did not take: they show here alone.
     pub held: usize,
+    /// Whether the service keeps this mailbox from sending from here. Those
+    /// that were leaving are in `refused`.
+    pub blocked: bool,
 }
 
 /// One account. These calls may read the disk: never on the interface's

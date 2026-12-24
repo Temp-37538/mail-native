@@ -1,7 +1,7 @@
 //! The account of the window: who it is, its servers, and the configuration
 //! of the programs, written again at each start.
 use crate::{
-    Home, google,
+    Home, google, microsoft, ortie,
     tools::{self, command_line, quoted},
     vault,
 };
@@ -28,6 +28,7 @@ enum Mechanism {
 #[serde(rename_all = "lowercase")]
 enum Access {
     Gmail,
+    Outlook,
     /// By a password, for the trials: no screen asks for one.
     Servers {
         imap: String,
@@ -42,6 +43,9 @@ enum Access {
 pub struct Account {
     pub address: String,
     access: Access,
+    /// Whether the service said, on connecting, that this mailbox may not send.
+    #[serde(skip)]
+    pub blocked: bool,
 }
 
 pub fn is_address(text: &str) -> bool {
@@ -64,7 +68,7 @@ impl Account {
             _ => return Err(Error::Refused("Ce service de mail n'est pas connu.".into())),
         };
         let access = Access::Servers { imap, smtp, mechanism: Mechanism::Plain, files_sent };
-        Ok(Self { address: address.to_owned(), access })
+        Ok(Self { address: address.to_owned(), access, blocked: false })
     }
 
     /// The account of an earlier start.
@@ -98,17 +102,42 @@ impl Account {
     pub fn connect_google(home: &Home, open: impl FnOnce(&str), given_up: &AtomicBool) -> Result<Self, Error> {
         fs::create_dir_all(&home.data)?;
         let address = google::sign_in(home, open, given_up)?;
-        if Self::saved(home).is_some_and(|before| before.address != address) {
+        Self::replace(home, Self { address, access: Access::Gmail, blocked: false })
+    }
+
+    /// Connects the Outlook mailbox of this address, as `connect_google`.
+    pub fn connect_outlook(
+        home: &Home,
+        address: &str,
+        open: impl FnOnce(&str),
+        given_up: &AtomicBool,
+    ) -> Result<Self, Error> {
+        let address = address.trim().to_lowercase();
+        if !is_address(&address) {
+            return Err(Error::Refused("Cette adresse mail n'est pas complète.".into()));
+        }
+        fs::create_dir_all(&home.data)?;
+        let sends = microsoft::sign_in(home, &address, open, given_up)?;
+        Self::replace(home, Self { address, access: Access::Outlook, blocked: !sends })
+    }
+
+    /// Takes the place of the account of before. What is here of the same
+    /// mailbox is kept.
+    fn replace(home: &Home, account: Self) -> Result<Self, Error> {
+        if Self::saved(home).is_some_and(|before| before.address != account.address) {
             Self::remove_files(home)?;
         }
-        let account = Self { address, access: Access::Gmail };
         account.save(home)?;
         Ok(account)
     }
 
+    pub fn is_outlook(&self) -> bool {
+        self.access == Access::Outlook
+    }
+
     /// Whether the server files what is sent by itself.
     pub fn files_sent(&self) -> bool {
-        matches!(self.access, Access::Servers { files_sent: true, .. })
+        matches!(self.access, Access::Outlook | Access::Servers { files_sent: true, .. })
     }
 
     /// What a failed exchange means to the person.
@@ -116,11 +145,19 @@ impl Account {
         match self.access {
             // Gmail refuses with a 401 the token of an access taken back.
             Access::Gmail if reason.contains("Resolve the credentials") || reason.contains("401") => {
-                google::refusal(home)
+                ortie::refusal(home)
             }
+            Access::Outlook if reason.contains("Resolve the credentials") => ortie::refusal(home),
+            // It says so too when it is asked too much: it passes.
+            Access::Outlook if reason.contains("not connected") => Error::Offline,
             Access::Gmail => Error::Offline,
-            Access::Servers { .. } => failure(reason),
+            Access::Outlook | Access::Servers { .. } => failure(reason),
         }
+    }
+
+    /// Whether an exchange failed because this mailbox may not send.
+    pub fn is_send_blocked(&self, reason: &str) -> bool {
+        self.is_outlook() && microsoft::is_send_blocked(reason)
     }
 
     fn save(&self, home: &Home) -> Result<(), Error> {
@@ -168,6 +205,7 @@ impl Account {
         let store = quoted(home.store().to_string_lossy());
         let access = match self.access {
             Access::Gmail => google::neverest_config(home)?,
+            Access::Outlook => microsoft::neverest_config(home, &self.address)?,
             // Archiving is a move, which a server takes as an addition and a
             // deletion. The window asks for no other deletion.
             Access::Servers { .. } => format!(
@@ -188,7 +226,7 @@ impl Account {
     /// Takes the key out of the vault, and the copy of the mails off this
     /// computer. The mails do not change on the server.
     pub fn forget(home: &Home) -> Result<(), Error> {
-        google::revoke(home);
+        ortie::revoke(home);
         vault::erase(SECRET)?;
         Self::remove_files(home)
     }

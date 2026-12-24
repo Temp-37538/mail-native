@@ -18,6 +18,13 @@ use zgx::{
 };
 use zgx_desktop::TaskSpawner;
 
+/// Whose page the person accepts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    Google,
+    Microsoft,
+}
+
 /// What the window shows.
 #[derive(Clone)]
 pub enum Stage {
@@ -45,7 +52,10 @@ pub struct Shared {
     worker: BackgroundPool,
     pub stage: Signal<Stage>,
     pub busy: Signal<bool>,
-    /// The page where Google waits for the person's answer.
+    /// The one chosen. Microsoft needs the address first.
+    pub service: Signal<Option<Service>>,
+    pub address: Signal<String>,
+    /// The page where it waits for the person's answer.
     pub page: Signal<Option<String>>,
     given_up: RefCell<Arc<AtomicBool>>,
     pub problem: Signal<Option<String>>,
@@ -71,15 +81,24 @@ impl Session {
             worker: BackgroundPool::new(1, 4).map_err(|error| error.to_string())?,
             stage: r.signal(Stage::Connect),
             busy: r.signal(false),
+            service: r.signal(None),
+            address: r.signal(String::new()),
             page: r.signal(None),
             given_up: RefCell::default(),
             problem: r.signal(None),
             home,
         }));
         if let Some(account) = Account::saved(&session.home) {
+            session.remember(&account);
             session.open(Store::open(session.home.clone(), account));
         }
         Ok(session)
+    }
+
+    /// Has the person start from the same account, should they reconnect.
+    fn remember(&self, account: &Account) {
+        self.service.set(account.is_outlook().then_some(Service::Microsoft));
+        self.address.set(account.address.clone());
     }
 
     fn open(&self, store: Result<Store, Error>) {
@@ -97,11 +116,20 @@ impl Session {
         self.stage.set(app.map_or_else(Stage::Stopped, Stage::Mails));
     }
 
-    /// Has the person accept on Google's page, then opens their mailbox.
-    pub fn connect(&self) {
+    /// Goes to the choice of a service, or to what the one chosen needs.
+    pub fn choose(&self, service: Option<Service>) {
+        self.problem.set(None);
+        self.service.set(service);
+    }
+
+    /// Has the person accept on the page of the service, then opens their
+    /// mailbox.
+    pub fn connect(&self, service: Service) {
         if self.busy.get_untracked() {
             return;
         }
+        self.service.set(Some(service));
+        let address = self.address.get_untracked();
         self.busy.set(true);
         self.problem.set(None);
         let given_up = Arc::new(AtomicBool::new(false));
@@ -112,14 +140,20 @@ impl Session {
         self.work(
             move || {
                 let open = |url: &str| *page.lock().unwrap() = Some(url.to_owned());
-                let account = Account::connect_google(&home, open, &given_up)?;
-                Store::open(home, account)
+                let account = match service {
+                    Service::Google => Account::connect_google(&home, open, &given_up)?,
+                    Service::Microsoft => Account::connect_outlook(&home, &address, open, &given_up)?,
+                };
+                Ok((account.clone(), Store::open(home, account)?))
             },
             |session, store| {
                 let given_up = session.given_up.borrow().swap(true, Ordering::Relaxed);
                 session.page.set(None);
                 match store {
-                    Ok(store) => session.open(Ok(store)),
+                    Ok((account, store)) => {
+                        session.remember(&account);
+                        session.open(Ok(store));
+                    }
                     Err(_) if given_up => {}
                     Err(error) => {
                         session.problem.set(Some(error.to_string()));
@@ -129,7 +163,7 @@ impl Session {
         );
     }
 
-    /// Opens Google's page as soon as it is known.
+    /// Opens the page of the service as soon as it is known.
     fn show(&self, page: Arc<Mutex<Option<String>>>, over: Arc<AtomicBool>) {
         let session = self.clone();
         self.tasks.spawn(async move {
@@ -159,7 +193,8 @@ impl Session {
 
     fn leave(&self, store: Arc<Store>) {
         self.busy.set(true);
-        self.problem.set(None);
+        self.choose(None);
+        self.address.set(String::new());
         self.stage.set(Stage::Connect);
         self.work(
             move || store.forget(),

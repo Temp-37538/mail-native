@@ -14,6 +14,8 @@ pub struct Tools {
     pub ortie: PathBuf,
     /// The application by which Google knows Ortie.
     pub google: PathBuf,
+    /// The one by which Microsoft knows it.
+    pub microsoft: PathBuf,
     /// The command of the vault, before `lire` or `ecrire` and a name.
     pub vault: Vec<String>,
 }
@@ -69,6 +71,18 @@ impl Answer {
             }
         }
         held
+    }
+
+    /// Whether an exchange did all but send.
+    pub fn only_sending_failed(&self) -> bool {
+        let accounts = self.json["accounts"].as_array();
+        accounts.is_some_and(|accounts| {
+            accounts.iter().all(|account| {
+                let errors = account["report"]["errors"].as_array();
+                account["error"].is_null()
+                    && errors.is_some_and(|errors| errors.iter().all(|error| error["kind"] == "submitted"))
+            })
+        })
     }
 
     /// Why it failed. The rest of a result names messages, which have no
@@ -165,6 +179,15 @@ mod tests {
             r#"{"accounts":[{"report":{"errors":[{"id":"secret@example.org","kind":"rejected","error":"no"}]}}]}"#;
         let answer = Answer { code: 3, json: serde_json::from_str(sync).unwrap() };
         assert_eq!(answer.held(), [r#"errors : "rejected", "no""#]);
+    }
+
+    #[test]
+    fn a_mail_kept_from_leaving_is_not_a_failed_reception() {
+        let failed = |sync: &str| Answer { code: 4, json: serde_json::from_str(sync).unwrap() }.only_sending_failed();
+        assert!(failed(r#"{"accounts":[{"error":null,"report":{"errors":[{"kind":"submitted"}]}}]}"#));
+        assert!(!failed(r#"{"accounts":[{"report":{"errors":[{"kind":"submitted"},{"kind":"unreached"}]}}]}"#));
+        assert!(!failed(r#"{"accounts":[{"error":"x"}]}"#));
+        assert!(!failed(r#""x""#));
     }
 
     #[test]

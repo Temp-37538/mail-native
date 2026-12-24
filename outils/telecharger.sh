@@ -42,13 +42,18 @@ programme ortie v3.1.0 \
   38ad31f1a349413669d25419d55f5ff2a78a180471be090d2e2b10846cc9b65d \
   19a9986beb0800ddd72034fcef1601ee02440203aca4fb444f3eecd04e23ce30
 
-# L'application Google de Pimalaya, publiée dans la documentation d'Ortie.
+# Les applications de Pimalaya chez Google et Microsoft, publiées dans la
+# documentation d'Ortie.
 prendre https://raw.githubusercontent.com/pimalaya/ortie/v3.1.0/README.md \
   f35c2dde7294d6f8480043bdfa1f2200f434061c3265edc8a8c1bde4a427ec0f "$travail/ortie.md"
-sed -n '/^\[accounts\.google\]/,/^```/p' "$travail/ortie.md" \
-  | grep -E '^(\[accounts|client-|extras\.|endpoints\.)' \
-  | sed 's/^\[accounts\.google\]/[accounts.essai]\ndefault = true/' > "$dossier/google.toml"
-grep -q '^client-id' "$dossier/google.toml"
+application() { # nom dans la documentation, fichier
+  sed -n "/^\[accounts\.$1\]/,/^\`\`\`/p" "$travail/ortie.md" \
+    | grep -E '^(\[accounts|client-|extras\.|endpoints\.)' \
+    | sed "s/^\[accounts\.$1\]/[accounts.essai]\ndefault = true/" > "$dossier/$2"
+  grep -q '^client-id' "$dossier/$2"
+}
+application google google.toml
+application microsoft-imap-smtp microsoft.toml
 
 # Le faux serveur mail de la répétition.
 prendre https://repo1.maven.org/maven2/com/icegreen/greenmail-standalone/2.1.18/greenmail-standalone-2.1.18.jar \
