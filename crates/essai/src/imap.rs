@@ -71,9 +71,10 @@ impl Imap {
                 quoted(smtp),
             )
         };
+        // No date limit: AgentMail refuses the search it takes (SENTSINCE).
         let neverest = |servers: String| {
             format!(
-                "[accounts.{NAME}]\nstore.root = {store}\nmail.filter.since = \"30d\"\n\
+                "[accounts.{NAME}]\nstore.root = {store}\n\
                  imap.collection.filter.include = [\"INBOX\", \"{SENT}\"]\n\
                  imap.collection.create = false\nimap.collection.rename = false\nimap.collection.delete = false\n\
                  imap.item.create = true\nimap.item.delete = false\n{servers}"
