@@ -2,7 +2,7 @@
 use crate::{
     Home, KIND,
     account::{Account, NAME, is_address},
-    body_text,
+    agents, body_text,
     drafts::{self, Drafts, is_draft},
     google,
     moves::{self, Move, Moves},
@@ -17,7 +17,7 @@ use io_pimdir::{
         search::{PimdirIndex, PimdirSearchOptions},
     },
     codec::{PimdirAction, PimdirActionHandle},
-    intent::PimdirSubmit,
+    intent::{PimdirSubmit, SUBMIT},
     object::PimdirHash,
     placement::{PimdirFlags, PimdirLinkId},
     search::query::PimdirQuery,
@@ -39,6 +39,8 @@ use std::{
     },
 };
 
+/// How the queue tells the actions of the window from others.
+const PRODUCER: &str = "mail-native";
 const SEEN: &str = "\\Seen";
 const STARRED: &str = "\\Flagged";
 /// More mails than a folder holds.
@@ -337,7 +339,7 @@ impl Store {
     }
 
     fn queue(&self) -> Result<PimdirProducer, Error> {
-        Ok(PimdirProducer::open(self.home.store(), "mail-native").map_err(told)?.for_account(NAME))
+        Ok(PimdirProducer::open(self.home.store(), PRODUCER).map_err(told)?.for_account(NAME))
     }
 
     fn enqueue(&self, collection: &str, action: &PimdirAction) -> Result<PimdirActionHandle, Error> {
@@ -536,6 +538,40 @@ impl Store {
         for entry in state.drafts.leaving() {
             if let Some(action) = entry.leaving.as_deref().and_then(|row| row.parse().ok()) {
                 self.withdraw(&state, &action)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes out of the queue what another program put there, an agent with
+    /// Himalaya: Neverest would do it at once, without the person. A mail to
+    /// send becomes a draft, for the person to send or not.
+    fn hold_others(&self) -> Result<(), Error> {
+        let mut state = self.state()?;
+        let Some(reader) = &state.reader else { return Ok(()) };
+        let mut queued = reader.list_pending_actions().map_err(told)?;
+        queued.retain(|queued| queued.producer != PRODUCER);
+        if queued.is_empty() {
+            return Ok(());
+        }
+        let blobs = reader.blobs();
+        for queued in queued {
+            let draft = match &queued.action {
+                PimdirAction::Unknown { kind, payload, object_hash: Some(object) } if kind == SUBMIT => {
+                    let to = PimdirSubmit::from_payload(payload).map(|submit| submit.rcpts.join(", "));
+                    let subject = PimdirSubmit::from_payload(payload).ok().and_then(|submit| submit.subject);
+                    let body = blobs.get(object)?.map(|message| body_text(&message));
+                    let (to, subject, body) =
+                        (to.unwrap_or_default(), subject.unwrap_or_default(), body.unwrap_or_default());
+                    Some(Draft { to, subject, body, answers: None })
+                }
+                _ => None,
+            };
+            if !self.withdraw(&state, &PimdirActionHandle { id: queued.id, store: None })? {
+                return Err(Error::Storage("Une action d'un autre programme n'a pas pu être retenue.".into()));
+            }
+            if let Some(draft) = draft {
+                state.drafts.save(None, draft, Timestamp::now().as_second())?;
             }
         }
         Ok(())
@@ -800,6 +836,7 @@ impl Mailbox for Store {
             return Err(Error::Offline);
         }
         let mut doubts = lock(&self.exchange);
+        self.hold_others()?;
         let refused_moves = if whole { self.move_there()? } else { 0 };
         let answer = match whole {
             true => self.receive(&mut doubts)?,
@@ -817,6 +854,7 @@ impl Mailbox for Store {
         self.home.log("reste", &held.join("\n"));
         exchange.held = held.len() + refused_moves;
         if whole && matches!(answer.code, 0 | 3) {
+            agents::mark_received(&self.home);
             let left = self.state()?.settle_moves()?;
             // A folder just emptied is believed at the next exchange.
             if doubts.is_empty() {
