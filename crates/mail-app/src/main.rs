@@ -4,6 +4,7 @@
 mod app;
 mod clock;
 mod motion;
+mod native;
 mod reply;
 mod screens;
 mod toaster;
@@ -19,9 +20,9 @@ use zgx::{
 use zgx_desktop::{Application, FontData, Titlebar, WindowOptions};
 
 const FONTS: [&[u8]; 3] = [
-    include_bytes!("../assets/fonts/Inter_400Regular.ttf"),
-    include_bytes!("../assets/fonts/Inter_500Medium.ttf"),
-    include_bytes!("../assets/fonts/Inter_600SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Geist-Regular.ttf"),
+    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
 ];
 const THEME: &str = "mail-sombre";
 
@@ -82,9 +83,9 @@ fn register_theme(themes: &Themes) {
         theme::Theme::new(THEME, ThemeKind::Dark)
             .extending(theme::DARK)
             .with(tok::BACKGROUND, ui::BACKGROUND)
-            .with(tok::SURFACE_BASE, ui::SIDEBAR)
+            .with(tok::SURFACE_BASE, ui::BACKGROUND)
             .with(tok::SURFACE_RAISED, ui::CARD)
-            .with(tok::SURFACE_OVERLAY, ui::OVERLAY)
+            .with(tok::SURFACE_OVERLAY, ui::BACKGROUND)
             .with(tok::TEXT_PRIMARY, ui::TEXT)
             .with(tok::TEXT_SECONDARY, ui::MUTED)
             .with(tok::BUTTON_BG, ui::CARD)
@@ -92,7 +93,7 @@ fn register_theme(themes: &Themes) {
             .with(tok::BUTTON_HOVER, rgba(0))
             .with(tok::BUTTON_PRESSED, rgba(0))
             .with(tok::BORDER, ui::BORDER)
-            .with(tok::BORDER_SUBTLE, ui::BORDER)
+            .with(tok::BORDER_SUBTLE, ui::LINE)
             .with(tok::ACCENT, ui::PRIMARY)
             .with(tok::ACCENT_HOVER, ui::PRIMARY_HOVER)
             .with(tok::ACCENT_TEXT, ui::ON_PRIMARY)

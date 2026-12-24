@@ -38,7 +38,7 @@ fn content(app: &App, writing: &Writing, cx: &mut Context) -> View {
             .shrink_0()
             .items_center()
             .border_edges(Insets { bottom: 1., ..Default::default() })
-            .border_color(BORDER)
+            .border_color(LINE)
             .child(text(label.to_owned()).w(44.).shrink_0().text_size(13.).text_color(FAINT))
             .child(field)
     };

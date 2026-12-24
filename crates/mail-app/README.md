@@ -22,6 +22,7 @@ Maquette au 24 décembre 2026 : la fenêtre complète, sur une boîte fictive. A
 - `App::ask` fait tout le travail de la boîte sur un seul autre fil, dans l'ordre demandé.
 - Un mail compte comme lu après 0,6 s : ceux que les flèches traversent restent non lus.
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
+- Le style : police Geist, fond noir, bordures blanches autour des parties (`BORDER`), grises entre les lignes d'une même partie (`LINE`). Sous Windows 11, `native.rs` met aussi en blanc le bord de la fenêtre.
 - Les pièges de zgx sont dans `REPRISE.md` d'`iptv-native`.
 
 ## Vérifier son travail

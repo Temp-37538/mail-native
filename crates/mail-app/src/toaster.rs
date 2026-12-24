@@ -227,7 +227,7 @@ fn card(toasts: &Toasts, id: u64, cx: &mut Context) -> View {
             .rounded(4.)
             .items_center()
             .bg(TEXT)
-            .text_color(OVERLAY)
+            .text_color(BACKGROUND)
             .hover(|s| s.bg(fade(TEXT, 0.9)))
             .focus(|s| s.stroke(2., fade(PRIMARY, 0.7), StrokeAlign::Outside))
             .child(text("Annuler").text_size(12.).font_weight(500))
@@ -267,7 +267,7 @@ fn card(toasts: &Toasts, id: u64, cx: &mut Context) -> View {
         .overflow_hidden()
         .items_stretch()
         .rounded(8.)
-        .bg(OVERLAY)
+        .bg(BACKGROUND)
         .border(BORDER_WIDTH)
         .border_color(BORDER)
         .shadow(BoxShadow {

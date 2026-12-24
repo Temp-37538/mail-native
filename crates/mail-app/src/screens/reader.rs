@@ -3,10 +3,7 @@ use super::{list::subject, sidebar::place_icon};
 use crate::{app::App, clock, ui::*, with};
 use mail_data::{Attachment, Message, Role};
 use std::rc::Rc;
-use zgx::{
-    compose::prelude::*,
-    scene::{Color, Insets},
-};
+use zgx::{compose::prelude::*, scene::Insets};
 
 /// The widest a line of text is comfortable to read.
 const COLUMN: f32 = 720.;
@@ -97,7 +94,7 @@ fn toolbar(app: &App, is_draft: bool) -> View {
         with!([app] move || app.current().is_some_and(|mail| mail.starred)),
         with!([app] move |starred, _| {
             let (symbol, label, hint) = match starred {
-                true => (icon_filled(Icon::Star, 17., STAR), "Ne plus suivre", "Ne plus suivre (S)"),
+                true => (icon_filled(Icon::Star, 17., TEXT), "Ne plus suivre", "Ne plus suivre (S)"),
                 false => (icon(Icon::Star, 17., MUTED), "Suivre", "Suivre (S)"),
             };
             icon_button(symbol, label, hint).on_click(with!([app] move || app.toggle_star()))
@@ -144,28 +141,19 @@ fn people(message: &Message) -> View {
     ))
 }
 
-/// The first letters of a name, in a colour of its own.
+/// The first letters of a name, in a circle.
 fn avatar(name: &str) -> View {
     let letters: String = name.split_whitespace().take(2).filter_map(|word| word.chars().next()).collect();
-    let color = COLORS[name.bytes().map(usize::from).sum::<usize>() % COLORS.len()];
     row()
         .size(38., 38.)
         .shrink_0()
         .rounded(19.)
         .items_center()
         .justify_center()
-        .bg(fade(color, 0.18))
-        .child(text(letters.to_uppercase()).text_size(13.).font_weight(600).text_color(color))
+        .border_1()
+        .border_color(BORDER)
+        .child(text(letters.to_uppercase()).text_size(13.).font_weight(600))
 }
-
-const COLORS: [Color; 6] = [
-    Color(171, 161, 249, 255),
-    Color(125, 196, 228, 255),
-    Color(120, 210, 170, 255),
-    Color(237, 177, 133, 255),
-    Color(240, 150, 175, 255),
-    Color(214, 200, 130, 255),
-];
 
 fn attachments(files: &[Attachment]) -> View {
     let card = |file: &Attachment| {

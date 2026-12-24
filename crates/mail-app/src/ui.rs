@@ -12,27 +12,27 @@ use zgx::{
 };
 
 const fn gray(level: u8) -> Color {
-    Color(level, level, level + 2, 255)
+    Color(level, level, level, 255)
 }
 
-pub const BACKGROUND: Color = gray(8);
-pub const SIDEBAR: Color = gray(12);
-pub const CARD: Color = gray(17);
-pub const OVERLAY: Color = gray(20);
-pub const RAISED: Color = gray(28);
-pub const RAISED_MORE: Color = gray(38);
-pub const BORDER: Color = gray(32);
-pub const TEXT: Color = gray(232);
-pub const MUTED: Color = gray(160);
-pub const FAINT: Color = gray(112);
-pub const PRIMARY: Color = Color(139, 124, 246, 255);
-pub const PRIMARY_HOVER: Color = Color(156, 143, 250, 255);
-pub const ON_PRIMARY: Color = gray(8);
-pub const STAR: Color = Color(250, 204, 21, 255);
+pub const BACKGROUND: Color = gray(0);
+pub const CARD: Color = gray(12);
+pub const RAISED: Color = gray(26);
+pub const RAISED_MORE: Color = gray(42);
+/// Around each part of the window.
+pub const BORDER: Color = gray(255);
+/// Between the lines of a same part.
+pub const LINE: Color = gray(40);
+pub const TEXT: Color = gray(237);
+pub const MUTED: Color = gray(165);
+pub const FAINT: Color = gray(125);
+pub const PRIMARY: Color = gray(255);
+pub const PRIMARY_HOVER: Color = gray(208);
+pub const ON_PRIMARY: Color = gray(0);
 pub const DANGER: Color = Color(248, 113, 113, 255);
 pub const SHADOW: Color = Color(0, 0, 0, 255);
 
-pub const SANS: &str = "Inter";
+pub const SANS: &str = "Geist";
 
 macro_rules! icons {
     ($($name:ident = $file:literal),* $(,)?) => {
@@ -194,7 +194,7 @@ pub fn keys(label: &str) -> View {
         .shrink_0()
         .rounded(4.)
         .border_1()
-        .border_color(BORDER)
+        .border_color(RAISED_MORE)
         .text_size(11.)
         .line_height(17.)
         .text_color(MUTED)
@@ -240,7 +240,7 @@ pub fn dialog(
         .on_dismiss(closed)
         .w(width)
         .p(0.)
-        .bg(OVERLAY)
+        .bg(BACKGROUND)
         .rounded(12.)
         .border_1()
         .border_color(BORDER)

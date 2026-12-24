@@ -11,7 +11,7 @@ use std::{cell::Cell, sync::Arc};
 use zgx::{compose::prelude::*, scene::Insets, semantics::Role as Semantic};
 
 const WIDTH: f32 = 372.;
-const LINE: f32 = 82.;
+const HEIGHT: f32 = 82.;
 
 pub fn list(app: &App) -> View {
     let app = app.clone();
@@ -69,7 +69,7 @@ fn search_field(app: &App) -> View {
     row()
         .h(34.)
         .mx(12.)
-        .mt(4.)
+        .mt(12.)
         .px(10.)
         .gap(8.)
         .shrink_0()
@@ -98,7 +98,7 @@ fn title(app: &App) -> View {
         .items_center()
         .border_1()
         .reactive_style(with!([on] move || match on() {
-            true => Styles::new().bg(fade(PRIMARY, 0.18)).border_color(fade(PRIMARY, 0.5)).text_color(TEXT),
+            true => Styles::new().bg(PRIMARY).border_color(PRIMARY).text_color(ON_PRIMARY),
             false => Styles::new().border_color(BORDER).text_color(MUTED),
         }))
         .pressed_when(on)
@@ -129,7 +129,7 @@ fn nothing(app: &App) -> View {
 fn mails(app: &App) -> View {
     virtual_list(
         app.offset.clone(),
-        LINE,
+        HEIGHT,
         6,
         with!([app] move || app.items.with(Vec::len)),
         // A mail that changes is another line.
@@ -170,7 +170,7 @@ fn line(app: &App, mail: &Summary) -> View {
         .items_center()
         .child(filling(text(who(mail)).text_size(13.5).font_weight(strong).truncate()))
         .when(mail.attached, |view| view.child(icon(Icon::Clip, 13., FAINT)))
-        .when(mail.starred, |view| view.child(icon_filled(Icon::Star, 13., STAR)))
+        .when(mail.starred, |view| view.child(icon_filled(Icon::Star, 13., TEXT)))
         .child(text(clock::short(mail.date)).text_size(12.).text_color(FAINT).shrink_0());
     let middle = row()
         .w_full()
@@ -192,13 +192,13 @@ fn line(app: &App, mail: &Summary) -> View {
         .child(text(mail.preview.clone()).text_size(12.5).text_color(FAINT).truncate());
     row()
         .w_full()
-        .h(LINE)
+        .h(HEIGHT)
         .pl(10.)
         .pr(16.)
         .gap(8.)
         .items_center()
         .border_edges(Insets { bottom: 1., ..Default::default() })
-        .border_color(fade(BORDER, 0.6))
+        .border_color(LINE)
         .cursor(Cursor::Pointer)
         .role(Semantic::ListBoxOption)
         .focusable(false)

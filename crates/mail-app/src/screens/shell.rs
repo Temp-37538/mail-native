@@ -2,14 +2,15 @@
 use super::{help, list, reader, sidebar, write};
 use crate::{
     app::{App, Peek},
-    toaster,
+    native, toaster,
     ui::*,
     with,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 use zgx::{
     compose::{NodeHandle, prelude::*},
     input::{InputEvent, Key, Modifiers},
+    scene::Insets,
 };
 
 /// The strip above everything, for the window's own buttons and to move it.
@@ -40,7 +41,16 @@ pub fn shell(app: &App) -> View {
         .w_full()
         .h_full()
         .items_stretch()
-        .child(div().w_full().h(TITLE_BAR).shrink_0().bg(SIDEBAR).window_drag())
+        .child(
+            div()
+                .w_full()
+                .h(TITLE_BAR)
+                .shrink_0()
+                .bg(BACKGROUND)
+                .border_edges(Insets { bottom: 1., ..Default::default() })
+                .border_color(BORDER)
+                .window_drag(),
+        )
         .child(parts);
     overlay()
         .w_full()
@@ -49,7 +59,14 @@ pub fn shell(app: &App) -> View {
         .text_color(TEXT)
         .font_family(SANS)
         .text_size(14.)
-        .on_mount(move |node| *root.borrow_mut() = Some(node))
+        .on_mount(with!([app] move |node| {
+            *root.borrow_mut() = Some(node);
+            app.tasks.spawn(async {
+                // The window is there once it has drawn.
+                zgx::timer::sleep(Duration::from_millis(50)).await;
+                native::outline();
+            });
+        }))
         .on_event(keys)
         .takes_unfocused_keys()
         .child(window)
@@ -128,7 +145,7 @@ fn letter_down(app: &App, letter: &str, repeat: bool) -> bool {
 fn focus_search(app: &App) {
     let app = app.clone();
     app.tasks.clone().spawn(async move {
-        zgx::timer::sleep(std::time::Duration::from_millis(10)).await;
+        zgx::timer::sleep(Duration::from_millis(10)).await;
         if let Some(field) = &*app.search.borrow() {
             field.focus();
             field.select_all();
