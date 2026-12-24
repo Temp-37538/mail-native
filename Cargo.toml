@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["crates/coffre", "crates/essai"]
+
+[profile.release]
+strip = "debuginfo"

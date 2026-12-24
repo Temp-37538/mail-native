@@ -1,0 +1,67 @@
+name: Base
+
+# Prouve la base sans interface, sous Linux et Windows, et construit l'outil d'essai.
+on:
+  push:
+    paths:
+      - "crates/coffre/**"
+      - "crates/essai/**"
+      - "outils/telecharger.sh"
+      - "outils/LISEZMOI.txt"
+      - "Cargo.*"
+      - "rustfmt.toml"
+      - ".github/workflows/base.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: base-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt -p coffre -p essai --check
+      - run: cargo clippy --locked -p coffre -p essai --all-targets -- -D warnings
+      - run: cargo test --locked -p coffre -p essai
+      - run: cargo build --locked -p essai
+      - run: outils/telecharger.sh linux paquet
+      - name: Rehearse on a fake mail server
+        run: |
+          cp target/debug/essai paquet/
+          paquet/essai repetition paquet/greenmail.jar
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Runtime C statique : rien d'autre a installer.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Contient l'essai du vrai coffre de Windows.
+      - run: cargo test --locked -p coffre -p essai
+      - run: cargo build --release --locked -p coffre -p essai
+      - run: outils/telecharger.sh windows paquet
+      - name: Rehearse on a fake mail server, with the real vault
+        run: |
+          cp target/release/{coffre,essai}.exe paquet/
+          mv paquet/greenmail.jar .
+          paquet/essai.exe repetition greenmail.jar
+      - run: cp outils/LISEZMOI.txt paquet/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: essai-mail
+          path: paquet/
+          if-no-files-found: error
+          retention-days: 30
