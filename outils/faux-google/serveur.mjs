@@ -88,6 +88,19 @@ const batch = async (request, body) => {
   return `${answers.join("")}--answers--\r\n`;
 };
 
+// Gmail ne garde qu'un exemplaire d'un mail : importé de nouveau, il répond
+// celui qu'il a déjà, corbeille comprise.
+const known = async (request, body) => {
+  const id = (raw) => /^message-id:\s*(\S+)/im.exec(Buffer.from(raw ?? "", "base64url").toString("latin1"))?.[1];
+  const wanted = id(JSON.parse(body).raw);
+  const at = "/gmail/v1/users/me/messages";
+  const { messages = [] } = JSON.parse((await pass("GET", `${at}?includeSpamTrash=true&maxResults=500`, request.headers)).body);
+  for (const message of messages) {
+    const answer = await pass("GET", `${at}/${message.id}?format=raw`, request.headers);
+    if (wanted && id(JSON.parse(answer.body).raw) === wanted) return answer;
+  }
+};
+
 // Un mail envoyé à soi-même arrive, comme avec Gmail.
 const deliver = async ({ id }, request) => {
   const at = `/gmail/v1/users/me/messages/${id}`;
@@ -116,7 +129,8 @@ const handle = async (request, response) => {
   } else if (url.pathname.startsWith("/batch/")) {
     response.writeHead(200, { "content-type": "multipart/mixed; boundary=answers" }).end(await batch(request, body));
   } else {
-    const answer = await pass(request.method, request.url, request.headers, body);
+    const copy = url.pathname.endsWith("/messages/import") ? await known(request, body) : undefined;
+    const answer = copy ?? (await pass(request.method, request.url, request.headers, body));
     if (url.pathname.endsWith("/messages/send") && answer.status === 200) await deliver(JSON.parse(answer.body), request);
     response.writeHead(answer.status, {
       "content-type": answer.headers.get("content-type") ?? "application/json", "content-length": answer.body.length,

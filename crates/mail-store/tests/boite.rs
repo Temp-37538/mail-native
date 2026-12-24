@@ -257,6 +257,72 @@ fn gmail_is_connected_refused_and_left() {
     assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
 }
 
+/// Gmail keeps one copy of a mail: what leaves its trash must stay the same.
+#[test]
+#[ignore = "il faut le faux Google"]
+fn gmail_gives_back_what_was_deleted() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("corbeille");
+    here.store.exchange(true).expect("received");
+    let sent = "Envoyé puis repris";
+    here.send(Draft { to: "ami@bien.example".into(), subject: sent.into(), body: "x".into(), answers: None });
+    here.wait_for(Role::Sent, sent);
+    let there = open("corbeille-ailleurs");
+    let check = |role: Role, subject: &str| {
+        for _ in 0..2 {
+            here.store.exchange(true).unwrap();
+            there.store.exchange(true).unwrap();
+        }
+        for trial in [&here, &there] {
+            assert!(trial.find(role, subject).is_some(), "{subject} n'est pas dans {role:?}");
+            assert!(trial.find(Role::Trash, subject).is_none(), "{subject} est encore dans la corbeille");
+        }
+    };
+    let trash = |role: Role, subject: &str| {
+        let mail = here.find(role, subject).expect("là");
+        let before = here.store.change(&mail.id, Change::Move(Role::Trash)).unwrap();
+        here.store.exchange(true).unwrap();
+        before
+    };
+    let received = "Clés du local";
+    // Taken back, from each folder it can be deleted from.
+    here.store.undo(trash(Role::Inbox, received)).unwrap();
+    check(Role::Inbox, received);
+    here.store.undo(trash(Role::Sent, sent)).unwrap();
+    check(Role::Sent, sent);
+    let mail = here.find(Role::Inbox, received).unwrap();
+    here.store.change(&mail.id, Change::Move(Role::Archive)).unwrap();
+    here.store.exchange(true).unwrap();
+    here.store.undo(trash(Role::Archive, received)).unwrap();
+    check(Role::Archive, received);
+
+    // Brought back from the trash itself, and that taken back too.
+    trash(Role::Archive, received);
+    let mail = here.find(Role::Trash, received).unwrap();
+    let before = here.store.change(&mail.id, Change::Move(Role::Inbox)).unwrap();
+    assert!(here.find(Role::Inbox, received).is_some(), "se voit aussitôt");
+    here.store.undo(before).unwrap();
+    here.store.exchange(true).unwrap();
+    let mail = here.find(Role::Trash, received).expect("de nouveau supprimé");
+    here.store.change(&mail.id, Change::Move(Role::Inbox)).unwrap();
+    check(Role::Inbox, received);
+
+    // Without internet: deleted, tried, taken back.
+    let config = here.home.data.join("neverest.toml");
+    let online = fs::read_to_string(&config).unwrap();
+    let offline: Vec<_> = online
+        .lines()
+        .map(|l| if l.starts_with("gmail.proxy") { "gmail.proxy.url = \"http://127.0.0.1:9\"" } else { l })
+        .collect();
+    let mail = here.find(Role::Inbox, received).unwrap();
+    let before = here.store.change(&mail.id, Change::Move(Role::Trash)).unwrap();
+    fs::write(&config, offline.join("\n")).unwrap();
+    assert!(here.store.exchange(true).is_err(), "hors ligne");
+    here.store.undo(before).unwrap();
+    fs::write(&config, online).unwrap();
+    check(Role::Inbox, received);
+}
+
 #[test]
 #[ignore = "il faut le faux Microsoft"]
 fn outlook_says_when_it_may_not_be_read_or_sent_from() {

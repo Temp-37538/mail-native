@@ -4,6 +4,7 @@ use crate::{
     account::{Account, NAME, is_address},
     body_text,
     drafts::{self, Drafts, is_draft},
+    google,
     previews::{self, Previews},
     tools::{self, Answer},
 };
@@ -17,7 +18,7 @@ use io_pimdir::{
     codec::{PimdirAction, PimdirActionHandle},
     intent::PimdirSubmit,
     object::PimdirHash,
-    placement::PimdirFlags,
+    placement::{PimdirFlags, PimdirLinkId},
     search::query::PimdirQuery,
     summary::{PimdirAddress, PimdirSummary, mail},
 };
@@ -45,6 +46,8 @@ const INCOMPLETE: i32 = 4;
 /// A mail as the store has it.
 struct Mail {
     seq: i64,
+    /// Its key in the store, by which its place on the server is found.
+    link: PimdirLinkId,
     summary: Arc<Summary>,
     flags: PimdirFlags,
     object: Option<PimdirHash>,
@@ -138,7 +141,7 @@ fn known(flags: &PimdirFlags) -> BTreeSet<String> {
 
 impl Mail {
     fn new(item: PimdirItem, folder: Role, collection: &str, previews: &Previews) -> Self {
-        let PimdirItem { seq, flags, object, summary, .. } = item;
+        let PimdirItem { seq, link_id: link, flags, object, summary, .. } = item;
         let mail = match summary {
             Some(PimdirSummary::Mail(mail)) => Some(mail),
             _ => None,
@@ -166,7 +169,7 @@ impl Mail {
             starred: flags.contains(STARRED),
             attached: mail.and_then(|mail| mail.attachment).unwrap_or_default(),
         };
-        Self { seq, summary: Arc::new(summary), flags, object, searched }
+        Self { seq, link, summary: Arc::new(summary), flags, object, searched }
     }
 }
 
@@ -259,6 +262,31 @@ impl Store {
         let config = self.home.himalaya_config();
         let cancel = ["pimdir", "queue", "cancel", "--yes", &action.to_string()];
         Ok(tools::call(&self.home.tools.himalaya, &config, &cancel)?.code == 0)
+    }
+
+    /// Whether these ids are of a mail leaving the trash of Gmail, which has a
+    /// way of its own: see [`Store::restore`].
+    fn leaves_gmail_trash(&self, id: &str) -> Result<bool, Error> {
+        Ok(self.account.is_gmail() && self.state()?.find(id).is_ok_and(|(folder, _)| folder.role == Role::Trash))
+    }
+
+    /// Takes a mail out of the trash of Gmail, asked of Gmail itself so that
+    /// the message stays the same one. Called with no exchange under way.
+    fn restore(&self, state: &mut State, id: &str, to: Role) -> Result<(), Error> {
+        let (folder, mail) = state.find(id)?;
+        let reader = state.reader.as_ref().ok_or(Error::Missing)?;
+        let bindings = reader.item_bindings(&folder.collection, mail.link.as_str()).map_err(told)?;
+        let Some(binding) = bindings.values().find(|binding| binding.base.is_some()) else {
+            // Gmail does not know yet that it was deleted: only this computer
+            // has to change.
+            let to = state.folder(to).ok_or(Error::Missing)?;
+            let action = PimdirAction::Move { seq: mail.seq, to: to.collection.as_str().into() };
+            return self.enqueue(&folder.collection, &action).map(drop);
+        };
+        google::restore(&self.home, binding.handle.as_str(), to)?;
+        // Seen here at once. If not, the next exchange brings it.
+        self.sync(&["--init"])?;
+        state.update(&self.home, &self.previews)
     }
 
     /// The ids, in the store, of the mails whose text holds these words.
@@ -418,9 +446,11 @@ fn thread_fields(source: &[u8]) -> String {
         let mut fields = headers.lines().filter_map(|line| line.split_once(':'));
         fields.find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim().to_owned())
     };
-    let Some(id) = field("Message-ID").and_then(|id| mail::message_id(&id)) else { return String::new() };
+    // Whoever wrote the mail chose them: only plain ones go in the answer.
+    let plain = |id: &String| id.len() <= 900 && id.chars().all(|c| c.is_ascii_graphic() && !"<>".contains(c));
+    let Some(id) = field("Message-ID").and_then(|id| mail::message_id(&id)).filter(plain) else { return String::new() };
     let mut thread = mail::message_ids(&field("References").or_else(|| field("In-Reply-To")).unwrap_or_default());
-    thread.retain(|known| *known != id);
+    thread.retain(|known| *known != id && plain(known));
     // The first of the conversation, then its latest.
     if thread.len() > 20 {
         thread.drain(1..thread.len() - 19);
@@ -528,6 +558,9 @@ impl Mailbox for Store {
     }
 
     fn change(&self, id: &str, change: Change) -> Result<Before, Error> {
+        let moved = matches!(change, Change::Move(role) if role != Role::Trash);
+        let restored = moved && self.leaves_gmail_trash(id)?;
+        let _alone = restored.then(|| lock(&self.exchange));
         let mut state = self.state()?;
         if is_draft(id) {
             return match change {
@@ -548,7 +581,10 @@ impl Mailbox for Store {
                     let name = if role == Role::Archive { "d'archives" } else { "pour ça" };
                     Error::Refused(format!("Cette boîte mail n'a pas de dossier {name}."))
                 })?;
-                if to.collection != folder.collection {
+                if restored {
+                    before.now = self::id(mail.seq, &to.collection);
+                    self.restore(&mut state, id, role)?;
+                } else if to.collection != folder.collection {
                     let action = PimdirAction::Move { seq: mail.seq, to: to.collection.as_str().into() };
                     before.now = self::id(mail.seq, &to.collection);
                     let queued = self.enqueue(&folder.collection, &action)?;
@@ -560,6 +596,8 @@ impl Mailbox for Store {
     }
 
     fn undo(&self, before: Before) -> Result<(), Error> {
+        let restored = before.now != before.id && !is_draft(&before.id) && self.leaves_gmail_trash(&before.now)?;
+        let _alone = restored.then(|| lock(&self.exchange));
         let mut state = self.state()?;
         if is_draft(&before.id) {
             return state.drafts.change(&before.id, Some(before.starred), Some(false)).map(drop);
@@ -572,7 +610,9 @@ impl Mailbox for Store {
                 Some(action) => self.withdraw(&state, &action)?,
                 None => false,
             };
-            if !withdrawn {
+            if !withdrawn && restored {
+                self.restore(&mut state, &before.now, before.folder)?;
+            } else if !withdrawn {
                 self.enqueue(now, &PimdirAction::Move { seq, to: then.into() })?;
             }
         }
@@ -669,5 +709,13 @@ mod tests {
         let source = b"Message-ID: <c@x>\r\nReferences: <a@x>\r\n <b@x>\r\nSubject: x\r\n\r\nMessage-ID: <no@x>";
         assert_eq!(thread_fields(source), "In-Reply-To: <c@x>\nReferences: <a@x>\n <b@x>\n <c@x>\n");
         assert_eq!(thread_fields(b"Subject: x\r\n\r\nrien"), "");
+    }
+
+    #[test]
+    fn only_plain_ids_go_in_an_answer() {
+        assert_eq!(thread_fields(b"Message-ID: <a\rX: b@x>\r\n\r\n"), "");
+        let source = b"Message-ID: <c@x>\r\nReferences: <a\rX: b@x> <b@x>\r\n\r\n";
+        let fields = thread_fields(source);
+        assert!(!fields.contains('\r') && fields.starts_with("In-Reply-To: <c@x>\n"), "{fields}");
     }
 }

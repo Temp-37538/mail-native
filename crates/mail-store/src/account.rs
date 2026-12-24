@@ -131,6 +131,10 @@ impl Account {
         Ok(account)
     }
 
+    pub fn is_gmail(&self) -> bool {
+        self.access == Access::Gmail
+    }
+
     pub fn is_outlook(&self) -> bool {
         self.access == Access::Outlook
     }

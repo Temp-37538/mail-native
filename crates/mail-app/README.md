@@ -17,7 +17,8 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - L'application déclarée chez Google est celle de Pimalaya. Google ne l'a pas encore validée : il affiche un avertissement et la limite à 100 personnes. Si cette limite est atteinte, il faudra la nôtre.
 - L'accord demandé par Pimalaya est affiché au-dessus du bouton « Continuer avec Google » : ce bouton vaut accord (`--agree-data-use`). Ne pas retirer ce texte.
 - Les mails des 90 derniers jours sont reçus (`SINCE`). Gmail n'a pas d'archives : l'appli crée un libellé « Archive » et y range.
-- Un mail envoyé ne quitte « Envoyés » que pour la corbeille, et n'en revient pas une fois Gmail prévenu.
+- Un mail envoyé ne quitte « Envoyés » que pour la corbeille.
+- Un mail sort de la corbeille par ses libellés, demandé à Gmail par Himalaya (`google::restore`), et non par la file de Neverest : il doit rester le même message. Il faut donc internet.
 
 ## Outlook
 
