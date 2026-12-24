@@ -108,7 +108,8 @@ impl Trial {
         }
     }
 
-    /// Whose fault it is: the server's, or what was received here before.
+    /// Whose fault it is. AgentMail lists some mails minutes late over IMAP:
+    /// a new reception does not have them either.
     fn tell_missing(&self, role: Role, subject: &str) {
         // Its key leaves with it, not the one of this mailbox.
         let there = open_in(Home { number: 9, ..home("temoin") });
@@ -126,40 +127,6 @@ impl Trial {
         let exchange = self.store.exchange(false).expect("sent");
         assert_eq!((exchange.sent, exchange.waiting, exchange.refused), (1, 0, Vec::new()));
     }
-}
-
-/// TEMPORAIRE : cherche pourquoi un mail n'apparaît pas.
-#[test]
-#[ignore = "temporaire"]
-fn arrivals_are_all_seen() {
-    let address = var("MAIL_ESSAI_ADRESSE").unwrap();
-    let here = open("arrivees");
-    here.store.exchange(true).expect("received");
-    let mut missed = 0;
-    for turn in 0..10 {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
-        let subject = format!("Arrivée {stamp}");
-        here.send(Draft { to: address.clone(), subject: subject.clone(), body: "Essai.".into(), answers: None });
-        let start = Instant::now();
-        let mut tries = 0;
-        let seen = loop {
-            here.store.exchange(true).expect("exchanged");
-            tries += 1;
-            if here.find(Role::Inbox, &subject).is_some() {
-                break true;
-            }
-            if start.elapsed() > Duration::from_secs(30) {
-                break false;
-            }
-        };
-        let sent = here.find(Role::Sent, &subject).is_some();
-        println!("{turn} : vu {seen}, {tries} échanges, {:.1} s, envoyés {sent}", start.elapsed().as_secs_f32());
-        if !seen {
-            missed += 1;
-            here.tell_missing(Role::Inbox, &subject);
-        }
-    }
-    println!("manqués : {missed}");
 }
 
 /// GreenMail starts with an inbox alone.

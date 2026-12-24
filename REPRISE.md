@@ -13,6 +13,7 @@
 
 - Essai réel réussi le 24 décembre, par internet, sur l'adresse AgentMail réservée à Claude (`essai imap`, depuis un vrai Windows) : synchro, lecture et recherche serveurs coupés, envoi mis en file, parti une seule fois et reçu. Le workflow le refait à chaque changement du code, avec le secret `AGENTMAIL_CLE`.
 - AgentMail ne garde pas les brouillons par IMAP : ils n'y sont pas essayés. Il refuse aussi la recherche par date (`SENTSINCE`) : pas de `mail.filter.since` avec lui.
+- AgentMail montre parfois un mail reçu avec des minutes de retard par IMAP (3 sur 10 après 30 s, le 24 décembre), alors qu'il est déjà arrivé : son propre compte de mails ne bouge pas et une réception neuve ne le voit pas non plus. Si `Boite` échoue sur « un mail n'arrive pas », lire les lignes « ici » et « réception neuve » : absent des deux, c'est AgentMail, pas l'appli.
 
 ## Plusieurs comptes
 
