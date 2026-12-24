@@ -1,13 +1,18 @@
 //! Les faux mails : quelques-uns écrits à la main, et des milliers composés.
-use super::{HOUR, Mail};
-use crate::{Attachment, Person, Role, Summary, text::preview};
+use super::{ACCOUNTS, HOUR, Mail};
+use crate::{Attachment, MailId, Person, Role, Summary, text::preview};
 
 const DAY: i64 = 24 * HOUR;
 /// How many are composed in each folder.
-const COMPOSED: [(Role, usize); 4] = [(Role::Inbox, 280), (Role::Sent, 400), (Role::Archive, 9_600), (Role::Trash, 24)];
+const COMPOSED: [(Role, usize); 5] =
+    [(Role::Inbox, 280), (Role::Sent, 400), (Role::Archive, 9_600), (Role::Spam, 24), (Role::Trash, 24)];
 
-pub fn owner() -> Person {
-    person("Moi", "moi@boite.example")
+pub fn owner(number: u32) -> Person {
+    person("Moi", ["moi@boite.example", "contact@mon-atelier.example", "perso@courrier.example"][number as usize - 1])
+}
+
+fn mail_id(account: u32, local: String) -> MailId {
+    MailId { account, local }
 }
 
 fn person(name: &str, address: &str) -> Person {
@@ -232,27 +237,38 @@ impl Draws {
     }
 }
 
-pub fn all(now: i64) -> Vec<Mail> {
-    let mut mails: Vec<Mail> = WRITTEN.iter().enumerate().map(|(at, mail)| written(at, mail, now)).collect();
-    mails.push(draft(now));
-    let mut draws = Draws(1);
+/// Those written by hand are shared between the accounts. The first one has
+/// most of those composed.
+pub fn all(number: u32, now: i64) -> Vec<Mail> {
+    let mine = |at: &usize| at % ACCOUNTS as usize == number as usize - 1;
+    let mut mails: Vec<Mail> = WRITTEN
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| mine(at))
+        .map(|(at, mail)| written(number, at, mail, now))
+        .collect();
+    if number == 1 {
+        mails.push(draft(number, now));
+    }
+    let mut draws = Draws(number.into());
     for (role, count) in COMPOSED {
+        let count = if number == 1 { count } else { count / 8 };
         // After those written by hand.
         let mut date = now - 7 * DAY;
         for at in 0..count {
             date -= 600 + draws.below(5 * HOUR as usize) as i64;
-            mails.push(composed(role, at, date, &mut draws));
+            mails.push(composed(number, role, at, date, &mut draws));
         }
     }
     mails
 }
 
-fn written(at: usize, mail: &Written, now: i64) -> Mail {
+fn written(number: u32, at: usize, mail: &Written, now: i64) -> Mail {
     let summary = Summary {
-        id: format!("written-{at}"),
+        id: mail_id(number, format!("written-{at}")),
         folder: Role::Inbox,
         from: person(mail.from.0, mail.from.1),
-        to: owner().address,
+        to: owner(number).address,
         subject: mail.subject.into(),
         preview: preview(mail.body),
         date: now - mail.ago * 60,
@@ -264,12 +280,12 @@ fn written(at: usize, mail: &Written, now: i64) -> Mail {
     Mail::new(summary, mail.body.into(), attachments)
 }
 
-fn draft(now: i64) -> Mail {
+fn draft(number: u32, now: i64) -> Mail {
     let body = "Bonjour Nadia,\n\nMerci pour le devis. Avant de signer, j'aurais une question sur le plan de travail :";
     let summary = Summary {
-        id: "draft-0".into(),
+        id: mail_id(number, "draft-0".into()),
         folder: Role::Drafts,
-        from: owner(),
+        from: owner(number),
         to: "contact@marval.example".into(),
         subject: "Re: Devis cuisine n° 2026-318".into(),
         preview: preview(body),
@@ -281,9 +297,9 @@ fn draft(now: i64) -> Mail {
     Mail::new(summary, body.into(), Vec::new())
 }
 
-fn composed(role: Role, at: usize, date: i64, draws: &mut Draws) -> Mail {
+fn composed(number: u32, role: Role, at: usize, date: i64, draws: &mut Draws) -> Mail {
     let other = draws.one(&PEOPLE);
-    let me = owner();
+    let me = owner(number);
     let sent = role == Role::Sent;
     let (from, to) = match sent {
         true => (me, other.1.to_owned()),
@@ -306,7 +322,7 @@ fn composed(role: Role, at: usize, date: i64, draws: &mut Draws) -> Mail {
         _ => Vec::new(),
     };
     let summary = Summary {
-        id: format!("{role:?}-{at}").to_lowercase(),
+        id: mail_id(number, format!("{role:?}-{at}").to_lowercase()),
         folder: role,
         from,
         to,

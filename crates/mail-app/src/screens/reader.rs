@@ -1,7 +1,7 @@
 //! The mail open, and what can be done with it.
 use super::{list::subject, sidebar::place_icon};
 use crate::{app::App, clock, ui::*, with};
-use mail_data::{Attachment, Message, Role};
+use mail_data::{Attachment, Message, Place, Role};
 use std::rc::Rc;
 use zgx::{compose::prelude::*, scene::Insets};
 
@@ -68,7 +68,8 @@ fn toolbar(app: &App, is_draft: bool) -> View {
     let put_away = with!([app] move || {
         app.current().is_some_and(|mail| matches!(mail.folder, Role::Archive | Role::Trash | Role::Spam))
     });
-    let can_archive = with!([app] move || app.has(Role::Archive));
+    let account = with!([app] move || app.current().map(|mail| mail.id.account));
+    let can_archive = with!([app] move || app.has(Role::Archive, account()));
     let archive = switch_or_none(
         move || (put_away(), can_archive()),
         with!([app] move |(away, can_archive): (bool, bool), _| {
@@ -104,6 +105,19 @@ fn toolbar(app: &App, is_draft: bool) -> View {
             icon_button(symbol, label, hint, with!([app] move || app.toggle_star()))
         }),
     );
+    let block = switch_or_none(
+        with!([app] move || {
+            let received = app.current().is_some_and(|mail| mail.folder == Role::Inbox);
+            received.then(|| app.listed() == Place::Blocked)
+        }),
+        with!([app] move |blocked: Option<bool>, _| {
+            let (symbol, label, hint) = match blocked? {
+                true => (Icon::Unblock, "Débloquer l'expéditeur", "Débloquer l'expéditeur (B)"),
+                false => (Icon::Block, "Bloquer l'expéditeur", "Bloquer l'expéditeur (B)"),
+            };
+            Some(icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.block())))
+        }),
+    );
     row()
         .w_full()
         .h(48.)
@@ -117,6 +131,7 @@ fn toolbar(app: &App, is_draft: bool) -> View {
         .child(delete)
         .when(!is_draft, |view| view.child(seen))
         .child(star)
+        .when(!is_draft, |view| view.child(block))
         .child(div().flex_grow(1.))
         .when(!is_draft, |view| {
             let reply = with!([app] move || app.reply());

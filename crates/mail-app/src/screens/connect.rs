@@ -35,7 +35,13 @@ pub fn connect(session: &Session) -> View {
                 .w(WIDTH)
                 .gap(18.)
                 .items_stretch()
-                .child(text("Connecte ta boîte mail").heading(1).text_size(22.).font_weight(600).line_height(30.))
+                .child(
+                    text(if session.has_mails() { "Ajoute une boîte mail" } else { "Connecte ta boîte mail" })
+                        .heading(1)
+                        .text_size(22.)
+                        .font_weight(600)
+                        .line_height(30.),
+                )
                 .child(steps.flex_col().items_stretch().w_full())
                 .child(problem(&session.problem)),
         ),
@@ -61,6 +67,11 @@ fn offer(session: &Session) -> View {
                 .child(choice("Gmail", Service::Google))
                 .child(choice("Outlook ou Hotmail", Service::Microsoft)),
         )
+        .when(session.has_mails(), |view| {
+            view.child(
+                row().child(quiet(None, "Retour aux mails").on_click(with!([session] move || session.back_to_mails()))),
+            )
+        })
 }
 
 /// Where a value is typed, under its name. `caret` is where it starts, for the

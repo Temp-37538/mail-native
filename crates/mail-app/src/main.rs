@@ -1,9 +1,10 @@
-//! L'interface : une fenêtre zgx sur une boîte mail, celle de `mail_store`. Avec
-//! `MAIL_DEMO`, la boîte fictive de `mail_data::demo`, sans aucun compte.
+//! L'interface : une fenêtre zgx sur des boîtes mail, celles de `mail_store`. Avec
+//! `MAIL_DEMO`, les boîtes fictives de `mail_data::demo`, sans aucun compte.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
 mod carried;
 mod clock;
+mod layout;
 mod motion;
 mod native;
 mod reply;
@@ -12,10 +13,13 @@ mod session;
 mod toaster;
 mod ui;
 
-use app::App;
-use app::Exits;
-use mail_data::demo::Demo;
-use mail_store::Home;
+use app::{App, Exits};
+use layout::Layout;
+use mail_data::{
+    Accounts, Mailbox,
+    demo::{ACCOUNTS, Demo},
+};
+use mail_store::Homes;
 use session::{Session, Stage};
 use std::{
     io::{Read, Write},
@@ -130,17 +134,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// What fills the window, from now until it closes.
 fn start(runtime: &Runtime, tasks: &TaskSpawner) -> Result<View, String> {
     if std::env::var_os("MAIL_DEMO").is_some() {
-        let app = App::new(
-            Arc::new(Demo::new(clock::now)),
-            runtime,
-            tasks,
-            Exits { sign_in: Rc::new(|| {}), leave: Rc::new(|| {}) },
-        )?;
+        let boxes = (1..=ACCOUNTS).map(|number| Arc::new(Demo::new(number, clock::now)) as Arc<dyn Mailbox>);
+        let accounts = Accounts::new(boxes.collect(), None).map_err(|error| error.to_string())?;
+        let exits = Exits { add: Rc::new(|| {}), sign_in: Rc::new(|_| {}), leave: Rc::new(|_| {}) };
+        let app = App::new(accounts, Layout::open(None, runtime), runtime, tasks, exits)?;
         return Ok(screens::shell::shell(&app));
     }
     let data = data_folder().ok_or("Le dossier de l'appli est introuvable.")?;
     std::fs::create_dir_all(&data).map_err(|error| error.to_string())?;
-    let session = Session::new(Home { tools: carried::tools(&data)?, data }, runtime, tasks)?;
+    let session = Session::new(Homes { tools: carried::tools(&data)?, data }, runtime, tasks)?;
     let shown = with!([session] move || session.stage.get());
     let view = switch(shown, move |stage, _| match stage {
         Stage::Connect => screens::connect::connect(&session),

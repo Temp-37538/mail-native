@@ -3,7 +3,7 @@
 //! blocks the application of Pimalaya, which it has not verified.
 use crate::{
     Home,
-    account::{NAME, SECRET},
+    account::NAME,
     tools::{self, command_line, quoted},
 };
 use mail_data::Error;
@@ -39,7 +39,7 @@ pub fn app_password(typed: &str) -> Result<String, Error> {
 
 fn servers(home: &Home, address: &str) -> Result<String, Error> {
     let servers = fake().map(|folder| fs::read_to_string(folder.join("reseau.toml"))).transpose()?;
-    let (address, password) = (quoted(address), command_line(&home.tools.vault("lire", SECRET)));
+    let (address, password) = (quoted(address), command_line(&home.tools.vault("lire", &home.secret())));
     Ok(format!(
         "{}imap.sasl.plain.username = {address}\nimap.sasl.plain.password.command = {password}\n\
          smtp.sasl.plain.username = {address}\nsmtp.sasl.plain.password.command = {password}\n",

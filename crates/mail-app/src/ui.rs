@@ -50,10 +50,11 @@ macro_rules! icons {
 }
 
 icons! {
-    Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Clip = "paperclip", Done = "circle-check",
+    Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Block = "thumbs-down", Clip = "paperclip",
+    Closed = "chevron-right", Done = "circle-check", Down = "chevron-down",
     Draft = "file-pen-line", Failed = "octagon-x", File = "file-text", Forward = "forward", Inbox = "inbox",
     Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
-    Search = "search", Send = "send", Star = "star", Trash = "trash", Write = "square-pen", X = "x",
+    Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", More = "ellipsis", Plus = "plus", Unblock = "user-check", Write = "square-pen", X = "x",
 }
 
 fn drawing(icon: Icon, filled: bool) -> Arc<SvgData> {
@@ -177,6 +178,19 @@ fn worded(symbol: Option<Icon>, label: &str) -> View {
 
 pub fn primary(symbol: Option<Icon>, label: &str) -> View {
     tinted(worded(symbol, label).text_color(ON_PRIMARY), PRIMARY, PRIMARY_HOVER)
+}
+
+/// The letter of an account, in a circle.
+pub fn mark(letter: &str, size: f32) -> View {
+    row()
+        .size(size, size)
+        .shrink_0()
+        .rounded(size / 2.)
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(EDGE)
+        .child(text(letter.to_owned()).text_size(size * 0.5).font_weight(600).text_color(MUTED))
 }
 
 /// A button that stands back.

@@ -4,6 +4,7 @@
 mod account;
 mod drafts;
 mod google;
+mod homes;
 mod microsoft;
 mod moves;
 mod ortie;
@@ -13,6 +14,7 @@ mod tools;
 pub mod vault;
 
 pub use account::Account;
+pub use homes::Homes;
 pub use store::Store;
 pub use tools::Tools;
 
@@ -27,9 +29,16 @@ const KIND: &str = "message/rfc822";
 pub struct Home {
     pub data: PathBuf,
     pub tools: Tools,
+    /// The one that tells this account from the others.
+    pub number: u32,
 }
 
 impl Home {
+    /// The name of its secret in the vault.
+    pub fn secret(&self) -> String {
+        format!("compte-{}", self.number)
+    }
+
     fn store(&self) -> PathBuf {
         self.data.join("mails")
     }

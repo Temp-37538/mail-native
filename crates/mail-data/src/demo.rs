@@ -1,9 +1,10 @@
-//! Une boîte fictive, en mémoire : tout y est inventé, et rien ne survit à la
+//! Des boîtes fictives, en mémoire : tout y est inventé, et rien ne survit à la
 //! fermeture. Assez de mails pour juger la vitesse.
 mod mails;
 
 use crate::{
-    Attachment, Before, Change, Draft, Error, Exchange, Folder, Mailbox, Message, Person, Place, Query, Role, Summary,
+    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role,
+    Summary,
     text::{fold, preview, words},
 };
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -24,14 +25,6 @@ impl Mail {
         let searched = fold(&format!("{}\n{}\n{to}\n{subject}\n{body}", from.name, from.address));
         Self { summary: Arc::new(summary), body, attachments, searched }
     }
-
-    fn is_in(&self, place: Place) -> bool {
-        match place {
-            Place::Folder(role) => self.summary.folder == role,
-            Place::Starred => self.summary.starred && self.summary.folder != Role::Trash,
-            Place::Everywhere => self.summary.folder != Role::Trash,
-        }
-    }
 }
 
 struct State {
@@ -43,21 +36,29 @@ struct State {
 
 impl State {
     fn find(&mut self, id: &str) -> Result<&mut Mail, Error> {
-        self.mails.iter_mut().find(|mail| mail.summary.id == id).ok_or(Error::Missing)
+        self.mails.iter_mut().find(|mail| mail.summary.id.local == id).ok_or(Error::Missing)
     }
 }
 
+/// How many mailboxes there are, numbered from 1.
+pub const ACCOUNTS: u32 = 3;
+
 pub struct Demo {
+    number: u32,
     state: Mutex<State>,
     clock: fn() -> i64,
 }
 
 impl Demo {
     /// The mails are dated back from what `clock` says, in epoch seconds.
-    pub fn new(clock: fn() -> i64) -> Self {
-        let mut mails = mails::all(clock());
+    pub fn new(number: u32, clock: fn() -> i64) -> Self {
+        let mut mails = mails::all(number, clock());
         mails.sort_by_key(|mail| std::cmp::Reverse(mail.summary.date));
-        Self { state: Mutex::new(State { mails, made: 0 }), clock }
+        Self { number, state: Mutex::new(State { mails, made: 0 }), clock }
+    }
+
+    fn id(&self, local: &str) -> MailId {
+        MailId { account: self.number, local: local.to_owned() }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -66,15 +67,19 @@ impl Demo {
 }
 
 impl Mailbox for Demo {
-    fn owner(&self) -> Person {
-        mails::owner()
+    fn number(&self) -> u32 {
+        self.number
     }
 
-    fn folders(&self) -> Result<Vec<Folder>, Error> {
+    fn owner(&self) -> Person {
+        mails::owner(self.number)
+    }
+
+    fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error> {
         let state = self.state();
-        let roles = [Role::Inbox, Role::Drafts, Role::Sent, Role::Archive, Role::Trash];
+        let roles = [Role::Inbox, Role::Drafts, Role::Sent, Role::Archive, Role::Spam, Role::Trash];
         let mut folders = roles.map(|role| Folder { role, total: 0, unread: 0 });
-        for mail in &state.mails {
+        for mail in state.mails.iter().filter(|mail| !mail.summary.is_blocked(blocked)) {
             for folder in folders.iter_mut().filter(|folder| folder.role == mail.summary.folder) {
                 folder.total += 1;
                 folder.unread += usize::from(!mail.summary.seen);
@@ -87,7 +92,7 @@ impl Mailbox for Demo {
         let words = words(&query.text);
         let wanted = |mail: &&Mail| {
             let summary = &mail.summary;
-            mail.is_in(query.place)
+            summary.is_in(query.place, &query.blocked)
                 && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id))
                 && words.iter().all(|word| mail.searched.contains(word.as_str()))
         };
@@ -114,8 +119,8 @@ impl Mailbox for Demo {
         let mut state = self.state();
         let summary = Arc::make_mut(&mut state.find(id)?.summary);
         let before = Before {
-            id: id.to_owned(),
-            now: id.to_owned(),
+            id: self.id(id),
+            now: self.id(id),
             folder: summary.folder,
             seen: summary.seen,
             starred: summary.starred,
@@ -130,7 +135,7 @@ impl Mailbox for Demo {
 
     fn undo(&self, before: Before) -> Result<(), Error> {
         let mut state = self.state();
-        let summary = Arc::make_mut(&mut state.find(&before.id)?.summary);
+        let summary = Arc::make_mut(&mut state.find(&before.id.local)?.summary);
         (summary.folder, summary.seen, summary.starred) = (before.folder, before.seen, before.starred);
         Ok(())
     }
@@ -140,7 +145,7 @@ impl Mailbox for Demo {
         let (id, starred) = match id {
             Some(id) => {
                 let starred = state.find(id)?.summary.starred;
-                state.mails.retain(|mail| mail.summary.id != id);
+                state.mails.retain(|mail| mail.summary.id.local != id);
                 (id.to_owned(), starred)
             }
             None => {
@@ -149,9 +154,9 @@ impl Mailbox for Demo {
             }
         };
         let summary = Summary {
-            id: id.clone(),
+            id: self.id(&id),
             folder: Role::Drafts,
-            from: mails::owner(),
+            from: self.owner(),
             to: draft.to,
             subject: draft.subject,
             preview: preview(&draft.body),
@@ -178,19 +183,20 @@ impl Mailbox for Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Place;
 
     const NOW: i64 = 1_798_100_000;
 
     fn demo() -> Demo {
-        Demo::new(|| NOW)
+        Demo::new(1, || NOW)
     }
 
     fn query(place: Place) -> Query {
-        Query { place, text: String::new(), unread_only: false, keep: None }
+        Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() }
     }
 
     fn count(demo: &Demo, role: Role) -> (usize, usize) {
-        let folder = demo.folders().unwrap().into_iter().find(|folder| folder.role == role).unwrap();
+        let folder = demo.folders(&Blocked::new()).unwrap().into_iter().find(|folder| folder.role == role).unwrap();
         (folder.total, folder.unread)
     }
 
@@ -200,9 +206,7 @@ mod tests {
         assert!(all.len() > 10_000);
         assert!(all.is_sorted_by(|a, b| a.date >= b.date));
         assert!(all[0].date <= NOW);
-        let mut ids: Vec<_> = all.iter().map(|mail| &mail.id).collect();
-        ids.sort();
-        ids.dedup();
+        let ids: std::collections::HashSet<_> = all.iter().map(|mail| &mail.id).collect();
         assert_eq!(ids.len(), all.len());
     }
 
@@ -229,7 +233,7 @@ mod tests {
         let demo = demo();
         let first = demo.list(&query(Place::Folder(Role::Inbox))).unwrap()[0].clone();
         let (inbox, archive) = (count(&demo, Role::Inbox), count(&demo, Role::Archive));
-        let before = demo.change(&first.id, Change::Move(Role::Archive)).unwrap();
+        let before = demo.change(&first.id.local, Change::Move(Role::Archive)).unwrap();
         assert_eq!(count(&demo, Role::Inbox).0, inbox.0 - 1);
         assert_eq!(count(&demo, Role::Archive).0, archive.0 + 1);
         demo.undo(before).unwrap();
@@ -241,7 +245,7 @@ mod tests {
     fn the_trash_is_out_of_searches_and_stars() {
         let demo = demo();
         let starred = demo.list(&query(Place::Starred)).unwrap()[0].clone();
-        demo.change(&starred.id, Change::Move(Role::Trash)).unwrap();
+        demo.change(&starred.id.local, Change::Move(Role::Trash)).unwrap();
         for place in [Place::Starred, Place::Everywhere] {
             assert!(!demo.list(&query(place)).unwrap().iter().any(|mail| mail.id == starred.id));
         }
@@ -250,12 +254,12 @@ mod tests {
     #[test]
     fn the_open_mail_stays_among_the_unread_once_read() {
         let demo = demo();
-        let unread = |keep: Option<String>| {
+        let unread = |keep: Option<MailId>| {
             demo.list(&Query { unread_only: true, keep, ..query(Place::Folder(Role::Inbox)) }).unwrap()
         };
         let before = unread(None);
         let id = before[0].id.clone();
-        demo.change(&id, Change::Seen(true)).unwrap();
+        demo.change(&id.local, Change::Seen(true)).unwrap();
         assert_eq!(unread(None).len(), before.len() - 1);
         assert_eq!(unread(Some(id)).len(), before.len());
     }

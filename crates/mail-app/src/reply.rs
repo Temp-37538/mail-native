@@ -36,11 +36,11 @@ pub fn forward(message: &Message) -> Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mail_data::{Person, Role};
+    use mail_data::{MailId, Person, Role};
 
     fn message(subject: &str) -> Message {
         Message {
-            id: "1".into(),
+            id: MailId { account: 1, local: "1".into() },
             folder: Role::Inbox,
             from: Person { name: "Léa".into(), address: "lea@atelier.example".into() },
             to: "moi@boite.example".into(),

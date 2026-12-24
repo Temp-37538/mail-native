@@ -2,7 +2,7 @@
 //! their own browser, and only a token comes back, for the vault.
 use crate::{
     Home,
-    account::{NAME, SECRET},
+    account::NAME,
     tools::{self, command_line},
 };
 use mail_data::Error;
@@ -24,8 +24,8 @@ pub fn write_config(home: &Home, application: &Path, asked: &str) -> Result<(), 
     let config = format!(
         "[accounts.{NAME}]\ndefault = true\n{}\n{asked}storage.read.command = {}\nstorage.write.command = {}\n",
         known.collect::<Vec<_>>().join("\n"),
-        command_line(&home.tools.vault("lire", SECRET)),
-        command_line(&home.tools.vault("ecrire", SECRET)),
+        command_line(&home.tools.vault("lire", &home.secret())),
+        command_line(&home.tools.vault("ecrire", &home.secret())),
     );
     Ok(fs::write(home.ortie_config(), config)?)
 }
