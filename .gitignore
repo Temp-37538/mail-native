@@ -1,2 +1,7 @@
 /target
+/paquet
+/telechargements
+*.zip
+*.jar
+/rapport-repetition.txt
 erreur.txt

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mail-app", "crates/mail-data"]
+members = ["crates/coffre", "crates/essai", "crates/mail-app", "crates/mail-data"]
 
 [workspace.dependencies]
 zgx = { git = "https://github.com/zeronsh/zgx", rev = "09144063fa556483ee681b65a718fa723e00abaa" }

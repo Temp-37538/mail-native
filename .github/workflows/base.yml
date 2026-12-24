@@ -1,0 +1,131 @@
+name: Base
+
+# Prouve la base sans interface, sous Linux et Windows, et construit l'outil d'essai.
+# Une étiquette `essai-*` publie aussi le dossier en préversion.
+on:
+  push:
+    branches: ["**"]
+    tags: ["essai-*"]
+    paths:
+      - "crates/coffre/**"
+      - "crates/essai/**"
+      - "outils/telecharger.sh"
+      - "outils/LISEZMOI.txt"
+      - "Cargo.*"
+      - "rustfmt.toml"
+      - ".github/workflows/base.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: base-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt -p coffre -p essai --check
+      - run: cargo clippy --locked -p coffre -p essai --all-targets -- -D warnings
+      - run: cargo test --locked -p coffre -p essai
+      - run: cargo build --locked -p essai
+      - run: outils/telecharger.sh linux paquet
+      - name: Rehearse on a fake mail server
+        run: |
+          cp target/debug/essai paquet/
+          paquet/essai repetition paquet/greenmail.jar
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Runtime C statique : rien d'autre a installer.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Contient l'essai du vrai coffre de Windows.
+      - run: cargo test --locked -p coffre -p essai
+      - run: cargo build --release --locked -p coffre -p essai
+      - run: outils/telecharger.sh windows paquet
+      - name: Rehearse on a fake mail server, with the real vault
+        run: |
+          cp target/release/{coffre,essai}.exe paquet/
+          mv paquet/greenmail.jar .
+          paquet/essai.exe repetition greenmail.jar
+      - run: cp outils/LISEZMOI.txt paquet/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: essai-mail
+          path: paquet/
+          if-no-files-found: error
+          retention-days: 30
+
+  # L'essai réel, par internet, sur l'adresse AgentMail réservée à Claude. Il lui
+  # faut le secret AGENTMAIL_CLE ; sans lui, il ne fait rien.
+  agentmail:
+    if: github.ref_type == 'branch'
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      CLE: ${{ secrets.AGENTMAIL_CLE }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: env.CLE == ''
+        run: echo "::notice::Le secret AGENTMAIL_CLE manque, l'essai réel n'a pas eu lieu."
+      - if: env.CLE != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: essai-mail
+          path: essai-mail
+      - if: env.CLE != ''
+        name: Run over a real mailbox
+        run: |
+          set -euo pipefail
+          # L'adresse n'est pas dans le dépôt, qui est public. En-tête par
+          # l'entrée standard : la clé n'est sur aucune ligne de commande.
+          boites=$(printf 'Authorization: Bearer %s' "$CLE" | curl -fsS -H @- https://api.agentmail.to/v0/inboxes)
+          if [ "$(jq '.inboxes | length' <<< "$boites")" != 1 ]; then
+            echo "::error::Une seule boîte est attendue sur ce compte AgentMail."
+            exit 1
+          fi
+          adresse=$(jq -r '.inboxes[0] | .email // .inbox_id' <<< "$boites" | tr -d '\r')
+          echo "::add-mask::$adresse"
+          ESSAI_ADRESSE=$adresse ESSAI_MOT_DE_PASSE=$CLE \
+            essai-mail/essai.exe imap imaps://imap.agentmail.to:993 smtps://smtp.agentmail.to:465
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: essai-mail
+          path: essai-mail
+      - run: zip -r essai-mail.zip essai-mail
+      - name: Create the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" essai-mail.zip --repo "$GITHUB_REPOSITORY" --clobber
+            exit
+          fi
+          gh release create "$GITHUB_REF_NAME" essai-mail.zip --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Outil d'essai de la base mail ($GITHUB_REF_NAME)" \
+            --notes "Pas encore l'appli : un outil qui vérifie, sur une boîte Gmail d'essai, que la base fonctionne. Télécharger essai-mail.zip, le décompresser, lire LISEZMOI.txt."
