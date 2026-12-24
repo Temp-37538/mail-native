@@ -41,6 +41,12 @@ impl Answer {
         Self { code: output.status.code().unwrap_or(-1), json }
     }
 
+    /// The folders found empty, or nearly, that Neverest did not believe.
+    pub fn absences(&self) -> Vec<Value> {
+        let accounts = self.json["accounts"].as_array().into_iter().flatten();
+        accounts.flat_map(|account| account["report"]["absences"].as_array().cloned().unwrap_or_default()).collect()
+    }
+
     /// Why it failed. The rest of a result names messages, which have no
     /// place in a log.
     pub fn reason(&self) -> String {
@@ -91,6 +97,13 @@ mod tests {
         let sync = r#"{"accounts":[{"error":null,"report":{"itemPatch":[{"id":"secret@example.org"}],"errors":[{"kind":"unreached"}]}}]}"#;
         let answer = Answer { code: 4, json: serde_json::from_str(sync).unwrap() };
         assert_eq!(answer.reason(), r#"code 4 : [{"kind":"unreached"}]"#);
+    }
+
+    #[test]
+    fn an_emptied_folder_is_noticed() {
+        let sync = r#"{"accounts":[{"report":{"absences":[{"collection":"INBOX","absent":2}]}},{"error":"x"}]}"#;
+        let answer = Answer { code: 3, json: serde_json::from_str(sync).unwrap() };
+        assert_eq!(answer.absences(), [serde_json::json!({"collection": "INBOX", "absent": 2})]);
     }
 
     #[test]

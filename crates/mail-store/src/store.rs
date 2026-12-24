@@ -5,7 +5,7 @@ use crate::{
     body_text,
     drafts::{self, Drafts, is_draft},
     previews::{self, Previews},
-    tools,
+    tools::{self, Answer},
 };
 use io_pimdir::{
     client::{
@@ -26,6 +26,7 @@ use mail_data::{
     Attachment, Before, Change, Draft, Error, Exchange, Folder, Mailbox, Message, Person, Place, Query, Role, Summary,
     text::{fold, words},
 };
+use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs,
@@ -80,8 +81,9 @@ pub struct Store {
     account: Account,
     state: Mutex<State>,
     previews: Previews,
-    /// One exchange at a time.
-    exchange: Mutex<()>,
+    /// One exchange at a time. Holds what the last one could not believe,
+    /// see [`Store::receive`].
+    exchange: Mutex<Vec<Value>>,
 }
 
 fn told(error: PimdirError) -> Error {
@@ -219,7 +221,7 @@ impl Store {
         let previews = Previews::open(home.data.join(previews::FILE));
         let drafts = Drafts::open(home.data.join(drafts::FILE))?;
         let state = State { reader: None, stamp: None, folders: Vec::new(), drafts, moves: HashMap::new() };
-        Ok(Self { home, account, state: Mutex::new(state), previews, exchange: Mutex::new(()) })
+        Ok(Self { home, account, state: Mutex::new(state), previews, exchange: Mutex::new(Vec::new()) })
     }
 
     /// Takes the account off this computer. See [`Account::forget`].
@@ -335,6 +337,26 @@ impl Store {
         };
         let action = submit.to_action(queue.hash(&message)).map_err(|error| Error::Storage(error.to_string()))?;
         Ok(queue.enqueue_with_body(&sent, &message, |_| action).map_err(told)?.handle)
+    }
+
+    fn sync(&self, options: &[&str]) -> Result<Answer, Error> {
+        let options = [&["sync"], options].concat();
+        Ok(tools::call(&self.home.tools.neverest, &self.home.neverest_config(), &options)?)
+    }
+
+    /// Neverest keeps the mails here when the server suddenly shows a folder
+    /// empty, or most of it gone: it may have answered badly. The same answer
+    /// twice is believed, or an inbox emptied elsewhere would stay full here.
+    /// Only the copies on this computer are at stake.
+    fn receive(&self, doubts: &mut Vec<Value>) -> Result<Answer, Error> {
+        let answer = self.sync(&["--init"])?;
+        let doubted = answer.absences();
+        if doubted.is_empty() || doubted != *doubts {
+            *doubts = doubted;
+            return Ok(answer);
+        }
+        doubts.clear();
+        self.sync(&["--init", "--accept-absences"])
     }
 
     /// Looks at what became of the mails that were leaving.
@@ -578,10 +600,11 @@ impl Mailbox for Store {
     }
 
     fn exchange(&self, whole: bool) -> Result<Exchange, Error> {
-        let _alone = lock(&self.exchange);
-        let neverest = &self.home.tools.neverest;
-        let scope = if whole { "--init" } else { "--intents-only" };
-        let answer = tools::call(neverest, &self.home.neverest_config(), &["sync", scope])?;
+        let mut doubts = lock(&self.exchange);
+        let answer = match whole {
+            true => self.receive(&mut doubts)?,
+            false => self.sync(&["--intents-only"])?,
+        };
         let exchange = self.settle()?;
         if !matches!(answer.code, 0 | 3) {
             let reason = answer.reason();
