@@ -73,10 +73,12 @@ fn content(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .shrink_0()
         .items_center()
         .child(filling(text(writing.title).text_size(14.).font_weight(600)))
-        .child(
-            icon_button(icon(Icon::X, 16., MUTED), "Fermer", "Fermer et garder le brouillon (Échap)")
-                .on_click(with!([app] move || app.stop_writing())),
-        );
+        .child(icon_button(
+            icon(Icon::X, 16., MUTED),
+            "Fermer",
+            "Fermer et garder le brouillon (Échap)",
+            with!([app] move || app.stop_writing()),
+        ));
     let bottom = row()
         .w_full()
         .p(14.)

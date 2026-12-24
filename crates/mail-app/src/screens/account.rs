@@ -14,7 +14,7 @@ pub fn dialog(app: &App) -> View {
             .w_full()
             .items_center()
             .child(filling(text(app.owner.address.clone()).text_size(15.).font_weight(600).truncate()))
-            .child(icon_button(icon(Icon::X, 16., MUTED), "Fermer", "Fermer (Échap)").on_click(close.clone()));
+            .child(icon_button(icon(Icon::X, 16., MUTED), "Fermer", "Fermer (Échap)", close.clone()));
         let about = "Te déconnecter retire de ce PC l'accès, les mails, les brouillons et ce qui attend de partir. \
                      Les mails reçus et envoyés restent dans ta boîte, sur internet.";
         let leave = quiet(None, "Se déconnecter").on_click(with!([app] move || app.leave()));
