@@ -62,7 +62,10 @@ fn folder() -> std::path::PathBuf {
 /// The command of [`crate::Tools::vault`] for the tests.
 #[cfg(not(windows))]
 pub fn command() -> Vec<String> {
-    let script = format!("cd '{}'; case $0 in lire) cat \"$1\";; ecrire) cat > \"$1\";; esac", folder().display());
+    let script = format!(
+        "mkdir -p '{0}' && cd '{0}' || exit 1; case $0 in lire) cat \"$1\";; ecrire) cat > \"$1\";; esac",
+        folder().display()
+    );
     vec!["sh".into(), "-c".into(), script]
 }
 

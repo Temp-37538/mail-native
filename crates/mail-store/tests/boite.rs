@@ -152,7 +152,8 @@ fn a_mailbox_from_end_to_end() {
     println!("Arrivé déjà lu : {}", mail.seen);
     assert!(mail.from.address == address, "un autre expéditeur");
     assert!(mail.preview.starts_with("Bonjour, Voilà un « essai »"), "aperçu : {}", mail.preview);
-    assert_eq!(here.store.read(&mail.id).unwrap().body, body);
+    // AgentMail signs what it sends.
+    assert!(here.store.read(&mail.id).unwrap().body.starts_with(&body));
     let found = |text: &str| here.list(Place::Everywhere, text).iter().filter(|found| found.subject == subject).count();
     assert_eq!((found(&word), found(&word[..8]), found("fenetre essai"), found("zzzz")), (1, 1, 1, 0));
 
