@@ -56,6 +56,12 @@ pub struct Writing {
     leaving: Cell<bool>,
 }
 
+/// The ways out of the mails, to the connection screen.
+pub struct Exits {
+    pub sign_in: Rc<dyn Fn()>,
+    pub leave: Rc<dyn Fn()>,
+}
+
 /// Where the exchanges with the server are.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Link {
@@ -134,7 +140,7 @@ pub struct Shared {
     telling: Cell<bool>,
     /// The account is being left: nothing more is asked of its mailbox.
     closed: Cell<bool>,
-    leave: Rc<dyn Fn()>,
+    exits: Exits,
 
     /// The latest changes, with a number for a message to take back its own.
     undos: RefCell<Vec<(u64, Before)>>,
@@ -155,13 +161,7 @@ impl Deref for App {
 }
 
 impl App {
-    /// `leave` hears that the person takes the account off this computer.
-    pub fn new(
-        mailbox: Arc<dyn Mailbox>,
-        r: &Runtime,
-        tasks: &TaskSpawner,
-        leave: Rc<dyn Fn()>,
-    ) -> Result<Self, String> {
+    pub fn new(mailbox: Arc<dyn Mailbox>, r: &Runtime, tasks: &TaskSpawner, exits: Exits) -> Result<Self, String> {
         let app = Self(Rc::new(Shared {
             owner: mailbox.owner(),
             worker: BackgroundPool::new(1, 256).map_err(|error| error.to_string())?,
@@ -188,7 +188,7 @@ impl App {
             next: Cell::new(None),
             telling: Cell::new(false),
             closed: Cell::new(false),
-            leave,
+            exits,
             undos: RefCell::default(),
             changes: Cell::new(0),
             list: RefCell::default(),
@@ -358,10 +358,16 @@ impl App {
         });
     }
 
+    /// Asks for the access to the mailbox again. Everything stays here.
+    pub fn sign_in(&self) {
+        self.closed.set(true);
+        (self.exits.sign_in)();
+    }
+
     /// Takes the account and its mails off this computer.
     pub fn leave(&self) {
         self.closed.set(true);
-        (self.leave)();
+        (self.exits.leave)();
     }
 
     // ---------------------------------------------------------------- list --
@@ -554,7 +560,9 @@ impl App {
         match mail.folder {
             Role::Archive | Role::Trash | Role::Spam => self.take(mail, Role::Inbox, "Mail remis en réception"),
             Role::Drafts => self.tell("Un brouillon ne s'archive pas"),
-            Role::Inbox | Role::Sent => self.take(mail, Role::Archive, "Mail archivé"),
+            // Gmail lets no sent mail out but to the trash.
+            Role::Sent => self.tell("Un mail envoyé ne s'archive pas"),
+            Role::Inbox => self.take(mail, Role::Archive, "Mail archivé"),
         }
     }
 

@@ -4,7 +4,7 @@ name: Boite
 # faux serveur, puis sur l'adresse AgentMail reservee aux essais.
 on:
   push:
-    paths: ["crates/coffre/**", "crates/mail-data/**", "crates/mail-store/**", "outils/telecharger.sh", "Cargo.*", ".github/workflows/boite.yml"]
+    paths: ["crates/coffre/**", "crates/mail-data/**", "crates/mail-store/**", "outils/**", "Cargo.*", ".github/workflows/boite.yml"]
   workflow_dispatch:
 
 permissions:
@@ -44,6 +44,17 @@ jobs:
             -Dgreenmail.users=moi:cle@boite.example -jar paquet/greenmail.jar > greenmail.log 2>&1 &
           for _ in $(seq 60); do curl -s telnet://127.0.0.1:3143 -m 1 < /dev/null | grep -q OK && break; sleep 1; done
           cargo test --locked -p mail-store --test boite creates_folders -- --ignored --nocapture
+          cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture
+      - name: Over a fake Gmail
+        env:
+          MAIL_ESSAI_ADRESSE: moi@boite.example
+        run: |
+          (cd outils/faux-google && npm ci --silent)
+          node outils/faux-google/serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
+          for _ in $(seq 60); do grep -q "Google pr" google.log && break; sleep 1; done
+          cat google.log
+          export MAIL_GOOGLE="$(cygpath -w "$RUNNER_TEMP/google")"
+          cargo test --locked -p mail-store --test boite gmail -- --ignored --nocapture
           cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture
       - name: Over a real mailbox
         env:

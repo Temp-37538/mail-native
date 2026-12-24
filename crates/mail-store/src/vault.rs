@@ -1,5 +1,5 @@
 //! Where the secrets of the accounts are: the vault of Windows, and nowhere
-//! else. Elsewhere, for tests only, they stay in the memory of this program.
+//! else. Elsewhere, for tests only, in files of the temporary folder.
 use mail_data::Error;
 
 #[cfg(windows)]
@@ -9,9 +9,9 @@ mod system {
     fn store() -> SystemStore {
         SystemStore::new("mail-native")
     }
-    pub fn keep(name: &str, secret: &str) -> Result<()> {
+    pub fn keep(name: &str, secret: &[u8]) -> Result<()> {
         let _lock = Lock::take()?;
-        coffre::write(&store(), name, secret.as_bytes())
+        coffre::write(&store(), name, secret)
     }
     pub fn erase(name: &str) -> Result<()> {
         let _lock = Lock::take()?;
@@ -25,37 +25,52 @@ mod system {
 
 #[cfg(not(windows))]
 mod system {
-    use std::sync::Mutex;
+    use coffre::{Error, Result};
+    use std::{fs, io, path::PathBuf};
 
-    /// The variable the programs called find the secret in.
-    pub const VARIABLE: &str = "MAIL_CLE";
-    static SECRET: Mutex<Option<String>> = Mutex::new(None);
-
-    pub fn keep(_: &str, secret: &str) -> coffre::Result<()> {
-        *SECRET.lock().unwrap() = Some(secret.to_owned());
-        Ok(())
+    fn file(name: &str) -> Result<PathBuf> {
+        let folder = super::folder();
+        fs::create_dir_all(&folder).map_err(refused)?;
+        Ok(folder.join(name))
     }
-    pub fn erase(_: &str) -> coffre::Result<()> {
-        *SECRET.lock().unwrap() = None;
-        Ok(())
+    fn refused(error: io::Error) -> Error {
+        Error::System("fichier", error.raw_os_error().unwrap_or_default() as u32)
     }
-    pub fn read(_: &str) -> coffre::Result<Option<Vec<u8>>> {
-        Ok(SECRET.lock().unwrap().clone().map(String::into_bytes))
+    fn absent<T: Default>(outcome: io::Result<T>) -> Result<T> {
+        match outcome {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+            outcome => outcome.map_err(refused),
+        }
+    }
+    pub fn keep(name: &str, secret: &[u8]) -> Result<()> {
+        fs::write(file(name)?, secret).map_err(refused)
+    }
+    pub fn erase(name: &str) -> Result<()> {
+        absent(fs::remove_file(file(name)?))
+    }
+    pub fn read(name: &str) -> Result<Option<Vec<u8>>> {
+        absent(fs::read(file(name)?).map(Some))
     }
 }
 
+/// Where the tests keep their secrets.
 #[cfg(not(windows))]
-pub fn lend(command: &mut std::process::Command) {
-    if let Ok(Some(secret)) = system::read("") {
-        command.env(system::VARIABLE, String::from_utf8_lossy(&secret).into_owned());
-    }
+fn folder() -> std::path::PathBuf {
+    std::env::temp_dir().join("mail-native-coffre-essai")
+}
+
+/// The command of [`crate::Tools::vault`] for the tests.
+#[cfg(not(windows))]
+pub fn command() -> Vec<String> {
+    let script = format!("cd '{}'; case $0 in lire) cat \"$1\";; ecrire) cat > \"$1\";; esac", folder().display());
+    vec!["sh".into(), "-c".into(), script]
 }
 
 fn told(error: coffre::Error) -> Error {
     Error::Storage(error.to_string())
 }
 
-pub fn keep(name: &str, secret: &str) -> Result<(), Error> {
+pub fn keep(name: &str, secret: &[u8]) -> Result<(), Error> {
     system::keep(name, secret).map_err(told)
 }
 

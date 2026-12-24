@@ -5,3 +5,5 @@
 *.jar
 /rapport-repetition.txt
 erreur.txt
+
+node_modules

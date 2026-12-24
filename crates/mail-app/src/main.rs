@@ -13,10 +13,18 @@ mod toaster;
 mod ui;
 
 use app::App;
+use app::Exits;
 use mail_data::demo::Demo;
 use mail_store::Home;
 use session::{Session, Stage};
-use std::{io::Write, path::PathBuf, process::ExitCode, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    io::{Read, Write},
+    path::PathBuf,
+    process::ExitCode,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 use zgx::{
     compose::prelude::*,
     reactive::Runtime,
@@ -32,12 +40,15 @@ const FONTS: [&[u8]; 3] = [
 const THEME: &str = "mail-sombre";
 
 fn main() -> ExitCode {
-    // Called by Neverest, which needs the key to open the mailbox.
+    // Called by Neverest and Ortie, which need what opens the mailbox.
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if let [vault, read, name] = &arguments[..]
-        && (vault.as_str(), read.as_str()) == ("coffre", "lire")
+    if let [vault, verb, name] = &arguments[..]
+        && vault == "coffre"
     {
-        return hand_over(name);
+        return match serve_vault(verb, name) {
+            Some(()) => ExitCode::SUCCESS,
+            None => ExitCode::FAILURE,
+        };
     }
     // No console on Windows: an error at start is written to a file.
     if let Err(error) = run() {
@@ -51,12 +62,20 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Writes a secret of the vault to the program that asked.
-fn hand_over(name: &str) -> ExitCode {
-    let mut output = std::io::stdout();
-    match mail_store::vault::read(name) {
-        Ok(Some(secret)) if output.write_all(&secret).and_then(|()| output.flush()).is_ok() => ExitCode::SUCCESS,
-        _ => ExitCode::FAILURE,
+/// Gives a secret of the vault to the program that asked, or keeps its own.
+fn serve_vault(verb: &str, name: &str) -> Option<()> {
+    match verb {
+        "lire" => {
+            let secret = mail_store::vault::read(name).ok()??;
+            let mut output = std::io::stdout();
+            output.write_all(&secret).and_then(|()| output.flush()).ok()
+        }
+        "ecrire" => {
+            let mut secret = Vec::new();
+            std::io::stdin().read_to_end(&mut secret).ok().filter(|size| *size > 0)?;
+            mail_store::vault::keep(name, &secret).ok()
+        }
+        _ => None,
     }
 }
 
@@ -111,7 +130,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// What fills the window, from now until it closes.
 fn start(runtime: &Runtime, tasks: &TaskSpawner) -> Result<View, String> {
     if std::env::var_os("MAIL_DEMO").is_some() {
-        let app = App::new(Arc::new(Demo::new(clock::now)), runtime, tasks, Rc::new(|| {}))?;
+        let app = App::new(
+            Arc::new(Demo::new(clock::now)),
+            runtime,
+            tasks,
+            Exits { sign_in: Rc::new(|| {}), leave: Rc::new(|| {}) },
+        )?;
         return Ok(screens::shell::shell(&app));
     }
     let data = data_folder().ok_or("Le dossier de l'appli est introuvable.")?;

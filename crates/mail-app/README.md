@@ -1,20 +1,27 @@
 # La fenêtre
 
-Au 24 décembre 2026 : un seul exe, sur une vraie boîte AgentMail. Lire, chercher, écrire, répondre, envoyer, suivre, archiver, mettre à la corbeille, annuler.
+Au 24 décembre 2026 : un seul exe, connecté à Gmail. Rien n'a encore été essayé avec un vrai compte Gmail : seulement avec le faux Google de `outils/faux-google`. Lire, chercher, écrire, répondre, envoyer, suivre, archiver, mettre à la corbeille, annuler.
 
 ## Le code
 
 - `crates/mail-data` : ce que la fenêtre demande à une boîte mail (`Mailbox`), et une boîte fictive (`demo`, avec la variable `MAIL_DEMO`). Aucune dépendance.
-- `crates/mail-store` : la vraie réponse à `Mailbox`. Elle lit le stockage local de Neverest, y met les actions en attente et lance Neverest, seul à parler au serveur. La clé va dans le coffre de Windows.
-- `crates/mail-app` : l'interface zgx. `session.rs` passe de l'écran de connexion aux mails, `carried.rs` déballe Neverest et Himalaya, emportés dans l'exe.
+- `crates/mail-store` : la vraie réponse à `Mailbox`. Elle lit le stockage local de Neverest, y met les actions en attente et lance Neverest, seul à parler au serveur. L'accès va dans le coffre de Windows. `google.rs` fait la connexion à Gmail avec Ortie, par le navigateur. Les boîtes à mot de passe (AgentMail) ne servent qu'aux essais : aucun écran n'en demande.
+- `crates/mail-app` : l'interface zgx. `session.rs` passe de l'écran de connexion aux mails, `carried.rs` déballe Neverest, Himalaya et Ortie, emportés dans l'exe.
 
-Neverest obtient la clé en appelant l'exe lui-même : `Mail.exe coffre lire <nom>`.
+Neverest demande un jeton à Ortie, qui lit et écrit le coffre en appelant l'exe lui-même : `Mail.exe coffre lire <nom>` et `ecrire <nom>`.
 
-Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.json`, `compte.json` (l'adresse, jamais la clé) et `journal-*.txt`, la dernière erreur de chaque sorte.
+Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.json`, `compte.json` (l'adresse, jamais l'accès) et `journal-*.txt`, la dernière erreur de chaque sorte.
+
+## Gmail
+
+- L'application déclarée chez Google est celle de Pimalaya. Google ne l'a pas encore validée : il affiche un avertissement et la limite à 100 personnes. Si cette limite est atteinte, il faudra la nôtre.
+- L'accord demandé par Pimalaya est affiché au-dessus du bouton « Continuer avec Google » : ce bouton vaut accord (`--agree-data-use`). Ne pas retirer ce texte.
+- Les mails des 90 derniers jours sont reçus (`SINCE`). Gmail n'a pas d'archives : l'appli crée un libellé « Archive » et y range.
+- Un mail envoyé ne quitte « Envoyés » que pour la corbeille, et n'en revient pas une fois Gmail prévenu.
 
 ## Reste à faire
 
-- Gmail : l'accord Google passe par Ortie, à emporter aussi dans l'exe ;
+- Outlook, puis plusieurs comptes ;
 - les mails HTML (WebView2, JavaScript coupé, images distantes bloquées) : leur texte seul s'affiche ;
 - les pièces jointes : elles s'affichent, mais ne s'ouvrent pas et ne s'ajoutent pas ;
 - les dossiers propres au compte : `Role` n'a que les six habituels ;
@@ -33,7 +40,7 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 
 - `cargo test -p mail-app -p mail-data -p mail-store`, `cargo clippy -p mail-app -p mail-data -p mail-store --all-targets -- -D warnings`, `cargo fmt`.
 - Sous Linux sans écran : `libdbus-1-dev`, `xvfb`, `openbox`, `xdotool`, `libxkbcommon-x11-0`. Lancer dans `dbus-run-session` avec `ZGX_RENDERER=gpu`.
-- Sans vraie boîte : lancer GreenMail comme dans `interface.yml`, le remplir avec `outils/faux-serveur.sh`, puis ouvrir l'appli avec `MAIL_SERVEURS`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger).
-- Workflow **Boite** : `mail-store` sous Windows, sur le faux serveur puis sur l'adresse AgentMail d'essai.
-- Workflow **Interface** : construit l'exe, l'ouvre sous Windows sur le faux serveur, se connecte, répond, photographie, puis remplace les fichiers de la préversion `maquette` (`Mail.exe` et les captures).
+- Sans vrai compte : `npm ci` puis `node serveur.mjs <dossier>` dans `outils/faux-google`, et ouvrir l'appli avec `MAIL_GOOGLE=<dossier>`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger).
+- Workflow **Boite** : `mail-store` sous Windows, sur un faux serveur, sur le faux Google, puis sur l'adresse AgentMail d'essai.
+- Workflow **Interface** : construit l'exe, l'ouvre sous Windows sur le faux Google, se connecte, répond, photographie, puis remplace les fichiers de la préversion `maquette` (`Mail.exe` et les captures).
 - L'exe sans GitHub, depuis Linux : `mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, puis `MAIL_OUTILS_GZ=<dossier des .gz> cargo build --release --locked -p mail-app --target x86_64-pc-windows-gnu`.

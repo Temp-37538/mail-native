@@ -21,16 +21,20 @@ pub fn tools(data: &Path) -> Result<Tools, String> {
             .map_err(|error| format!("Impossible d'installer les outils de l'appli : {error}"))?,
     };
     let program = |name: &str| folder.join(format!("{name}{EXE_SUFFIX}"));
-    Ok(Tools { neverest: program("neverest"), himalaya: program("himalaya"), vault: vault()? })
+    Ok(Tools {
+        neverest: program("neverest"),
+        himalaya: program("himalaya"),
+        ortie: program("ortie"),
+        google: folder.join("google.toml"),
+        vault: vault()?,
+    })
 }
 
-/// What prints a secret for the other programs: this one, see `main`.
+/// What reads and writes the secrets for the other programs: this one, see
+/// `main`.
 fn vault() -> Result<Vec<String>, String> {
-    if cfg!(not(windows)) {
-        return Ok(vec!["sh".into(), "-c".into(), "printf %s \"$MAIL_CLE\"".into()]);
-    }
     let program = env::current_exe().map_err(|error| error.to_string())?;
-    Ok(vec![program.to_string_lossy().into_owned(), "coffre".into(), "lire".into()])
+    Ok(vec![program.to_string_lossy().into_owned(), "coffre".into()])
 }
 
 /// The checksum and the size a gzip ends with.

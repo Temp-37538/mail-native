@@ -1,7 +1,7 @@
 name: Interface
 
 # Construit l'exe Windows de chaque version, un seul fichier, et verifie qu'il
-# s'ouvre, se connecte a un faux serveur mail, lit et envoie.
+# s'ouvre, se connecte a un faux Google, lit et envoie.
 on:
   push:
     paths: ["crates/mail-app/**", "crates/mail-data/**", "crates/mail-store/**", "crates/coffre/**", "outils/**", "Cargo.*", "rustfmt.toml", ".github/workflows/interface.yml"]
@@ -36,7 +36,7 @@ jobs:
           outils/telecharger.sh windows paquet
           ls -la paquet
           mkdir emporte
-          for file in paquet/neverest.exe paquet/himalaya.exe paquet/LICENCE*; do
+          for file in paquet/{neverest,himalaya,ortie}.exe paquet/google.toml paquet/LICENCE*; do
             gzip -9 -n -c "$file" > "emporte/$(basename "$file").gz"
           done
           ls -la emporte
@@ -57,16 +57,16 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       # Jamais une vraie boite ici : le depot est public, les captures aussi.
-      - name: Fill a fake mail server
+      - name: Start a fake Google
+        working-directory: outils/faux-google
         run: |
-          java -Dgreenmail.setup.test.all -Dgreenmail.hostname=127.0.0.1 -Dgreenmail.users.login=email \
-            -Dgreenmail.users=moi:cle@boite.example -jar paquet/greenmail.jar > greenmail.log 2>&1 &
-          sleep 15
-          outils/faux-serveur.sh "$PWD/paquet"
+          npm ci --silent
+          node serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
+          for _ in $(seq 60); do grep -q "Google pr" google.log && break; sleep 1; done
+          cat google.log
+          echo "MAIL_GOOGLE=$(cygpath -w "$RUNNER_TEMP/google")" >> "$GITHUB_ENV"
       - name: Open it, connect, read, write and take pictures
         shell: pwsh
-        env:
-          MAIL_SERVEURS: imap://127.0.0.1:3143 smtp://127.0.0.1:3025
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           function Save-Screen($name) {
@@ -85,12 +85,15 @@ jobs:
             if (Test-Path $reason) { Get-Content $reason }
             if ($app.HasExited) { Write-Error "Ferme avec le code $($app.ExitCode)"; exit 1 }
           }
+          function Show-App($app) {
+            (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
+            Start-Sleep -Seconds 1
+          }
           function Open-App {
             $app = Start-Process "out/Mail-$env:VERSION.exe" -PassThru
             Start-Sleep -Seconds 12
             Test-Alive $app
-            (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
-            Start-Sleep -Seconds 1
+            Show-App $app
             $app
           }
           function Close-App($app) {
@@ -99,9 +102,10 @@ jobs:
             if (-not $app.WaitForExit(5000)) { Write-Error "Ne se ferme pas"; exit 1 }
           }
           $app = Open-App
-          Press "moi@boite.example{TAB}cle" 1
           Save-Screen 1-connexion
-          Press "{ENTER}" 15
+          # Le navigateur s'ouvre devant ; le faux Google accepte aussitot.
+          Press "{TAB}{ENTER}" 30
+          Show-App $app
           Save-Screen 2-reception
           Press "{DOWN}" 2
           Save-Screen 3-lecture
@@ -113,7 +117,7 @@ jobs:
           Test-Alive $app
           "Titre : $($app.MainWindowTitle), memoire : $([int]($app.WorkingSet64 / 1MB)) Mo"
           Close-App $app
-          # La cle vient maintenant du coffre de Windows : rien a retaper.
+          # L'acces vient maintenant du coffre de Windows : rien a refaire.
           $app = Open-App
           Save-Screen 6-reouverture
           Close-App $app
@@ -123,14 +127,7 @@ jobs:
           if (-not (Test-Path "$data/compte.json")) { Write-Error "Pas connecte"; exit 1 }
       - name: Check that the answer left
         run: |
-          cat > lire.toml <<'FIN'
-          [accounts.faux]
-          default = true
-          imap.server = "imap://127.0.0.1:3143"
-          imap.sasl.login.username = "moi@boite.example"
-          imap.sasl.login.password.raw = "cle"
-          FIN
-          paquet/himalaya.exe envelope list -m Sent -c lire.toml | tee envoyes.txt
+          paquet/himalaya.exe envelope list -m SENT -c "$LOCALAPPDATA/mail-native/himalaya.toml" | tee envoyes.txt
           grep -q "Re: Plans du salon" envoyes.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -165,7 +162,7 @@ jobs:
           mkdir pub
           find recu -name '*.exe' -exec cp {} pub/Mail.exe \;
           find recu -name '*.png' -exec cp {} pub/ \;
-          notes="Version $VERSION. L'appli mail, un seul fichier : telecharger Mail.exe et l'ouvrir, sans installation. Elle se connecte pour l'instant a une boite AgentMail et envoie de vrais mails. Les images montrent l'appli ouverte sous Windows par GitHub, sur une boite et des mails inventes."
+          notes="Version $VERSION. L'appli mail, un seul fichier : telecharger Mail.exe et l'ouvrir, sans installation. Elle se connecte a une boite Gmail et envoie de vrais mails. Les images montrent l'appli ouverte sous Windows par GitHub, sur un faux Google et des mails inventes."
           gh release view maquette > /dev/null 2>&1 ||
             gh release create maquette --prerelease --target "$GITHUB_SHA" --title "Mail" --notes "$notes"
           gh release edit maquette --prerelease --title "Mail $VERSION" --notes "$notes"

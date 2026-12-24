@@ -136,7 +136,7 @@ impl fmt::Display for Error {
         match self {
             Error::Missing => f.write_str("Ce mail n'existe plus."),
             Error::Offline => f.write_str("Le serveur ne répond pas. Vérifie ta connexion internet."),
-            Error::SignIn => f.write_str("Le serveur refuse cette adresse ou cette clé."),
+            Error::SignIn => f.write_str("L'accès à la boîte mail est refusé. Reconnecte-toi."),
             Error::Refused(why) | Error::Storage(why) => f.write_str(why),
         }
     }

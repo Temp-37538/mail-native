@@ -1,8 +1,17 @@
 //! Whether there is an account, and the passage from one state to the other.
-use crate::app::{App, Peek};
+use crate::app::{App, Exits, Peek};
 use mail_data::{Error, Mailbox};
 use mail_store::{Account, Home, Store};
-use std::{ops::Deref, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    ops::Deref,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use zgx::{
     background::BackgroundPool,
     reactive::{Runtime, Signal},
@@ -35,9 +44,10 @@ pub struct Shared {
     pub tasks: TaskSpawner,
     worker: BackgroundPool,
     pub stage: Signal<Stage>,
-    pub address: Signal<String>,
-    pub key: Signal<String>,
     pub busy: Signal<bool>,
+    /// The page where Google waits for the person's answer.
+    pub page: Signal<Option<String>>,
+    given_up: RefCell<Arc<AtomicBool>>,
     pub problem: Signal<Option<String>>,
 }
 
@@ -60,9 +70,9 @@ impl Session {
             tasks: tasks.clone(),
             worker: BackgroundPool::new(1, 4).map_err(|error| error.to_string())?,
             stage: r.signal(Stage::Connect),
-            address: r.signal(String::new()),
-            key: r.signal(String::new()),
             busy: r.signal(false),
+            page: r.signal(None),
+            given_up: RefCell::default(),
             problem: r.signal(None),
             home,
         }));
@@ -75,36 +85,76 @@ impl Session {
     fn open(&self, store: Result<Store, Error>) {
         let app = store.map_err(|error| error.to_string()).and_then(|store| {
             let store = Arc::new(store);
-            let (session, leaving) = (self.clone(), store.clone());
-            let leave = Rc::new(move || session.leave(leaving.clone()));
-            App::new(store as Arc<dyn Mailbox>, &self.runtime, &self.tasks, leave)
+            let (again, session, leaving) = (self.clone(), self.clone(), store.clone());
+            let exits = Exits {
+                sign_in: Rc::new(move || {
+                    again.stage.set(Stage::Connect);
+                }),
+                leave: Rc::new(move || session.leave(leaving.clone())),
+            };
+            App::new(store as Arc<dyn Mailbox>, &self.runtime, &self.tasks, exits)
         });
         self.stage.set(app.map_or_else(Stage::Stopped, Stage::Mails));
     }
 
+    /// Has the person accept on Google's page, then opens their mailbox.
     pub fn connect(&self) {
         if self.busy.get_untracked() {
             return;
         }
         self.busy.set(true);
         self.problem.set(None);
-        let (home, address, key) = (self.home.clone(), self.address.get_untracked(), self.key.get_untracked());
+        let given_up = Arc::new(AtomicBool::new(false));
+        self.given_up.replace(given_up.clone());
+        let page = Arc::new(Mutex::new(None));
+        self.show(page.clone(), given_up.clone());
+        let home = self.home.clone();
         self.work(
             move || {
-                let account = Account::connect(&home, &address, &key)?;
+                let open = |url: &str| *page.lock().unwrap() = Some(url.to_owned());
+                let account = Account::connect_google(&home, open, &given_up)?;
                 Store::open(home, account)
             },
-            |session, store| match store {
-                Ok(store) => {
-                    // In the vault now, and nowhere else.
-                    session.key.set(String::new());
-                    session.open(Ok(store));
-                }
-                Err(error) => {
-                    session.problem.set(Some(error.to_string()));
+            |session, store| {
+                let given_up = session.given_up.borrow().swap(true, Ordering::Relaxed);
+                session.page.set(None);
+                match store {
+                    Ok(store) => session.open(Ok(store)),
+                    Err(_) if given_up => {}
+                    Err(error) => {
+                        session.problem.set(Some(error.to_string()));
+                    }
                 }
             },
         );
+    }
+
+    /// Opens Google's page as soon as it is known.
+    fn show(&self, page: Arc<Mutex<Option<String>>>, over: Arc<AtomicBool>) {
+        let session = self.clone();
+        self.tasks.spawn(async move {
+            while !over.load(Ordering::Relaxed) {
+                if let Some(url) = page.lock().unwrap().take() {
+                    session.page.set(Some(url));
+                    return session.open_page();
+                }
+                zgx::timer::sleep(Duration::from_millis(50)).await;
+            }
+        });
+    }
+
+    pub fn open_page(&self) {
+        let Some(url) = self.page.get_untracked() else { return };
+        let session = self.clone();
+        self.tasks.spawn(async move {
+            if zgx_desktop::open_url(url).await.is_err() {
+                session.problem.set(Some("Ton navigateur ne s'est pas ouvert.".into()));
+            }
+        });
+    }
+
+    pub fn give_up(&self) {
+        self.given_up.borrow().store(true, Ordering::Relaxed);
     }
 
     fn leave(&self, store: Arc<Store>) {

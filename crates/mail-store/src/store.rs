@@ -1,7 +1,7 @@
 //! The mailbox of an account, as the window asks for it.
 use crate::{
     Home, KIND,
-    account::{Account, NAME, failure, is_address},
+    account::{Account, NAME, is_address},
     body_text,
     drafts::{self, Drafts, is_draft},
     previews::{self, Previews},
@@ -293,20 +293,16 @@ impl Store {
     fn compose(&self, draft: &Draft, recipients: &[String], source: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
         let text = self.home.data.join("envoi.txt");
         fs::write(&text, &draft.body)?;
-        let himalaya = &self.home.tools.himalaya;
-        let (config, text_path) = (self.home.himalaya_config(), text.to_string_lossy().into_owned());
-        let (config, to) = (config.to_string_lossy(), recipients.join(", "));
+        let to = recipients.join(", ");
         let subject = draft.subject.split_whitespace().collect::<Vec<_>>().join(" ");
         let arguments = [
             "message",
             "compose",
-            "-c",
-            &config,
             &format!("--to={to}"),
             &format!("--subject={subject}"),
-            &format!("--body-file={text_path}"),
+            &format!("--body-file={}", text.to_string_lossy()),
         ];
-        let output = tools::run(himalaya, &arguments);
+        let output = tools::command(&self.home.tools.himalaya, &self.home.himalaya_config(), &arguments).output();
         let _ = fs::remove_file(&text);
         let output = output?;
         if !output.status.success() || output.stdout.is_empty() {
@@ -333,7 +329,7 @@ impl Store {
             from: self.account.address.clone(),
             rcpts: recipients,
             subject: Some(draft.subject),
-            copy: (!self.account.files_sent).then(|| sent.as_str().into()),
+            copy: (!self.account.files_sent()).then(|| sent.as_str().into()),
         };
         let action = submit.to_action(queue.hash(&message)).map_err(|error| Error::Storage(error.to_string()))?;
         Ok(queue.enqueue_with_body(&sent, &message, |_| action).map_err(told)?.handle)
@@ -609,7 +605,7 @@ impl Mailbox for Store {
         if !matches!(answer.code, 0 | 3) {
             let reason = answer.reason();
             self.home.log("echange", &reason);
-            return match failure(&reason) {
+            return match self.account.failure(&self.home, &reason) {
                 Error::SignIn => Err(Error::SignIn),
                 // What was sent or refused is worth more than the failure.
                 _ if answer.code == INCOMPLETE && (exchange.sent > 0 || !exchange.refused.is_empty()) => Ok(exchange),

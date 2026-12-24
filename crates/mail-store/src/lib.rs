@@ -3,6 +3,7 @@
 //! Himalaya et les agents. Rien ici ne parle à un serveur directement.
 mod account;
 mod drafts;
+mod google;
 mod previews;
 mod store;
 mod tools;
@@ -32,6 +33,10 @@ impl Home {
 
     fn neverest_config(&self) -> PathBuf {
         self.data.join("neverest.toml")
+    }
+
+    fn ortie_config(&self) -> PathBuf {
+        self.data.join("ortie.toml")
     }
 
     fn himalaya_config(&self) -> PathBuf {

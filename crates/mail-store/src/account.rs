@@ -1,18 +1,18 @@
 //! The account of the window: who it is, its servers, and the configuration
 //! of the programs, written again at each start.
 use crate::{
-    Home,
+    Home, google,
     tools::{self, command_line, quoted},
     vault,
 };
 use mail_data::Error;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::{fs, sync::atomic::AtomicBool};
 
 /// The name of the account in every configuration and in the store.
 pub const NAME: &str = "compte";
 /// The name of its secret in the vault.
-const SECRET: &str = "compte-1";
+pub const SECRET: &str = "compte-1";
 const FILE: &str = "compte.json";
 
 /// How a server takes the password. Not all of them say which.
@@ -23,14 +23,25 @@ enum Mechanism {
     Login,
 }
 
+/// How the mailbox is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Access {
+    Gmail,
+    /// By a password, for the trials: no screen asks for one.
+    Servers {
+        imap: String,
+        smtp: String,
+        mechanism: Mechanism,
+        /// Whether the server files what is sent by itself.
+        files_sent: bool,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub address: String,
-    imap: String,
-    smtp: String,
-    mechanism: Mechanism,
-    /// Whether the server files what is sent by itself.
-    pub files_sent: bool,
+    access: Access,
 }
 
 pub fn is_address(text: &str) -> bool {
@@ -42,7 +53,7 @@ impl Account {
     /// The account of this address, with the servers its domain is known for.
     fn known(address: &str) -> Result<Self, Error> {
         let (imap, smtp, files_sent) = match (std::env::var("MAIL_SERVEURS"), address.rsplit('@').next()) {
-            // For tests: a server of this computer, as « imap://… smtp://… ».
+            // A server of this computer, as « imap://… smtp://… ».
             (Ok(servers), _) => {
                 let (imap, smtp) = servers.split_once(' ').unwrap_or_default();
                 (imap.to_owned(), smtp.to_owned(), false)
@@ -50,14 +61,10 @@ impl Account {
             (_, Some("agentmail.to")) => {
                 ("imaps://imap.agentmail.to:993".into(), "smtps://smtp.agentmail.to:465".into(), true)
             }
-            (_, Some("gmail.com" | "googlemail.com")) => {
-                return Err(Error::Refused(
-                    "Gmail arrive bientôt. Pour l'instant, utilise l'adresse AgentMail.".into(),
-                ));
-            }
-            _ => return Err(Error::Refused("Pour l'instant, seules les adresses AgentMail sont acceptées.".into())),
+            _ => return Err(Error::Refused("Ce service de mail n'est pas connu.".into())),
         };
-        Ok(Self { address: address.to_owned(), imap, smtp, mechanism: Mechanism::Plain, files_sent })
+        let access = Access::Servers { imap, smtp, mechanism: Mechanism::Plain, files_sent };
+        Ok(Self { address: address.to_owned(), access })
     }
 
     /// The account of an earlier start.
@@ -77,11 +84,8 @@ impl Account {
         }
         let mut account = Self::known(&address)?;
         fs::create_dir_all(&home.data)?;
-        vault::keep(SECRET, key)?;
-        let outcome = account.try_servers(home).and_then(|()| {
-            let saved = serde_json::to_vec_pretty(&account).map_err(|error| Error::Storage(error.to_string()))?;
-            Ok(fs::write(home.data.join(FILE), saved)?)
-        });
+        vault::keep(SECRET, key.as_bytes())?;
+        let outcome = account.try_servers(home).and_then(|()| account.save(home));
         let _ = fs::remove_file(home.data.join("serveur.toml"));
         if outcome.is_err() {
             vault::erase(SECRET)?;
@@ -89,11 +93,48 @@ impl Account {
         outcome.map(|()| account)
     }
 
+    /// Connects a Gmail mailbox: `open` shows the page where the person
+    /// accepts. What is here of the same mailbox is kept.
+    pub fn connect_google(home: &Home, open: impl FnOnce(&str), given_up: &AtomicBool) -> Result<Self, Error> {
+        fs::create_dir_all(&home.data)?;
+        let address = google::sign_in(home, open, given_up)?;
+        if Self::saved(home).is_some_and(|before| before.address != address) {
+            Self::remove_files(home)?;
+        }
+        let account = Self { address, access: Access::Gmail };
+        account.save(home)?;
+        Ok(account)
+    }
+
+    /// Whether the server files what is sent by itself.
+    pub fn files_sent(&self) -> bool {
+        matches!(self.access, Access::Servers { files_sent: true, .. })
+    }
+
+    /// What a failed exchange means to the person.
+    pub fn failure(&self, home: &Home, reason: &str) -> Error {
+        match self.access {
+            // Gmail refuses with a 401 the token of an access taken back.
+            Access::Gmail if reason.contains("Resolve the credentials") || reason.contains("401") => {
+                google::refusal(home)
+            }
+            Access::Gmail => Error::Offline,
+            Access::Servers { .. } => failure(reason),
+        }
+    }
+
+    fn save(&self, home: &Home) -> Result<(), Error> {
+        let saved = serde_json::to_vec_pretty(self).map_err(|error| Error::Storage(error.to_string()))?;
+        Ok(fs::write(home.data.join(FILE), saved)?)
+    }
+
     fn try_servers(&mut self, home: &Home) -> Result<(), Error> {
         let config = home.data.join("serveur.toml");
         let mut refusal = Error::SignIn;
-        for mechanism in [Mechanism::Plain, Mechanism::Login] {
-            self.mechanism = mechanism;
+        for tried in [Mechanism::Plain, Mechanism::Login] {
+            if let Access::Servers { mechanism, .. } = &mut self.access {
+                *mechanism = tried;
+            }
             fs::write(&config, format!("[accounts.{NAME}]\ndefault = true\n{}", self.servers(home)))?;
             let answer = tools::call(&home.tools.himalaya, &config, &["mailbox", "list"])?;
             if answer.code == 0 {
@@ -106,19 +147,18 @@ impl Account {
     }
 
     fn servers(&self, home: &Home) -> String {
-        let mechanism = match self.mechanism {
+        let Access::Servers { imap, smtp, mechanism, .. } = &self.access else { return String::new() };
+        let mechanism = match mechanism {
             Mechanism::Plain => "plain",
             Mechanism::Login => "login",
         };
-        let mut vault = home.tools.vault.clone();
-        vault.push(SECRET.into());
-        let (address, password) = (quoted(&self.address), command_line(&vault));
+        let (address, password) = (quoted(&self.address), command_line(&home.tools.vault("lire", SECRET)));
         format!(
             "imap.server = {}\nimap.sasl.{mechanism}.username = {address}\n\
              imap.sasl.{mechanism}.password.command = {password}\n\
              smtp.server = {}\nsmtp.sasl.plain.username = {address}\nsmtp.sasl.plain.password.command = {password}\n",
-            quoted(&self.imap),
-            quoted(&self.smtp),
+            quoted(imap),
+            quoted(smtp),
         )
     }
 
@@ -126,14 +166,17 @@ impl Account {
     /// no secret: agents can use it while the window is closed.
     pub fn write_configs(&self, home: &Home) -> Result<(), Error> {
         let store = quoted(home.store().to_string_lossy());
-        // Archiving is a move, which a server takes as an addition and a
-        // deletion. The window asks for no other deletion.
-        let neverest = format!(
-            "[accounts.{NAME}]\nstore.root = {store}\n\
-             imap.collection.create = false\nimap.collection.rename = false\nimap.collection.delete = false\n\
-             imap.item.create = true\nimap.item.delete = true\n{}",
-            self.servers(home)
-        );
+        let access = match self.access {
+            Access::Gmail => google::neverest_config(home)?,
+            // Archiving is a move, which a server takes as an addition and a
+            // deletion. The window asks for no other deletion.
+            Access::Servers { .. } => format!(
+                "imap.collection.create = false\nimap.collection.rename = false\nimap.collection.delete = false\n\
+                 imap.item.create = true\nimap.item.delete = true\n{}",
+                self.servers(home)
+            ),
+        };
+        let neverest = format!("[accounts.{NAME}]\nstore.root = {store}\n{access}");
         fs::write(home.neverest_config(), neverest)?;
         let himalaya = format!(
             "[accounts.{NAME}]\ndefault = true\nemail = {}\npimdir.root = {store}\npimdir.account = \"{NAME}\"\n",
@@ -143,10 +186,16 @@ impl Account {
     }
 
     /// Takes the key out of the vault, and the copy of the mails off this
-    /// computer. Nothing changes on the server.
+    /// computer. The mails do not change on the server.
     pub fn forget(home: &Home) -> Result<(), Error> {
+        google::revoke(home);
         vault::erase(SECRET)?;
-        for name in [FILE, "neverest.toml", "himalaya.toml", crate::drafts::FILE, crate::previews::FILE] {
+        Self::remove_files(home)
+    }
+
+    fn remove_files(home: &Home) -> Result<(), Error> {
+        let files = [FILE, "neverest.toml", "himalaya.toml", "ortie.toml", crate::drafts::FILE, crate::previews::FILE];
+        for name in files {
             match fs::remove_file(home.data.join(name)) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
                 _ => {}
@@ -160,7 +209,7 @@ impl Account {
 }
 
 /// What a failure of the servers means to the person.
-pub fn failure(reason: &str) -> Error {
+fn failure(reason: &str) -> Error {
     let reason = reason.to_lowercase();
     let refused = ["authenticat", "login failed", "invalid credentials", "sasl"];
     if refused.iter().any(|word| reason.contains(word)) { Error::SignIn } else { Error::Offline }

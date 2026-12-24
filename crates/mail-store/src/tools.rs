@@ -1,10 +1,9 @@
 //! The programs of Pimalaya, called without a window and answering in JSON.
 use serde_json::Value;
 use std::{
-    ffi::OsStr,
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
 };
 
 /// Where the programs are.
@@ -12,8 +11,17 @@ use std::{
 pub struct Tools {
     pub neverest: PathBuf,
     pub himalaya: PathBuf,
-    /// The command that prints a secret, given its name last.
+    pub ortie: PathBuf,
+    /// The application by which Google knows Ortie.
+    pub google: PathBuf,
+    /// The command of the vault, before `lire` or `ecrire` and a name.
     pub vault: Vec<String>,
+}
+
+impl Tools {
+    pub fn vault(&self, verb: &str, name: &str) -> Vec<String> {
+        self.vault.iter().cloned().chain([verb.into(), name.into()]).collect()
+    }
 }
 
 /// A TOML string. JSON escapes are all valid there.
@@ -65,10 +73,10 @@ impl Answer {
     }
 }
 
-/// Runs a program to its end.
-pub fn run(program: &Path, arguments: &[impl AsRef<OsStr>]) -> io::Result<Output> {
+/// A program with its configuration, showing no window.
+pub fn command(program: &Path, config: &Path, arguments: &[&str]) -> Command {
     let mut command = Command::new(program);
-    command.args(arguments).stdin(Stdio::null());
+    command.args(arguments).arg("-c").arg(config).stdin(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -76,16 +84,45 @@ pub fn run(program: &Path, arguments: &[impl AsRef<OsStr>]) -> io::Result<Output
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    #[cfg(not(windows))]
-    crate::vault::lend(&mut command);
-    command.output()
+    command
 }
 
-/// Runs a program with its configuration and reads its JSON result.
+/// Runs a program to its end and reads its JSON result.
 pub fn call(program: &Path, config: &Path, arguments: &[&str]) -> io::Result<Answer> {
-    let mut arguments: Vec<&OsStr> = arguments.iter().map(OsStr::new).collect();
-    arguments.extend([OsStr::new("--json"), OsStr::new("-c"), config.as_os_str()]);
-    Ok(Answer::new(&run(program, &arguments)?))
+    Ok(Answer::new(&command(program, config, arguments).arg("--json").output()?))
+}
+
+/// A program that waits for the person. Dropped, it is stopped.
+pub struct Waiting(Option<Child>);
+
+impl Waiting {
+    pub fn start(mut command: Command, input: &str) -> io::Result<Self> {
+        command.arg("--json");
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let given = child.stdin.take().map(|mut stdin| stdin.write_all(input.as_bytes()));
+        let waiting = Self(Some(child));
+        given.transpose()?;
+        Ok(waiting)
+    }
+
+    /// Its answer, once it has ended.
+    pub fn answer(&mut self) -> io::Result<Option<Answer>> {
+        let ended = match &mut self.0 {
+            Some(child) => child.try_wait()?.is_some(),
+            None => false,
+        };
+        let Some(child) = self.0.take_if(|_| ended) else { return Ok(None) };
+        Ok(Some(Answer::new(&child.wait_with_output()?)))
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 #[cfg(test)]

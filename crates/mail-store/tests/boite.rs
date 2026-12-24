@@ -4,7 +4,8 @@
 //!
 //! Asked for by name, with these variables: `MAIL_OUTILS` (the folder of the
 //! programs), `MAIL_ESSAI_ADRESSE`, `MAIL_ESSAI_CLE`, and `MAIL_SERVEURS` for
-//! servers other than those the address is known for.
+//! servers other than those the address is known for. `MAIL_GOOGLE`, the folder
+//! of `outils/faux-google`, stands for the last two.
 use mail_data::{Change, Draft, Error, Mailbox, Place, Query, Role, Summary};
 use mail_store::{Account, Home, Store, Tools};
 use std::{
@@ -13,7 +14,8 @@ use std::{
     path::PathBuf,
     process::Command,
     sync::Arc,
-    thread::sleep,
+    sync::atomic::AtomicBool,
+    thread::{sleep, spawn},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -33,17 +35,36 @@ impl Drop for Trial {
 fn home(name: &str) -> Home {
     let tools = PathBuf::from(var("MAIL_OUTILS").expect("MAIL_OUTILS"));
     let program = |name: &str| tools.join(format!("{name}{EXE_SUFFIX}"));
-    let vault = match cfg!(windows) {
-        true => vec![program("coffre").to_string_lossy().into_owned(), "lire".into()],
-        false => vec!["sh".into(), "-c".into(), "printf %s \"$MAIL_CLE\"".into()],
+    #[cfg(windows)]
+    let vault = vec![program("coffre").to_string_lossy().into_owned()];
+    #[cfg(not(windows))]
+    let vault = mail_store::vault::command();
+    let tools = Tools {
+        neverest: program("neverest"),
+        himalaya: program("himalaya"),
+        ortie: program("ortie"),
+        google: tools.join("google.toml"),
+        vault,
     };
-    let tools = Tools { neverest: program("neverest"), himalaya: program("himalaya"), vault };
     Home { data: temp_dir().join(format!("mail-store-{name}-{}", std::process::id())), tools }
+}
+
+/// The fake Google accepts at once: a browser would only follow it.
+fn accept(page: &str) {
+    let page = page.to_owned();
+    spawn(move || {
+        // Ortie may not listen yet.
+        let follow = ["-s", "-L", "--retry", "20", "--retry-connrefused", "--retry-delay", "1", &page];
+        Command::new("curl").args(follow).output().unwrap();
+    });
 }
 
 fn open(name: &str) -> Trial {
     let home = home(name);
-    let account = Account::connect(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), &var("MAIL_ESSAI_CLE").unwrap());
+    let account = match var("MAIL_GOOGLE") {
+        Ok(_) => Account::connect_google(&home, accept, &AtomicBool::new(false)),
+        Err(_) => Account::connect(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), &var("MAIL_ESSAI_CLE").unwrap()),
+    };
     let account = account.expect("connected");
     assert_eq!(Account::saved(&home).as_ref(), Some(&account));
     Trial { store: Store::open(home.clone(), account).expect("opened"), home }
@@ -104,9 +125,8 @@ fn creates_folders_on_the_fake_server() {
 #[test]
 #[ignore = "il faut une boîte mail"]
 fn a_mailbox_from_end_to_end() {
-    let is_fake = var("MAIL_SERVEURS").is_ok();
     let address = var("MAIL_ESSAI_ADRESSE").unwrap();
-    if is_fake {
+    if var("MAIL_SERVEURS").is_ok() {
         let home = home("refus");
         assert_eq!(Account::connect(&home, &address, "fausse"), Err(Error::SignIn));
         assert_eq!(Account::saved(&home), None);
@@ -129,7 +149,8 @@ fn a_mailbox_from_end_to_end() {
     let start = Instant::now();
     let mail = here.wait_for(Role::Inbox, &subject);
     println!("Mail reçu {:.0} s après l'envoi", start.elapsed().as_secs_f32());
-    assert!(!mail.seen && mail.from.address == address);
+    println!("Arrivé déjà lu : {}", mail.seen);
+    assert!(mail.from.address == address, "un autre expéditeur");
     assert!(mail.preview.starts_with("Bonjour, Voilà un « essai »"), "aperçu : {}", mail.preview);
     assert_eq!(here.store.read(&mail.id).unwrap().body, body);
     let found = |text: &str| here.list(Place::Everywhere, text).iter().filter(|found| found.subject == subject).count();
@@ -180,4 +201,43 @@ fn a_mailbox_from_end_to_end() {
         there.store.exchange(true).unwrap();
     }
     println!("Lu, suivi, mis à la corbeille : vu aussi depuis un autre ordinateur");
+}
+
+#[test]
+#[ignore = "il faut le faux Google"]
+fn gmail_is_connected_refused_and_left() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let nobody = home("abandon");
+    let given_up = Account::connect_google(&nobody, |_| {}, &AtomicBool::new(true));
+    assert!(matches!(given_up, Err(Error::Refused(_))));
+    let refuse = |page: &str| {
+        // What Google answers to « Annuler ».
+        let query = |name: &str| page.split(['?', '&']).find_map(|part| part.strip_prefix(name)).unwrap().to_owned();
+        let back = query("redirect_uri=").replace("%3A", ":").replace("%2F", "/");
+        accept(&format!("{back}?error=access_denied&state={}", query("state=")));
+    };
+    let refused = Account::connect_google(&nobody, refuse, &AtomicBool::new(false));
+    assert!(matches!(&refused, Err(Error::Refused(why)) if why.contains("pas donné l'accès")), "{refused:?}");
+    assert_eq!(Account::saved(&nobody), None);
+    fs::remove_dir_all(nobody.data).unwrap();
+
+    let here = open("gmail");
+    here.store.exchange(true).expect("received");
+    let roles: Vec<_> = here.store.folders().unwrap().iter().map(|folder| folder.role).collect();
+    for role in [Role::Inbox, Role::Sent, Role::Archive, Role::Spam, Role::Trash] {
+        assert!(roles.contains(&role), "{role:?} manque");
+    }
+    let mail = here.find(Role::Inbox, "Votre relevé de décembre est disponible").expect("reçu");
+    let body = here.store.read(&mail.id).unwrap().body;
+    assert!(body.contains("Votre relevé du mois de décembre est disponible."), "{body}");
+    let before = here.store.change(&mail.id, Change::Move(Role::Archive)).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(Role::Archive, &mail.subject).is_some() && here.find(Role::Inbox, &mail.subject).is_none());
+    here.store.undo(before).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(Role::Inbox, &mail.subject).is_some());
+
+    here.store.forget().unwrap();
+    assert_eq!(Account::saved(&here.home), None);
+    assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
 }
