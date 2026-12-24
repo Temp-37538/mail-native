@@ -128,14 +128,14 @@ pub fn plain(label: impl Into<String>) -> View {
 }
 
 /// Gives a field the keyboard as it shows, over the first control a dialog
-/// would choose, with its caret at the start.
-pub fn focused(field: View, cx: &mut Context) -> View {
+/// would choose, with its caret where asked.
+pub fn focused(field: View, caret: usize, cx: &mut Context) -> View {
     let tasks = cx.tasks();
     field.on_mount(move |field| {
         tasks.spawn(async move {
             zgx::timer::sleep(Duration::from_millis(30)).await;
             field.focus();
-            field.set_selection(0, 0);
+            field.set_selection(caret, caret);
         });
     })
 }
@@ -235,6 +235,8 @@ pub fn dialog(
     let style = opening(cx, &open);
     modal(label, open)
         .reactive_style(style)
+        // A field that wants the keyboard takes it itself.
+        .autofocus(false)
         .on_dismiss(closed)
         .w(width)
         .p(0.)

@@ -115,7 +115,7 @@ fn toolbar(app: &App, is_draft: bool) -> View {
         .border_color(BORDER)
         .when(!is_draft, |view| view.child(archive))
         .child(delete)
-        .child(seen)
+        .when(!is_draft, |view| view.child(seen))
         .child(star)
         .child(div().flex_grow(1.))
         .when(!is_draft, |view| {

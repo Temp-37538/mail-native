@@ -15,5 +15,5 @@ mail-data = { path = "../mail-data" }
 zgx = { workspace = true }
 zgx-desktop = { workspace = true }
 
-[target.'cfg(windows)'.build-dependencies]
+[build-dependencies]
 winresource = "0.1"

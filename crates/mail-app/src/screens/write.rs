@@ -53,8 +53,8 @@ fn content(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .line_height(23.)
         .text_wrap(true);
     match writing.is_addressed() {
-        true => body = focused(body, cx),
-        false => to = focused(to, cx),
+        true => body = focused(body, writing.caret(), cx),
+        false => to = focused(to, 0, cx),
     }
     let keys_down = with!([app] move |event: &mut EventContext| {
         if let InputEvent::KeyDown { key: Key::Enter, modifiers, repeat: false } = &event.event

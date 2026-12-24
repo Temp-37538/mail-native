@@ -47,6 +47,12 @@ impl Writing {
         Draft { to, subject, body }
     }
 
+    /// Where typing starts in the text: above the mail answered, after the
+    /// draft continued.
+    pub fn caret(&self) -> usize {
+        if self.id.is_some() { self.start.body.len() } else { 0 }
+    }
+
     /// Whether the recipient is known, and the text is what is to be typed.
     pub fn is_addressed(&self) -> bool {
         !self.start.to.is_empty()
