@@ -159,6 +159,8 @@ pub struct Exchange {
     pub waiting: usize,
     /// The subjects of those the server refused. They are drafts again.
     pub refused: Vec<String>,
+    /// The changes the server did not take: they show here alone.
+    pub held: usize,
 }
 
 /// One account. These calls may read the disk: never on the interface's

@@ -601,8 +601,10 @@ impl Mailbox for Store {
             true => self.receive(&mut doubts)?,
             false => self.sync(&["--intents-only"])?,
         };
-        let exchange = self.settle()?;
-        self.home.log("reste", &answer.held());
+        let mut exchange = self.settle()?;
+        let held = answer.held();
+        self.home.log("reste", &held.join("\n"));
+        exchange.held = held.len();
         if !matches!(answer.code, 0 | 3) {
             let reason = answer.reason();
             self.home.log("echange", &reason);

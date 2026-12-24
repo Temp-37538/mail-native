@@ -21,7 +21,7 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 
 ## Reste à faire
 
-- Outlook, puis plusieurs comptes ;
+- Outlook (un autre travail en cours), puis plusieurs comptes ;
 - les mails HTML (WebView2, JavaScript coupé, images distantes bloquées) : leur texte seul s'affiche ;
 - les pièces jointes : elles s'affichent, mais ne s'ouvrent pas et ne s'ajoutent pas ;
 - les dossiers propres au compte : `Role` n'a que les six habituels ;

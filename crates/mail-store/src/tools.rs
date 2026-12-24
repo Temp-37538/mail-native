@@ -57,10 +57,10 @@ impl Answer {
 
     /// What an exchange that went well could not bring to the server, without
     /// the names of the messages. Empty when all of it got there.
-    pub fn held(&self) -> String {
+    pub fn held(&self) -> Vec<String> {
         let mut held = Vec::new();
         for account in self.json["accounts"].as_array().into_iter().flatten() {
-            for list in ["errors", "parked", "collisions", "unsettled", "waiting", "disagreed", "forbidden"] {
+            for list in ["errors", "parked", "forbidden"] {
                 for one in account["report"][list].as_array().into_iter().flatten() {
                     let said = ["kind", "action", "collection", "reason", "error", "sources"];
                     let said = said.iter().filter_map(|name| one.get(name)).map(Value::to_string);
@@ -68,7 +68,7 @@ impl Answer {
                 }
             }
         }
-        held.join("\n")
+        held
     }
 
     /// Why it failed. The rest of a result names messages, which have no
@@ -157,6 +157,14 @@ mod tests {
         let sync = r#"{"accounts":[{"report":{"absences":[{"collection":"INBOX","absent":2}]}},{"error":"x"}]}"#;
         let answer = Answer { code: 3, json: serde_json::from_str(sync).unwrap() };
         assert_eq!(answer.absences(), [serde_json::json!({"collection": "INBOX", "absent": 2})]);
+    }
+
+    #[test]
+    fn what_the_server_did_not_take_is_told_without_the_message() {
+        let sync =
+            r#"{"accounts":[{"report":{"errors":[{"id":"secret@example.org","kind":"rejected","error":"no"}]}}]}"#;
+        let answer = Answer { code: 3, json: serde_json::from_str(sync).unwrap() };
+        assert_eq!(answer.held(), [r#"errors : "rejected", "no""#]);
     }
 
     #[test]

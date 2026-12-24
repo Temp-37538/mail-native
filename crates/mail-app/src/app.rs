@@ -133,6 +133,8 @@ pub struct Shared {
     pub exchanging: Signal<bool>,
     /// The mails still to leave.
     pub waiting: Signal<usize>,
+    /// The changes the server did not take, at the last whole exchange.
+    held: Cell<usize>,
     /// What to do once the exchange under way ends: nothing, or another one,
     /// whole or not.
     next: Cell<Option<bool>>,
@@ -185,6 +187,7 @@ impl App {
             link: r.signal(Link::Starting),
             exchanging: r.signal(false),
             waiting: r.signal(0),
+            held: Cell::new(0),
             next: Cell::new(None),
             telling: Cell::new(false),
             closed: Cell::new(false),
@@ -312,7 +315,7 @@ impl App {
     }
 
     fn exchanged(&self, answer: Result<Exchange, Error>, whole: bool) {
-        let Exchange { sent, waiting, refused } = match answer {
+        let Exchange { sent, waiting, refused, held } = match answer {
             Ok(exchange) => {
                 if whole {
                     self.link.set(Link::UpToDate(clock::now()));
@@ -334,6 +337,11 @@ impl App {
             }
         };
         self.waiting.set(waiting);
+        // Each whole exchange counts them again: said when there are more.
+        if whole && held > self.held.replace(held) {
+            let about = "Ce que tu viens de changer se voit ici, mais pas encore dans ta boîte mail.".to_owned();
+            self.toast(Kind::Failed, "La boîte mail n'a pas suivi", Some(about), None);
+        }
         match sent {
             0 => {}
             1 => self.tell("Mail envoyé"),
