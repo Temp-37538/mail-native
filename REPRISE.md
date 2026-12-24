@@ -6,8 +6,8 @@
 
 - Répétition sur un faux serveur mail (IMAP et SMTP) : réussie sous Linux, et avec les exe Windows sous Wine, coffre compris. Réussie aussi sur un vrai Windows, celui de GitHub Actions.
 - Le workflow `Base` la refait sous Linux et Windows. Une étiquette `essai-*` publie en plus le dossier d'essai en préversion sur GitHub.
-- Reste à faire par le propriétaire : l'essai sur une boîte Gmail d'essai, avec `essai.exe`. Puis le même avec Outlook.
-- La répétition ne couvre ni l'API de Gmail, ni la connexion Google : seul l'essai réel les prouve.
+- Décidé par le propriétaire le 24 décembre : un seul exe, pas de zip. La fenêtre se branche d'abord sur l'adresse AgentMail ; Gmail, puis Outlook, se connecteront dans l'appli. L'essai Gmail avec `essai.exe` est abandonné.
+- La répétition ne couvre ni l'API de Gmail, ni la connexion Google : seule une vraie connexion dans l'appli les prouvera.
 
 - Essai réel réussi le 24 décembre, par internet, sur l'adresse AgentMail réservée à Claude (`essai imap`, depuis un vrai Windows) : synchro, lecture et recherche serveurs coupés, envoi mis en file, parti une seule fois et reçu. Le workflow le refait à chaque changement du code, avec le secret `AGENTMAIL_CLE`.
 - AgentMail ne garde pas les brouillons par IMAP : ils n'y sont pas essayés. Il refuse aussi la recherche par date (`SENTSINCE`) : pas de `mail.filter.since` avec lui.
