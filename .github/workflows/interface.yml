@@ -1,0 +1,85 @@
+name: Interface
+
+# Construit l'exe Windows de chaque version, un seul fichier, et verifie qu'il
+# s'ouvre et repond au clavier.
+on:
+  push:
+    paths: ["crates/mail-app/**", "crates/mail-data/**", "Cargo.*", "rustfmt.toml", ".github/workflows/interface.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interface-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: 0.1.${{ github.run_number }}
+      # Runtime C statique : rien d'autre a installer.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt -p mail-app -p mail-data --check
+      # Sous Windows, pour voir aussi le code propre a Windows.
+      - run: cargo clippy --release --locked -p mail-app -p mail-data --all-targets -- -D warnings
+      - run: cargo test --release --locked -p mail-app -p mail-data
+      - run: cargo build --release --locked -p mail-app
+      - name: Name it after its version
+        run: |
+          mkdir out
+          cp target/release/mail-native.exe "out/Mail-$VERSION.exe"
+          ls -la out
+      # Sans zip : le telechargement donne directement l'exe.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: out/Mail-${{ env.VERSION }}.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 90
+      - name: Open it, press keys and take pictures
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Save-Screen($name) {
+            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+            $picture.Save("$pwd/$name.png")
+          }
+          $app = Start-Process "out/Mail-$env:VERSION.exe" -PassThru
+          Start-Sleep -Seconds 15
+          Save-Screen 1-ouverture
+          $app.Refresh()
+          $reason = "$env:LOCALAPPDATA/mail-native/erreur.txt"
+          if (Test-Path $reason) { Get-Content $reason }
+          if ($app.HasExited) { Write-Error "Ferme avec le code $($app.ExitCode)"; exit 1 }
+          (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
+          Start-Sleep -Seconds 1
+          foreach ($step in @(@("{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}", "2-lecture"), @("e", "3-archive"), @("r", "4-reponse"))) {
+            [System.Windows.Forms.SendKeys]::SendWait($step[0])
+            Start-Sleep -Seconds 2
+            Save-Screen $step[1]
+          }
+          [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+          Start-Sleep -Seconds 1
+          $app.Refresh()
+          if ($app.HasExited) { Write-Error "Ferme avec le code $($app.ExitCode)"; exit 1 }
+          "Titre : $($app.MainWindowTitle), memoire : $([int]($app.WorkingSet64 / 1MB)) Mo"
+          $app.CloseMainWindow() | Out-Null
+          if (-not $app.WaitForExit(5000)) { Write-Error "Ne se ferme pas"; exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: captures-windows
+          path: "*.png"
+          if-no-files-found: ignore
+          retention-days: 14

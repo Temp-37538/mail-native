@@ -1,0 +1,6 @@
+[package]
+name = "mail-data"
+version = "0.1.0"
+edition = "2024"
+description = "Ce que la fenêtre demande à une boîte mail, et une boîte fictive"
+publish = false

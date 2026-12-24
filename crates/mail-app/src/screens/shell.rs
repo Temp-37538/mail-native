@@ -1,0 +1,137 @@
+//! The window around the parts, and its keys.
+use super::{help, list, reader, sidebar, write};
+use crate::{
+    app::{App, Peek},
+    toaster,
+    ui::*,
+    with,
+};
+use std::{cell::RefCell, rc::Rc};
+use zgx::{
+    compose::{NodeHandle, prelude::*},
+    input::{InputEvent, Key, Modifiers},
+};
+
+/// The strip above everything, for the window's own buttons and to move it.
+pub const TITLE_BAR: f32 = 32.;
+/// How many mails Page Up and Page Down pass.
+const PAGE: isize = 8;
+
+pub fn shell(app: &App) -> View {
+    let root: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
+    let keys = with!([app, root] move |event: &mut zgx::input::EventContext| {
+        let InputEvent::KeyDown { key, modifiers, repeat } = &event.event else { return };
+        let typing = root.borrow().as_ref().is_some_and(NodeHandle::editing);
+        if key_down(&app, key, *modifiers, *repeat, typing) {
+            event.prevent_default();
+            event.stop_propagation();
+        }
+    });
+    let parts = row()
+        .w_full()
+        .flex_grow(1.)
+        .flex_basis(0.)
+        .min_h(0.)
+        .items_stretch()
+        .child(sidebar::sidebar(app))
+        .child(list::list(app))
+        .child(reader::reader(app));
+    let window = column()
+        .w_full()
+        .h_full()
+        .items_stretch()
+        .child(div().w_full().h(TITLE_BAR).shrink_0().bg(SIDEBAR).window_drag())
+        .child(parts);
+    overlay()
+        .w_full()
+        .h_full()
+        .bg(BACKGROUND)
+        .text_color(TEXT)
+        .font_family(SANS)
+        .text_size(14.)
+        .on_mount(move |node| *root.borrow_mut() = Some(node))
+        .on_event(keys)
+        .takes_unfocused_keys()
+        .child(window)
+        .child(write::dialog(app))
+        .child(help::dialog(app))
+        .child(toaster::host(app))
+}
+
+/// Whether the key was one of the app's.
+fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bool) -> bool {
+    // A dialog is over the rest, and has its own keys.
+    if app.writing.with_untracked(Option::is_some) || app.help.get_untracked() {
+        return false;
+    }
+    let Modifiers { control, alt, meta, .. } = modifiers;
+    if alt || meta {
+        return false;
+    }
+    if control {
+        match key {
+            Key::Character(letter) if !repeat => match letter.to_lowercase().as_str() {
+                "k" | "f" => focus_search(app),
+                "n" => app.write(),
+                "z" if !typing => app.undo_last(),
+                _ => return false,
+            },
+            _ => return false,
+        }
+        return true;
+    }
+    match key {
+        Key::ArrowDown => app.step(1),
+        Key::ArrowUp => app.step(-1),
+        Key::Escape if typing => app.clear_search(),
+        Key::Enter if typing => {
+            app.leave_search();
+            app.open_at(0);
+        }
+        _ if typing => return false,
+        Key::PageDown => app.step(PAGE),
+        Key::PageUp => app.step(-PAGE),
+        Key::Home => app.open_at(0),
+        Key::End => app.open_at(usize::MAX),
+        Key::Delete | Key::Backspace => app.delete(),
+        Key::Escape if !app.query.with_untracked(String::is_empty) => app.clear_search(),
+        Key::Character(letter) => return letter_down(app, &letter.to_lowercase(), repeat),
+        _ => return false,
+    }
+    true
+}
+
+fn letter_down(app: &App, letter: &str, repeat: bool) -> bool {
+    match letter {
+        "j" => app.step(1),
+        "k" => app.step(-1),
+        "e" => app.archive(),
+        // Held down, the others would go back and forth.
+        _ if repeat => return false,
+        "u" => app.toggle_seen(),
+        "s" => app.toggle_star(),
+        "z" => app.undo_last(),
+        "c" => app.write(),
+        "r" => app.reply(),
+        "f" => app.forward(),
+        "m" => app.edit_draft(),
+        "/" => focus_search(app),
+        "?" => {
+            app.help.set(true);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Once the key is done: it would be typed in the field.
+fn focus_search(app: &App) {
+    let app = app.clone();
+    app.tasks.clone().spawn(async move {
+        zgx::timer::sleep(std::time::Duration::from_millis(10)).await;
+        if let Some(field) = &*app.search.borrow() {
+            field.focus();
+            field.select_all();
+        }
+    });
+}

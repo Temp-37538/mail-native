@@ -1,0 +1,75 @@
+//! What a new mail starts from when it answers or forwards another.
+use crate::clock;
+use mail_data::{Draft, Message};
+
+/// `Re: …`, once.
+fn prefixed(prefix: &str, subject: &str) -> String {
+    let known = subject.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix));
+    if known { subject.to_owned() } else { format!("{prefix} {subject}") }
+}
+
+pub fn reply(message: &Message) -> Draft {
+    let quoted: String = message.body.lines().map(|line| format!("> {line}\n")).collect();
+    Draft {
+        to: message.from.address.clone(),
+        subject: prefixed("Re:", &message.subject),
+        body: format!("\n\nLe {}, {} a écrit :\n{quoted}", clock::long(message.date), message.from.name),
+    }
+}
+
+pub fn forward(message: &Message) -> Draft {
+    let Message { from, subject, date, body, .. } = message;
+    Draft {
+        to: String::new(),
+        subject: prefixed("Tr:", subject),
+        body: format!(
+            "\n\n---------- Mail transféré ----------\nDe : {} <{}>\nDate : {}\nObjet : {subject}\n\n{body}",
+            from.name,
+            from.address,
+            clock::long(*date),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mail_data::{Person, Role};
+
+    fn message(subject: &str) -> Message {
+        Message {
+            id: "1".into(),
+            folder: Role::Inbox,
+            from: Person { name: "Léa".into(), address: "lea@atelier.example".into() },
+            to: "moi@boite.example".into(),
+            subject: subject.into(),
+            date: 0,
+            body: "Bonjour,\n\nÀ demain.".into(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_reply_goes_to_the_sender_and_quotes_the_mail() {
+        let draft = reply(&message("Plans"));
+        assert_eq!((draft.to.as_str(), draft.subject.as_str()), ("lea@atelier.example", "Re: Plans"));
+        assert!(draft.body.starts_with("\n\nLe "));
+        assert!(draft.body.ends_with("> Bonjour,\n> \n> À demain.\n"));
+    }
+
+    #[test]
+    fn a_prefix_is_not_repeated() {
+        assert_eq!(reply(&message("RE: Plans")).subject, "RE: Plans");
+        assert_eq!(forward(&message("Re: Plans")).subject, "Tr: Re: Plans");
+        // Shorter than the prefix, or cut inside a letter.
+        assert_eq!(reply(&message("é")).subject, "Re: é");
+        assert_eq!(reply(&message("ééé")).subject, "Re: ééé");
+    }
+
+    #[test]
+    fn a_forward_has_no_one_to_go_to_yet() {
+        let draft = forward(&message("Plans"));
+        assert!(draft.to.is_empty());
+        assert!(draft.body.contains("De : Léa <lea@atelier.example>") && draft.body.ends_with("À demain."));
+    }
+}
