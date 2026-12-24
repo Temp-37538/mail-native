@@ -3,7 +3,7 @@
 mod mails;
 
 use crate::{
-    Attachment, Before, Change, Draft, Error, Folder, Mailbox, Message, Person, Place, Query, Role, Summary,
+    Attachment, Before, Change, Draft, Error, Exchange, Folder, Mailbox, Message, Person, Place, Query, Role, Summary,
     text::{fold, preview, words},
 };
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -113,7 +113,13 @@ impl Mailbox for Demo {
     fn change(&self, id: &str, change: Change) -> Result<Before, Error> {
         let mut state = self.state();
         let summary = Arc::make_mut(&mut state.find(id)?.summary);
-        let before = Before { id: id.to_owned(), folder: summary.folder, seen: summary.seen, starred: summary.starred };
+        let before = Before {
+            id: id.to_owned(),
+            now: id.to_owned(),
+            folder: summary.folder,
+            seen: summary.seen,
+            starred: summary.starred,
+        };
         match change {
             Change::Seen(seen) => summary.seen = seen,
             Change::Starred(starred) => summary.starred = starred,
@@ -157,6 +163,15 @@ impl Mailbox for Demo {
         let at = state.mails.partition_point(|mail| mail.summary.date > summary.date);
         state.mails.insert(at, Mail::new(summary, draft.body, Vec::new()));
         Ok(id)
+    }
+
+    fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
+        let id = self.save_draft(id, draft)?;
+        self.change(&id, Change::Move(Role::Sent)).map(drop)
+    }
+
+    fn exchange(&self, _: bool) -> Result<Exchange, Error> {
+        Ok(Exchange::default())
     }
 }
 
@@ -249,7 +264,12 @@ mod tests {
     fn a_draft_is_saved_over_itself() {
         let demo = demo();
         let before = count(&demo, Role::Drafts).0;
-        let draft = |body: &str| Draft { to: "lea@atelier.example".into(), subject: "Essai".into(), body: body.into() };
+        let draft = |body: &str| Draft {
+            to: "lea@atelier.example".into(),
+            subject: "Essai".into(),
+            body: body.into(),
+            answers: None,
+        };
         let id = demo.save_draft(None, draft("un")).unwrap();
         assert_eq!(demo.save_draft(Some(&id), draft("deux")).unwrap(), id);
         assert_eq!(count(&demo, Role::Drafts).0, before + 1);

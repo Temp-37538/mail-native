@@ -1,0 +1,51 @@
+//! Une vraie boîte mail. Neverest tient à jour une copie locale (pimdir) ; la
+//! fenêtre la lit avec `io-pimdir` et y met ses actions en file, comme le font
+//! Himalaya et les agents. Rien ici ne parle à un serveur directement.
+mod account;
+mod drafts;
+mod previews;
+mod store;
+mod tools;
+pub mod vault;
+
+pub use account::Account;
+pub use store::Store;
+pub use tools::Tools;
+
+use io_pimdir::search::extract::PimdirExtract;
+use std::path::PathBuf;
+
+/// What a mailbox of the store holds.
+const KIND: &str = "message/rfc822";
+
+/// Where everything of an account is on this computer.
+#[derive(Debug, Clone)]
+pub struct Home {
+    pub data: PathBuf,
+    pub tools: Tools,
+}
+
+impl Home {
+    fn store(&self) -> PathBuf {
+        self.data.join("mails")
+    }
+
+    fn neverest_config(&self) -> PathBuf {
+        self.data.join("neverest.toml")
+    }
+
+    fn himalaya_config(&self) -> PathBuf {
+        self.data.join("himalaya.toml")
+    }
+
+    /// Keeps the last failure of each kind, to be read by whoever repairs.
+    fn log(&self, kind: &str, reason: &str) {
+        let _ = std::fs::write(self.data.join(format!("journal-{kind}.txt")), reason);
+    }
+}
+
+/// The text of a mail, from its HTML when it has no other.
+fn body_text(message: &[u8]) -> String {
+    let text = PimdirExtract::text(KIND, message).unwrap_or_default().body;
+    text.replace("\r\n", "\n").trim().to_owned()
+}

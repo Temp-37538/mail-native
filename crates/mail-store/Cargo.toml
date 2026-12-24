@@ -1,0 +1,15 @@
+[package]
+name = "mail-store"
+version = "0.1.0"
+edition = "2024"
+description = "Une vraie boîte mail : le stockage local de Pimalaya, tenu à jour par Neverest"
+publish = false
+
+[dependencies]
+coffre = { path = "../coffre" }
+# Figée avec Neverest et Himalaya, qui partagent ce stockage (outils/telecharger.sh).
+io-pimdir = { version = "=1.0.0", features = ["mail", "search"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
+mail-data = { path = "../mail-data" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

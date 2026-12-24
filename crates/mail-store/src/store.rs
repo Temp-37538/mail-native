@@ -1,0 +1,608 @@
+//! The mailbox of an account, as the window asks for it.
+use crate::{
+    Home, KIND,
+    account::{Account, NAME, failure, is_address},
+    body_text,
+    drafts::{self, Drafts, is_draft},
+    previews::{self, Previews},
+    tools,
+};
+use io_pimdir::{
+    client::{
+        PimdirError,
+        producer::{PimdirActionStatus, PimdirProducer},
+        reader::{PimdirChangeCursor, PimdirCollection, PimdirItem, PimdirReader},
+        search::{PimdirIndex, PimdirSearchOptions},
+    },
+    codec::{PimdirAction, PimdirActionHandle},
+    intent::PimdirSubmit,
+    object::PimdirHash,
+    placement::PimdirFlags,
+    search::query::PimdirQuery,
+    summary::{PimdirAddress, PimdirSummary, mail},
+};
+use jiff::Timestamp;
+use mail_data::{
+    Attachment, Before, Change, Draft, Error, Exchange, Folder, Mailbox, Message, Person, Place, Query, Role, Summary,
+    text::{fold, words},
+};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    fs,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+const SEEN: &str = "\\Seen";
+const STARRED: &str = "\\Flagged";
+/// More mails than a folder holds.
+const ALL: usize = 1_000_000;
+/// How many results of the index a search takes.
+const RESULTS: usize = 2_000;
+/// Neverest did what it could: what is left waits for the next run.
+const INCOMPLETE: i32 = 4;
+
+/// A mail as the store has it.
+struct Mail {
+    seq: i64,
+    summary: Arc<Summary>,
+    flags: PimdirFlags,
+    object: Option<PimdirHash>,
+    /// Its people and its subject, folded.
+    searched: String,
+}
+
+struct Mails {
+    role: Role,
+    collection: String,
+    /// The latest first.
+    mails: Vec<Mail>,
+}
+
+/// What the store held when it was last read.
+#[derive(PartialEq)]
+struct Stamp {
+    changes: PimdirChangeCursor,
+    queue: Vec<i64>,
+    previews: usize,
+}
+
+struct State {
+    reader: Option<PimdirReader>,
+    stamp: Option<Stamp>,
+    folders: Vec<Mails>,
+    drafts: Drafts,
+    /// The moves asked since the start, by the id each gave.
+    moves: HashMap<String, PimdirActionHandle>,
+}
+
+pub struct Store {
+    home: Home,
+    account: Account,
+    state: Mutex<State>,
+    previews: Previews,
+    /// One exchange at a time.
+    exchange: Mutex<()>,
+}
+
+fn told(error: PimdirError) -> Error {
+    Error::Storage(format!("Le stockage des mails refuse : {error}"))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The folder a mailbox is, as its server says, else by its usual names.
+fn role(collection: &PimdirCollection) -> Option<Role> {
+    match collection.role.as_deref() {
+        Some("inbox") => return Some(Role::Inbox),
+        Some("sent") => return Some(Role::Sent),
+        Some("drafts") => return Some(Role::Drafts),
+        Some("trash") => return Some(Role::Trash),
+        Some("junk") => return Some(Role::Spam),
+        Some("archive") => return Some(Role::Archive),
+        _ => {}
+    }
+    let name = fold(collection.name.rsplit(['/', '.']).next().unwrap_or_default());
+    match name.as_str() {
+        "inbox" => Some(Role::Inbox),
+        "sent" | "sent items" | "sent messages" | "sent mail" | "envoyes" => Some(Role::Sent),
+        "drafts" | "draft" | "brouillons" => Some(Role::Drafts),
+        "trash" | "deleted items" | "deleted messages" | "corbeille" => Some(Role::Trash),
+        "spam" | "junk" | "junk e-mail" | "indesirables" => Some(Role::Spam),
+        "archive" | "archives" => Some(Role::Archive),
+        _ => None,
+    }
+}
+
+fn name(address: &PimdirAddress) -> &str {
+    address.name.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or(&address.address)
+}
+
+fn id(seq: i64, collection: &str) -> String {
+    format!("{seq}@{collection}")
+}
+
+fn split(id: &str) -> Result<(i64, &str), Error> {
+    let (seq, collection) = id.split_once('@').ok_or(Error::Missing)?;
+    Ok((seq.parse().map_err(|_| Error::Missing)?, collection))
+}
+
+fn known(flags: &PimdirFlags) -> BTreeSet<String> {
+    flags.known().cloned().unwrap_or_default()
+}
+
+impl Mail {
+    fn new(item: PimdirItem, folder: Role, collection: &str, previews: &Previews) -> Self {
+        let PimdirItem { seq, flags, object, summary, .. } = item;
+        let mail = match summary {
+            Some(PimdirSummary::Mail(mail)) => Some(mail),
+            _ => None,
+        };
+        let from = mail.as_ref().and_then(|mail| mail.from.first());
+        let from = from.map_or_else(
+            || Person { name: "Expéditeur inconnu".into(), address: String::new() },
+            |from| Person { name: name(from).to_owned(), address: from.address.clone() },
+        );
+        let people = |people: &[PimdirAddress]| people.iter().map(name).collect::<Vec<_>>().join(", ");
+        let to = mail.as_ref().map(|mail| people(&mail.to)).unwrap_or_default();
+        let subject = mail.as_ref().map(|mail| mail.subject.clone()).unwrap_or_default();
+        let date = mail.as_ref().and_then(|mail| mail.date.as_deref()?.parse::<Timestamp>().ok());
+        let searched = fold(&format!("{}\n{}\n{to}\n{subject}", from.name, from.address));
+        let preview = object.as_ref().and_then(|object| previews.known().get(object.as_str()).map(|p| p.to_string()));
+        let summary = Summary {
+            id: id(seq, collection),
+            folder,
+            from,
+            to,
+            subject,
+            preview: preview.unwrap_or_default(),
+            date: date.map_or(0, Timestamp::as_second),
+            seen: flags.contains(SEEN),
+            starred: flags.contains(STARRED),
+            attached: mail.and_then(|mail| mail.attachment).unwrap_or_default(),
+        };
+        Self { seq, summary: Arc::new(summary), flags, object, searched }
+    }
+}
+
+impl State {
+    /// Reads the store again if it changed. Before the first exchange there
+    /// is none, and nothing in it.
+    fn update(&mut self, home: &Home, previews: &Previews) -> Result<(), Error> {
+        if self.reader.is_none() {
+            match PimdirReader::open(home.store()) {
+                Ok(reader) => self.reader = Some(reader.with_pending()),
+                Err(PimdirError::Uncreated) => return Ok(()),
+                Err(_) if !home.store().join("pimdir.db").exists() => return Ok(()),
+                Err(error) => return Err(told(error)),
+            }
+        }
+        let Some(reader) = &self.reader else { return Ok(()) };
+        let stamp = Stamp {
+            changes: reader.change_cursor().map_err(told)?,
+            queue: reader.list_pending_actions().map_err(told)?.iter().map(|action| action.id).collect(),
+            previews: previews.known().len(),
+        };
+        if self.stamp.as_ref() == Some(&stamp) {
+            return Ok(());
+        }
+        let mut folders: Vec<Mails> = Vec::new();
+        for collection in reader.list_collections_by_account(Some(NAME)).map_err(told)? {
+            let Some(role) = role(&collection).filter(|_| collection.kind.starts_with(KIND)) else { continue };
+            // The first one of its kind: two would be shown as one.
+            if folders.iter().any(|folder| folder.role == role) {
+                continue;
+            }
+            let items = reader.list_summaries(&collection.id, None, ALL).map_err(told)?;
+            let mails = items.into_iter().map(|item| Mail::new(item, role, &collection.id, previews)).collect();
+            folders.push(Mails { role, collection: collection.id, mails });
+        }
+        (self.folders, self.stamp) = (folders, Some(stamp));
+        Ok(())
+    }
+
+    fn folder(&self, role: Role) -> Option<&Mails> {
+        self.folders.iter().find(|folder| folder.role == role)
+    }
+
+    fn find(&self, id: &str) -> Result<(&Mails, &Mail), Error> {
+        let (seq, collection) = split(id)?;
+        let folder = self.folders.iter().find(|folder| folder.collection == collection).ok_or(Error::Missing)?;
+        Ok((folder, folder.mails.iter().find(|mail| mail.seq == seq).ok_or(Error::Missing)?))
+    }
+}
+
+impl Store {
+    pub fn open(home: Home, account: Account) -> Result<Self, Error> {
+        account.write_configs(&home)?;
+        let previews = Previews::open(home.data.join(previews::FILE));
+        let drafts = Drafts::open(home.data.join(drafts::FILE))?;
+        let state = State { reader: None, stamp: None, folders: Vec::new(), drafts, moves: HashMap::new() };
+        Ok(Self { home, account, state: Mutex::new(state), previews, exchange: Mutex::new(()) })
+    }
+
+    /// The state, as the store is now.
+    fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
+        let mut state = lock(&self.state);
+        state.update(&self.home, &self.previews)?;
+        Ok(state)
+    }
+
+    fn queue(&self) -> Result<PimdirProducer, Error> {
+        Ok(PimdirProducer::open(self.home.store(), "mail-native").map_err(told)?.for_account(NAME))
+    }
+
+    fn enqueue(&self, collection: &str, action: &PimdirAction) -> Result<PimdirActionHandle, Error> {
+        self.queue()?.enqueue(collection, action, None).map(|queued| queued.handle).map_err(told)
+    }
+
+    /// Withdraws an action not applied yet. Whether it could.
+    fn withdraw(&self, state: &State, action: &PimdirActionHandle) -> Result<bool, Error> {
+        let Some(reader) = &state.reader else { return Ok(false) };
+        if !matches!(reader.action_status(action).map_err(told)?, PimdirActionStatus::Pending { .. }) {
+            return Ok(false);
+        }
+        let config = self.home.himalaya_config();
+        let cancel = ["pimdir", "queue", "cancel", "--yes", &action.to_string()];
+        Ok(tools::call(&self.home.tools.himalaya, &config, &cancel)?.code == 0)
+    }
+
+    /// The ids, in the store, of the mails whose text holds these words.
+    fn found(&self, words: &[String]) -> HashSet<i64> {
+        // Any word may be the start of one.
+        let term = |word: &String| {
+            let plain: String = word.chars().filter(|c| *c != '"' && *c != '*').collect();
+            let prefix = plain.chars().count() >= 2 && plain.chars().all(char::is_alphanumeric);
+            // « and », « or » and « not » mean something else to the index.
+            let operator = matches!(plain.as_str(), "and" | "or" | "not");
+            if prefix && !operator { format!("{plain}*") } else { format!("\"{plain}\"") }
+        };
+        let query = words.iter().map(term).collect::<Vec<_>>().join(" ");
+        let Ok(query) = PimdirQuery::parse(&query) else { return HashSet::new() };
+        // No index before the first exchange ends: the people and the
+        // subjects are searched without it.
+        let Ok(index) = PimdirIndex::open_query(self.home.store()) else { return HashSet::new() };
+        let options = PimdirSearchOptions { limit: RESULTS, ..Default::default() };
+        index.search(&query, &options).map_or_else(|_| HashSet::new(), |o| o.hits.iter().map(|hit| hit.seq).collect())
+    }
+
+    fn set_flag(&self, collection: &str, mail: &Mail, flag: &str, on: bool) -> Result<(), Error> {
+        let mut flags = known(&mail.flags);
+        let changed = if on { flags.insert(flag.to_owned()) } else { flags.remove(flag) };
+        if !changed {
+            return Ok(());
+        }
+        let base = (!mail.flags.is_unknown()).then(|| mail.flags.clone());
+        self.enqueue(collection, &PimdirAction::SetFlags { seq: mail.seq, flags: PimdirFlags::Known(flags), base })
+            .map(drop)
+    }
+
+    /// The mail as it leaves, built by Himalaya.
+    fn compose(&self, draft: &Draft, recipients: &[String], source: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
+        let text = self.home.data.join("envoi.txt");
+        fs::write(&text, &draft.body)?;
+        let himalaya = &self.home.tools.himalaya;
+        let (config, text_path) = (self.home.himalaya_config(), text.to_string_lossy().into_owned());
+        let (config, to) = (config.to_string_lossy(), recipients.join(", "));
+        let subject = draft.subject.split_whitespace().collect::<Vec<_>>().join(" ");
+        let arguments = [
+            "message",
+            "compose",
+            "-c",
+            &config,
+            &format!("--to={to}"),
+            &format!("--subject={subject}"),
+            &format!("--body-file={text_path}"),
+        ];
+        let output = tools::run(himalaya, &arguments);
+        let _ = fs::remove_file(&text);
+        let output = output?;
+        if !output.status.success() || output.stdout.is_empty() {
+            self.home.log("envoi", &String::from_utf8_lossy(&output.stderr));
+            return Err(Error::Storage("Le mail n'a pas pu être préparé.".into()));
+        }
+        let mut message = source.map(|source| thread_fields(&source)).unwrap_or_default();
+        message += &String::from_utf8_lossy(&output.stdout);
+        Ok(message.replace("\r\n", "\n").replace('\n', "\r\n").into_bytes())
+    }
+
+    /// Looks at what became of the mails that were leaving.
+    fn settle(&self) -> Result<Exchange, Error> {
+        let mut exchange = Exchange::default();
+        let mut state = self.state()?;
+        for entry in state.drafts.leaving() {
+            let Some(reader) = &state.reader else { break };
+            let handle = entry.leaving.as_deref().and_then(|row| row.parse::<PimdirActionHandle>().ok());
+            let status = handle.map(|handle| reader.action_status(handle)).transpose().map_err(told)?;
+            match status {
+                Some(PimdirActionStatus::Applied { .. }) => {
+                    exchange.sent += 1;
+                    state.drafts.remove(&entry.id())?;
+                }
+                Some(PimdirActionStatus::Pending { .. }) => exchange.waiting += 1,
+                Some(PimdirActionStatus::Parked { error, .. }) => {
+                    self.home.log("envoi", &error);
+                    exchange.refused.push(entry.subject.clone());
+                    state.drafts.set_leaving(&entry.id(), None)?;
+                }
+                // It may have left. Sending it again is for the person to say.
+                other => {
+                    self.home.log("envoi", &format!("{other:?}"));
+                    exchange.refused.push(entry.subject.clone());
+                    state.drafts.set_leaving(&entry.id(), None)?;
+                }
+            }
+        }
+        Ok(exchange)
+    }
+
+    fn body(&self, state: &State, id: &str) -> Result<Vec<u8>, Error> {
+        let (_, mail) = state.find(id)?;
+        let reader = state.reader.as_ref().ok_or(Error::Missing)?;
+        let body = match &mail.object {
+            Some(object) => reader.blobs().get(object)?,
+            None => None,
+        };
+        body.ok_or_else(|| Error::Refused("Ce mail n'est pas encore entièrement reçu.".into()))
+    }
+}
+
+/// What makes the answer to `source` follow it in a conversation.
+fn thread_fields(source: &[u8]) -> String {
+    let headers = String::from_utf8_lossy(&source[..source.len().min(64 * 1024)]).replace("\r\n", "\n");
+    let headers = headers.split("\n\n").next().unwrap_or_default().replace("\n ", " ").replace("\n\t", " ");
+    let field = |name: &str| {
+        let mut fields = headers.lines().filter_map(|line| line.split_once(':'));
+        fields.find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim().to_owned())
+    };
+    let Some(id) = field("Message-ID").and_then(|id| mail::message_id(&id)) else { return String::new() };
+    let mut thread = mail::message_ids(&field("References").or_else(|| field("In-Reply-To")).unwrap_or_default());
+    thread.retain(|known| *known != id);
+    // The first of the conversation, then its latest.
+    if thread.len() > 20 {
+        thread.drain(1..thread.len() - 19);
+    }
+    thread.push(id.clone());
+    let references: Vec<String> = thread.iter().map(|id| format!("<{id}>")).collect();
+    format!("In-Reply-To: <{id}>\nReferences: {}\n", references.join("\n "))
+}
+
+/// The addresses of a « À » field.
+fn recipients(to: &str) -> Result<Vec<String>, Error> {
+    let all: Vec<&str> = to.split([',', ';', '\n']).map(str::trim).filter(|one| !one.is_empty()).collect();
+    if all.is_empty() {
+        return Err(Error::Refused("Il manque le destinataire.".into()));
+    }
+    let address = |one: &str| Some(PimdirAddress::canonical(one)).filter(|address| is_address(address));
+    all.iter()
+        .map(|one| address(one).ok_or_else(|| Error::Refused(format!("Cette adresse n'est pas complète : {one}"))))
+        .collect()
+}
+
+impl Mailbox for Store {
+    fn owner(&self) -> Person {
+        Person { name: self.account.address.clone(), address: self.account.address.clone() }
+    }
+
+    fn folders(&self) -> Result<Vec<Folder>, Error> {
+        let state = self.state()?;
+        let mut folders: Vec<Folder> = state
+            .folders
+            .iter()
+            .map(|Mails { role, mails, .. }| Folder {
+                role: *role,
+                total: mails.len(),
+                unread: mails.iter().filter(|mail| !mail.summary.seen).count(),
+            })
+            .collect();
+        let drafts = state.drafts.listed(&self.owner()).len();
+        match folders.iter_mut().find(|folder| folder.role == Role::Drafts) {
+            Some(folder) => folder.total += drafts,
+            None => folders.push(Folder { role: Role::Drafts, total: drafts, unread: 0 }),
+        }
+        Ok(folders)
+    }
+
+    fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error> {
+        let words = words(&query.text);
+        let found = if words.is_empty() { HashSet::new() } else { self.found(&words) };
+        let state = self.state()?;
+        let holds = |text: &str| words.iter().all(|word| text.contains(word.as_str()));
+        let in_place = |summary: &Summary| match query.place {
+            Place::Folder(role) => summary.folder == role,
+            Place::Starred => summary.starred && !matches!(summary.folder, Role::Trash | Role::Spam),
+            Place::Everywhere => !matches!(summary.folder, Role::Trash | Role::Spam),
+        };
+        let wanted = |summary: &Summary| {
+            in_place(summary) && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id))
+        };
+        // A mail to oneself is in two folders. The inbox comes first.
+        let mut once = HashSet::new();
+        let mut order: Vec<&Mails> = state.folders.iter().collect();
+        order.sort_by_key(|folder| folder.role != Role::Inbox);
+        let mut list: Vec<Arc<Summary>> = order
+            .iter()
+            .flat_map(|folder| &folder.mails)
+            .filter(|mail| wanted(&mail.summary) && (found.contains(&mail.seq) || holds(&mail.searched)))
+            .filter(|mail| once.insert(mail.seq))
+            .map(|mail| mail.summary.clone())
+            .collect();
+        let of_draft = |draft: &Arc<Summary>| {
+            let text =
+                state.drafts.get(&draft.id).map(|entry| format!("{}\n{}\n{}", entry.to, entry.subject, entry.body));
+            wanted(draft) && holds(&fold(&text.unwrap_or_default()))
+        };
+        list.extend(state.drafts.listed(&self.owner()).into_iter().filter(of_draft));
+        list.sort_by_key(|summary| std::cmp::Reverse(summary.date));
+        Ok(list)
+    }
+
+    fn read(&self, id: &str) -> Result<Message, Error> {
+        let state = self.state()?;
+        if is_draft(id) {
+            let entry = state.drafts.get(id)?.clone();
+            return Ok(Message {
+                id: id.to_owned(),
+                folder: Role::Drafts,
+                from: self.owner(),
+                to: entry.to,
+                subject: entry.subject,
+                date: entry.date,
+                body: entry.body,
+                attachments: Vec::new(),
+            });
+        }
+        let body = self.body(&state, id)?;
+        let Summary { id, folder, from, to, subject, date, .. } = (*state.find(id)?.1.summary).clone();
+        let attachments = mail::attachments::attachments(&body)
+            .into_iter()
+            .map(|file| Attachment {
+                name: if file.name.is_empty() { "Sans nom".into() } else { file.name },
+                bytes: file.size.unwrap_or_default(),
+            })
+            .collect();
+        Ok(Message { id, folder, from, to, subject, date, body: body_text(&body), attachments })
+    }
+
+    fn change(&self, id: &str, change: Change) -> Result<Before, Error> {
+        let mut state = self.state()?;
+        if is_draft(id) {
+            return match change {
+                Change::Seen(_) => state.drafts.change(id, None, None),
+                Change::Starred(starred) => state.drafts.change(id, Some(starred), None),
+                Change::Move(Role::Trash) => state.drafts.change(id, None, Some(true)),
+                Change::Move(_) => Err(Error::Refused("Un brouillon ne se range pas.".into())),
+            };
+        }
+        let (folder, mail) = state.find(id)?;
+        let Summary { seen, starred, .. } = *mail.summary;
+        let mut before = Before { id: id.to_owned(), now: id.to_owned(), folder: folder.role, seen, starred };
+        match change {
+            Change::Seen(seen) => self.set_flag(&folder.collection, mail, SEEN, seen)?,
+            Change::Starred(starred) => self.set_flag(&folder.collection, mail, STARRED, starred)?,
+            Change::Move(role) => {
+                let to = state.folder(role).ok_or_else(|| {
+                    let name = if role == Role::Archive { "d'archives" } else { "pour ça" };
+                    Error::Refused(format!("Cette boîte mail n'a pas de dossier {name}."))
+                })?;
+                if to.collection != folder.collection {
+                    let action = PimdirAction::Move { seq: mail.seq, to: to.collection.as_str().into() };
+                    before.now = self::id(mail.seq, &to.collection);
+                    let queued = self.enqueue(&folder.collection, &action)?;
+                    state.moves.insert(before.now.clone(), queued);
+                }
+            }
+        }
+        Ok(before)
+    }
+
+    fn undo(&self, before: Before) -> Result<(), Error> {
+        let mut state = self.state()?;
+        if is_draft(&before.id) {
+            return state.drafts.change(&before.id, Some(before.starred), Some(false)).map(drop);
+        }
+        let (seq, now) = split(&before.now)?;
+        let (_, then) = split(&before.id)?;
+        // Back first: the store takes no change of a mail on its way.
+        if now != then {
+            let withdrawn = match state.moves.remove(&before.now) {
+                Some(action) => self.withdraw(&state, &action)?,
+                None => false,
+            };
+            if !withdrawn {
+                self.enqueue(now, &PimdirAction::Move { seq, to: then.into() })?;
+            }
+        }
+        for flag in [SEEN, STARRED] {
+            state.update(&self.home, &self.previews)?;
+            // Not there yet when an exchange held the store: it comes back
+            // with the flags it left with.
+            let Ok((folder, mail)) = state.find(&before.id) else { break };
+            let on = if flag == SEEN { before.seen } else { before.starred };
+            self.set_flag(&folder.collection, mail, flag, on)?;
+        }
+        Ok(())
+    }
+
+    fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error> {
+        lock(&self.state).drafts.save(id, draft, Timestamp::now().as_second())
+    }
+
+    fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
+        let recipients = recipients(&draft.to)?;
+        // A draft first: nothing that follows can lose it.
+        let id = self.save_draft(id, draft.clone())?;
+        let (sent, source) = {
+            let state = self.state()?;
+            let sent = state.folder(Role::Sent).or(state.folder(Role::Inbox)).map(|folder| folder.collection.clone());
+            let sent = sent.ok_or_else(|| {
+                Error::Refused("La boîte n'a pas encore été reçue. Le mail est dans les brouillons.".into())
+            })?;
+            (sent, draft.answers.as_deref().and_then(|id| self.body(&state, id).ok()))
+        };
+        let message = self.compose(&draft, &recipients, source)?;
+        let mut queue = self.queue()?;
+        let submit = PimdirSubmit {
+            source: queue.performer(&sent, "mail.submit", None).map_err(told)?,
+            from: self.account.address.clone(),
+            rcpts: recipients,
+            subject: Some(draft.subject),
+            copy: (!self.account.files_sent).then(|| sent.as_str().into()),
+        };
+        let action = submit.to_action(queue.hash(&message)).map_err(|error| Error::Storage(error.to_string()))?;
+        let queued = queue.enqueue_with_body(&sent, &message, |_| action).map_err(told)?;
+        lock(&self.state).drafts.set_leaving(&id, Some(queued.handle.to_string()))
+    }
+
+    fn exchange(&self, whole: bool) -> Result<Exchange, Error> {
+        let _alone = lock(&self.exchange);
+        let neverest = &self.home.tools.neverest;
+        let scope = if whole { "--init" } else { "--intents-only" };
+        let answer = tools::call(neverest, &self.home.neverest_config(), &["sync", scope])?;
+        let exchange = self.settle()?;
+        if !matches!(answer.code, 0 | 3) {
+            let reason = answer.reason();
+            self.home.log("echange", &reason);
+            return match failure(&reason) {
+                Error::SignIn => Err(Error::SignIn),
+                // What was sent or refused is worth more than the failure.
+                _ if answer.code == INCOMPLETE && (exchange.sent > 0 || !exchange.refused.is_empty()) => Ok(exchange),
+                _ if answer.code == INCOMPLETE => Err(Error::Offline),
+                _ => Err(Error::Storage("La réception a échoué.".into())),
+            };
+        }
+        if whole {
+            let (blobs, hashes) = {
+                let state = self.state()?;
+                let Some(reader) = &state.reader else { return Ok(exchange) };
+                let mails = state.folders.iter().flat_map(|folder| &folder.mails);
+                (reader.blobs(), mails.filter_map(|mail| mail.object.clone()).collect())
+            };
+            self.previews.complete(&blobs, hashes)?;
+        }
+        Ok(exchange)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_people_to_write_to_are_read_or_refused() {
+        assert_eq!(
+            recipients("Léa <Lea@Studio.example>; b@c.example,").unwrap(),
+            ["lea@studio.example", "b@c.example"]
+        );
+        assert!(matches!(recipients(" , "), Err(Error::Refused(_))));
+        assert!(matches!(recipients("a@b.example, lea"), Err(Error::Refused(_))));
+    }
+
+    #[test]
+    fn an_answer_follows_its_conversation() {
+        let source = b"Message-ID: <c@x>\r\nReferences: <a@x>\r\n <b@x>\r\nSubject: x\r\n\r\nMessage-ID: <no@x>";
+        assert_eq!(thread_fields(source), "In-Reply-To: <c@x>\nReferences: <a@x>\n <b@x>\n <c@x>\n");
+        assert_eq!(thread_fields(b"Subject: x\r\n\r\nrien"), "");
+    }
+}

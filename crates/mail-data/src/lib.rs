@@ -1,8 +1,8 @@
 //! Ce que la fenêtre demande à une boîte mail, sans savoir d'où viennent les
-//! mails. `demo::Demo` y répond avec de faux mails ; le stockage local que lit
-//! Himalaya y répondra ensuite, sans changer les écrans.
+//! mails. `mail_store::Store` y répond avec une vraie boîte, `demo::Demo` avec de
+//! faux mails.
 pub mod demo;
-mod text;
+pub mod text;
 
 use std::{fmt, sync::Arc};
 
@@ -13,6 +13,7 @@ pub enum Role {
     Drafts,
     Sent,
     Archive,
+    Spam,
     Trash,
 }
 
@@ -70,6 +71,8 @@ pub struct Draft {
     pub to: String,
     pub subject: String,
     pub body: String,
+    /// The mail it answers.
+    pub answers: Option<String>,
 }
 
 impl Draft {
@@ -81,9 +84,9 @@ impl Draft {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     Folder(Role),
-    /// The starred ones of every folder but the trash.
+    /// The starred ones of every folder but the trash and the spam.
     Starred,
-    /// Every folder but the trash.
+    /// Every folder but the trash and the spam.
     Everywhere,
 }
 
@@ -108,6 +111,8 @@ pub enum Change {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Before {
     pub id: String,
+    /// Its id since the change: a mail moved may take another.
+    pub now: String,
     pub folder: Role,
     pub seen: bool,
     pub starred: bool,
@@ -117,6 +122,12 @@ pub struct Before {
 pub enum Error {
     /// The mail is no longer there.
     Missing,
+    /// The server cannot be reached.
+    Offline,
+    /// The server refuses the key of the account.
+    SignIn,
+    /// Not possible, and why.
+    Refused(String),
     Storage(String),
 }
 
@@ -124,12 +135,31 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Error::Missing => f.write_str("Ce mail n'existe plus."),
-            Error::Storage(why) => f.write_str(why),
+            Error::Offline => f.write_str("Le serveur ne répond pas. Vérifie ta connexion internet."),
+            Error::SignIn => f.write_str("Le serveur refuse cette adresse ou cette clé."),
+            Error::Refused(why) | Error::Storage(why) => f.write_str(why),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Error::Storage(error.to_string())
+    }
+}
+
+/// What an exchange with the server did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Exchange {
+    /// The mails that left.
+    pub sent: usize,
+    /// Those still to leave.
+    pub waiting: usize,
+    /// The subjects of those the server refused. They are drafts again.
+    pub refused: Vec<String>,
+}
 
 /// One account. These calls may read the disk: never on the interface's
 /// thread.
@@ -144,4 +174,10 @@ pub trait Mailbox: Send + Sync {
     fn undo(&self, before: Before) -> Result<(), Error>;
     /// Saves over the draft `id`, or a new one. Answers its id.
     fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error>;
+    /// Takes the mail to send, which was the draft `id`. It leaves at the
+    /// next exchange, even after a restart.
+    fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error>;
+    /// Sends what waits, and with `whole` brings the rest up to date. Long:
+    /// on a thread of its own, while the other calls go on.
+    fn exchange(&self, whole: bool) -> Result<Exchange, Error>;
 }
