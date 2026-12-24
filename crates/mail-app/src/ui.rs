@@ -19,10 +19,12 @@ pub const BACKGROUND: Color = gray(0);
 pub const CARD: Color = gray(12);
 pub const RAISED: Color = gray(26);
 pub const RAISED_MORE: Color = gray(42);
-/// Around each part of the window.
-pub const BORDER: Color = gray(255);
-/// Between the lines of a same part.
-pub const LINE: Color = gray(40);
+/// Between the lines of a list or of a form.
+pub const LINE: Color = gray(24);
+/// Between the parts of the window.
+pub const BORDER: Color = gray(44);
+/// Around what can be pressed or typed in, and what lies over the rest.
+pub const EDGE: Color = gray(64);
 pub const TEXT: Color = gray(237);
 pub const MUTED: Color = gray(165);
 pub const FAINT: Color = gray(125);
@@ -178,7 +180,7 @@ pub fn primary(symbol: Option<Icon>, label: &str) -> View {
 
 /// A button that stands back.
 pub fn quiet(symbol: Option<Icon>, label: &str) -> View {
-    tinted(worded(symbol, label).border_1().border_color(BORDER), fade(RAISED, 0.), RAISED)
+    tinted(worded(symbol, label).border_1().border_color(EDGE), fade(RAISED, 0.), RAISED)
 }
 
 /// A square button with an icon, named by its tooltip.
@@ -194,7 +196,7 @@ pub fn keys(label: &str) -> View {
         .shrink_0()
         .rounded(4.)
         .border_1()
-        .border_color(RAISED_MORE)
+        .border_color(BORDER)
         .text_size(11.)
         .line_height(17.)
         .text_color(MUTED)
@@ -243,7 +245,7 @@ pub fn dialog(
         .bg(BACKGROUND)
         .rounded(12.)
         .border_1()
-        .border_color(BORDER)
+        .border_color(EDGE)
         .overflow_hidden()
         .child(content.w_full().text_color(TEXT).font_family(SANS).text_size(14.))
 }

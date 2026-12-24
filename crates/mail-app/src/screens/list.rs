@@ -77,7 +77,7 @@ fn search_field(app: &App) -> View {
         .rounded(8.)
         .bg(CARD)
         .border_1()
-        .border_color(BORDER)
+        .border_color(EDGE)
         .child(icon(Icon::Search, 15., FAINT))
         .child(filling(field))
         .child(end.shrink_0())
@@ -99,7 +99,7 @@ fn title(app: &App) -> View {
         .border_1()
         .reactive_style(with!([on] move || match on() {
             true => Styles::new().bg(PRIMARY).border_color(PRIMARY).text_color(ON_PRIMARY),
-            false => Styles::new().border_color(BORDER).text_color(MUTED),
+            false => Styles::new().border_color(EDGE).text_color(MUTED),
         }))
         .pressed_when(on)
         .child(text("Non lus").text_size(12.).font_weight(500))
@@ -163,6 +163,12 @@ fn line(app: &App, mail: &Summary) -> View {
     let selected = with!([app, id] move || app.selected.with(|now| now.as_ref() == Some(&id)));
     let strong = if mail.seen { 400 } else { 600 };
     let found = app.runtime.untracked(|| app.listed()) == Place::Everywhere;
+    // The mail open is the one bright mark among the lines.
+    let mark = with!([selected] move || match selected() {
+        true => Styles::new().bg(PRIMARY),
+        false => Styles::new(),
+    });
+    let mark = div().absolute().left(0.).top(0.).w(2.).h(HEIGHT - 1.).reactive_style(mark);
     let dot = div().size(7., 7.).shrink_0().rounded(3.5).when(!mail.seen, |view| view.bg(PRIMARY));
     let top = row()
         .w_full()
@@ -209,6 +215,8 @@ fn line(app: &App, mail: &Summary) -> View {
             false => Styles::new(),
         }))
         .selected_when(selected)
+        .relative()
+        .child(mark)
         .child(dot)
         .child(filling(words))
         .on_click(with!([app] move || {

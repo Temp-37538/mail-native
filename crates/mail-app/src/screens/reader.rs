@@ -151,7 +151,7 @@ fn avatar(name: &str) -> View {
         .items_center()
         .justify_center()
         .border_1()
-        .border_color(BORDER)
+        .border_color(EDGE)
         .child(text(letters.to_uppercase()).text_size(13.).font_weight(600))
 }
 
@@ -165,7 +165,7 @@ fn attachments(files: &[Attachment]) -> View {
             .rounded(8.)
             .bg(CARD)
             .border_1()
-            .border_color(BORDER)
+            .border_color(EDGE)
             .child(icon(Icon::File, 17., MUTED))
             .child(text(file.name.clone()).text_size(13.))
             .child(text(weight(file.bytes)).text_size(12.).text_color(FAINT))

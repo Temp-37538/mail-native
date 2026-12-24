@@ -269,7 +269,7 @@ fn card(toasts: &Toasts, id: u64, cx: &mut Context) -> View {
         .rounded(8.)
         .bg(BACKGROUND)
         .border(BORDER_WIDTH)
-        .border_color(BORDER)
+        .border_color(EDGE)
         .shadow(BoxShadow {
             color: fade(SHADOW, 0.1),
             offset: Transform { x: 0., y: 4. },

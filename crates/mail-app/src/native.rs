@@ -1,14 +1,14 @@
 //! What zgx does not give of the window, asked of Windows itself. On the
 //! interface's thread, which owns the window.
 
-/// The window's own edge in white, as the borders inside it. Windows 11 only:
+/// The window's own edge, as those inside it (`ui::EDGE`). Windows 11 only:
 /// Windows 10 refuses, and keeps its edge.
 #[cfg(windows)]
 pub fn outline() {
     type Window = isize;
     /// `DWMWA_BORDER_COLOR`
     const BORDER_COLOR: u32 = 34;
-    const WHITE: u32 = 0x00ff_ffff;
+    const EDGE: u32 = 0x0040_4040;
 
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -29,7 +29,7 @@ pub fn outline() {
         // from a constant that outlives the call.
         unsafe {
             if IsWindowVisible(window) != 0 {
-                DwmSetWindowAttribute(window, BORDER_COLOR, &WHITE, 4);
+                DwmSetWindowAttribute(window, BORDER_COLOR, &EDGE, 4);
             }
         }
         1
