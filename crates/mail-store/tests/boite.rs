@@ -190,6 +190,14 @@ fn a_mailbox_from_end_to_end() {
         here.store.change(&mail.id, Change::Move(Role::Trash)).unwrap();
     }
     here.store.exchange(true).unwrap();
+    // How far each computer got, should the next wait fail.
+    for (name, trial) in [("ici", &here), ("ailleurs", &there)] {
+        trial.store.exchange(true).unwrap();
+        for role in [Role::Inbox, Role::Trash] {
+            let found = [&subject, &answer].map(|subject| trial.find(role, subject).is_some());
+            println!("{name}, {role:?} : {found:?}");
+        }
+    }
     there.wait_for(Role::Trash, &subject);
     // It may take one more exchange, never the mail staying for good.
     for exchanges in 0.. {
