@@ -5,7 +5,7 @@
 ## Étape 1 : prouver la base
 
 - Répétition sur un faux serveur mail (IMAP et SMTP) : réussie sous Linux, et avec les exe Windows sous Wine, coffre compris. Pas encore sur un vrai Windows.
-- Le workflow `Base` la refait sous Linux et Windows. Le 24 décembre, GitHub a refusé de le lancer : paiement du compte en échec ou limite de dépense atteinte.
+- Le workflow `Base` la refait sous Linux et Windows. Une étiquette `essai-*` publie en plus le dossier d'essai en préversion sur GitHub.
 - Reste à faire par le propriétaire : l'essai sur une boîte Gmail d'essai, avec `essai.exe`. Puis le même avec Outlook.
 - La répétition ne couvre ni l'API de Gmail, ni la connexion Google : seul l'essai réel les prouve.
 
