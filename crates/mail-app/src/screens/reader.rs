@@ -11,11 +11,15 @@ const COLUMN: f32 = 720.;
 pub fn reader(app: &App) -> View {
     filling(
         switch(
-            with!([app] move || app.message.get()),
-            with!([app] move |message, cx| match message {
+            with!([app] move || {
+                let message = app.message.get();
+                let place = message.is_none().then(|| app.place.get());
+                (message, place)
+            }),
+            with!([app] move |(message, place), cx| match message {
                 Some(message) => open(&app, &message, cx),
                 None => {
-                    let place = app.runtime.untracked(|| app.place.get());
+                    let place = place.unwrap_or(Place::Everywhere);
                     empty(place_icon(place), "Aucun mail ouvert", "Les flèches ↑ et ↓ parcourent la liste.")
                 }
             }),

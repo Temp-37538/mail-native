@@ -14,6 +14,10 @@
 - Essai réel réussi le 24 décembre, par internet, sur l'adresse AgentMail réservée à Claude (`essai imap`, depuis un vrai Windows) : synchro, lecture et recherche serveurs coupés, envoi mis en file, parti une seule fois et reçu. Le workflow le refait à chaque changement du code, avec le secret `AGENTMAIL_CLE`.
 - AgentMail ne garde pas les brouillons par IMAP : ils n'y sont pas essayés. Il refuse aussi la recherche par date (`SENTSINCE`) : pas de `mail.filter.since` avec lui.
 
+## Plusieurs comptes
+
+- L'appli en connecte plusieurs, avec une boîte commune et la barre de gauche de Spark. Essayé sur le faux Gmail et le faux Outlook ensemble, et en repartant d'un compte Outlook connecté avec la version d'avant : à confirmer par le propriétaire. Voir `crates/mail-app/README.md`.
+
 ## Le code
 
 - `crates/coffre` : lit et enregistre les jetons dans le coffre de Windows. Ortie l'appelle (`coffre lire <nom>`, `coffre ecrire <nom>`). Une entrée du coffre est limitée à 2560 octets : les secrets y sont découpés.

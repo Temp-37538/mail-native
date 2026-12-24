@@ -1,16 +1,30 @@
 # La fenêtre
 
-Au 24 décembre 2026 : un seul exe, connecté à Gmail ou à Outlook. Rien n'a encore été essayé avec un vrai compte Gmail ou Outlook : seulement avec les faux Gmail et Microsoft de `outils`. Lire, chercher, écrire, répondre, envoyer, suivre, archiver, mettre à la corbeille, annuler.
+Au 24 décembre 2026 : un seul exe, connecté à plusieurs boîtes Gmail et Outlook à la fois. Rien n'a encore été essayé avec un vrai compte Gmail ou Outlook : seulement avec les faux Gmail et Microsoft de `outils`. Lire, chercher, écrire, répondre, envoyer, suivre, archiver, mettre à la corbeille, annuler.
 
 ## Le code
 
-- `crates/mail-data` : ce que la fenêtre demande à une boîte mail (`Mailbox`), et une boîte fictive (`demo`, avec la variable `MAIL_DEMO`). Aucune dépendance.
+- `crates/mail-data` : ce que la fenêtre demande à une boîte mail (`Mailbox`), plusieurs comptes vus ensemble (`Accounts`), et trois boîtes fictives (`demo`, avec la variable `MAIL_DEMO`). Aucune dépendance.
 - `crates/mail-store` : la vraie réponse à `Mailbox`. Elle lit le stockage local de Neverest, y met les actions en attente et lance Neverest, seul à parler au serveur. L'accès va dans le coffre de Windows. `google.rs` et `microsoft.rs` ont ce qui est propre à chacun, `ortie.rs` la connexion par le navigateur, pour Microsoft, et `moves.rs` les déplacements de Gmail. Les boîtes à mot de passe (AgentMail) ne servent qu'aux essais : aucun écran n'en demande.
 - `crates/mail-app` : l'interface zgx. `session.rs` passe de l'écran de connexion aux mails, `carried.rs` déballe Neverest, Himalaya et Ortie, emportés dans l'exe.
 
 Pour Gmail, Neverest et Himalaya lisent le mot de passe dans le coffre. Pour Outlook, Neverest demande un jeton à Ortie, qui lit et écrit le coffre en appelant l'exe lui-même : `Mail.exe coffre lire <nom>` et `ecrire <nom>`.
 
 Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.json`, `deplacements.json`, `compte.json` (l'adresse, jamais l'accès) et `journal-*.txt`, la dernière erreur de chaque sorte.
+
+## Plusieurs comptes
+
+- Le premier compte reste dans `%LOCALAPPDATA%\mail-native`, où il était quand il n'y en avait qu'un. Les suivants ont chacun leur dossier, `comptes\2`, `comptes\3`…, avec leurs configurations, leur stockage, leurs brouillons et leur entrée du coffre (`compte-2`…). `mail_store::Homes` les trouve.
+- Rien n'est partagé entre comptes : une panne, un verrou ou un mot de passe refusé ne concerne que le sien. Chacun a son propre fil d'échange (`app::Line`). Redonner un accès (`Store::renew`) garde l'ancien si le nouveau est refusé.
+- Un mail est désigné par `MailId` : le numéro du compte et son id dans ce compte.
+- Une réponse part toujours de l'adresse qui a le mail. Un nouveau mail, un transfert ou un brouillon peut changer d'adresse.
+- Agents : `himalaya-comptes.toml` donne tous les comptes, chacun sous son adresse (`-a adresse`). `himalaya.toml` ne donne que le premier.
+
+## La barre de gauche
+
+- Le modèle est Spark, sur une capture du propriétaire. **N'ajouter aucune catégorie sans le lui dire avant.** Il a écarté « Activité de l'agent », « Agents IA » et « Liens partagés ».
+- Archives et Suivis ne sont pas sur sa capture : ils sont dans « Plus ». Un dossier de « Plus » qu'on ouvre passe dans « Récents ». `barre.txt` retient ce qui est déplié et les récents.
+- « Bloqué » est propre à ce PC : les adresses bloquées sont dans `bloques.txt`, et leurs mails de la réception s'affichent à part. Rien ne bouge sur le serveur.
 
 ## Gmail
 
@@ -33,7 +47,6 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 
 ## Reste à faire
 
-- plusieurs comptes ;
 - les mails HTML (WebView2, JavaScript coupé, images distantes bloquées) : leur texte seul s'affiche ;
 - les pièces jointes : elles s'affichent, mais ne s'ouvrent pas et ne s'ajoutent pas ;
 - les dossiers propres au compte : `Role` n'a que les six habituels ;
@@ -54,7 +67,8 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - `cargo test -p mail-app -p mail-data -p mail-store`, `cargo clippy -p mail-app -p mail-data -p mail-store --all-targets -- -D warnings`, `cargo fmt`.
 - Sous Linux sans écran : `libdbus-1-dev`, `xvfb`, `openbox`, `xdotool`, `libxkbcommon-x11-0`. Lancer dans `dbus-run-session` avec `ZGX_RENDERER=gpu`.
 - Sans vrai compte : `node outils/faux-google/serveur.mjs <dossier>` (adresse et mot de passe en tête du fichier), et ouvrir l'appli avec `MAIL_GOOGLE=<dossier>`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger).
-- Pour Outlook : `node outils/faux-microsoft/serveur.mjs <dossier> <greenmail.jar>`, puis `MAIL_MICROSOFT=<dossier>`. `moi@boite.example` marche, `neuf@` ne peut pas envoyer, `ferme@` a IMAP coupé.
+- Les deux faux services peuvent tourner ensemble, pour essayer deux comptes. Leur `moi@boite.example` est la même adresse : prendre `pro@boite.example` pour Outlook.
+- Pour Outlook : `node outils/faux-microsoft/serveur.mjs <dossier> <greenmail.jar>`, puis `MAIL_MICROSOFT=<dossier>`. `moi@boite.example` et `pro@` marchent, `neuf@` ne peut pas envoyer, `ferme@` a IMAP coupé.
 - Workflow **Boite** : `mail-store` sous Windows, sur un faux serveur, sur les faux Gmail et Microsoft, puis sur l'adresse AgentMail d'essai.
 - Workflow **Interface** : construit l'exe, l'ouvre sous Windows sur le faux Gmail, se connecte, répond, archive à la souris, photographie, puis remplace les fichiers de la préversion `maquette` (`Mail.exe` et les captures).
 - L'exe sans GitHub, depuis Linux : `mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, puis `MAIL_OUTILS_GZ=<dossier des .gz> cargo build --release --locked -p mail-app --target x86_64-pc-windows-gnu`.
