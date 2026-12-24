@@ -4,7 +4,8 @@
 
 ## Étape 1 : prouver la base
 
-- Répétition sur un faux serveur mail (IMAP et SMTP) : réussie sous Linux ; le workflow `Base` la refait sous Linux et Windows à chaque changement.
+- Répétition sur un faux serveur mail (IMAP et SMTP) : réussie sous Linux, et avec les exe Windows sous Wine, coffre compris. Pas encore sur un vrai Windows.
+- Le workflow `Base` la refait sous Linux et Windows. Le 24 décembre, GitHub a refusé de le lancer : paiement du compte en échec ou limite de dépense atteinte.
 - Reste à faire par le propriétaire : l'essai sur une boîte Gmail d'essai, avec `essai.exe`. Puis le même avec Outlook.
 - La répétition ne couvre ni l'API de Gmail, ni la connexion Google : seul l'essai réel les prouve.
 
@@ -16,10 +17,12 @@
 
 Répéter sous Linux : `outils/telecharger.sh linux paquet`, `cargo build -p essai`, copier `target/debug/essai` dans `paquet/`, puis `paquet/essai repetition paquet/greenmail.jar` (il faut Java).
 
+Construire les exe Windows sous Linux : `gcc-mingw-w64-x86-64`, puis `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc cargo build --release --locked --target x86_64-pc-windows-gnu`.
+
 ## Appris
 
 - Himalaya, sur le stockage local, n'ouvre aucun réseau et n'a besoin d'aucun secret. Son serveur MCP est en lecture seule sans `--allow-write` ni `--allow-send`.
 - Un brouillon mis en file n'est listé qu'après `neverest sync --queue-only`, qui marche sans réseau. Un envoi attend un vrai `neverest sync`, ou `--intents-only`.
 - Une synchro sans réseau sort avec le code 4 et garde la file intacte.
 - `himalaya message compose --save` marque le brouillon comme lu, sans le drapeau `\Draft` d'IMAP. À poser soi-même depuis l'appli, sauf sur Gmail où le libellé suffit.
-- Neverest supprime sur le serveur par défaut : `item.delete = false` pour les essais. `item.create` doit alors être écrit aussi.
+- Pour qu'un essai ne supprime rien sur le serveur : `item.delete = false`. `item.create` doit alors être écrit aussi, sinon Neverest refuse la configuration.

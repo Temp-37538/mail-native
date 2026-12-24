@@ -148,14 +148,15 @@ impl Store for SystemStore {
             };
         }
         // SAFETY: on success `found` holds `count` credentials whose names end
-        // in NUL; they are copied before the one call that frees them all.
+        // in NUL; they are copied before the one call that frees them all. Wine
+        // does not align the credentials, hence `read_unaligned`.
         let names = unsafe {
             let names = std::slice::from_raw_parts(found, count as usize)
                 .iter()
                 .map(|credential| {
-                    let start = (**credential).TargetName;
-                    let length = (0..).take_while(|&i| *start.add(i) != 0).count();
-                    String::from_utf16_lossy(std::slice::from_raw_parts(start, length))
+                    let start = (&raw const (**credential).TargetName).read_unaligned();
+                    let units = (0..).map(|i| start.add(i).read_unaligned()).take_while(|&unit| unit != 0);
+                    String::from_utf16_lossy(&units.collect::<Vec<_>>())
                 })
                 .collect::<Vec<_>>();
             CredFree(found.cast());
