@@ -69,6 +69,42 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # L'essai réel, par internet, sur l'adresse AgentMail réservée à Claude. Il lui
+  # faut le secret AGENTMAIL_CLE ; sans lui, il ne fait rien.
+  agentmail:
+    if: github.ref_type == 'branch'
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      CLE: ${{ secrets.AGENTMAIL_CLE }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: env.CLE == ''
+        run: echo "::notice::Le secret AGENTMAIL_CLE manque, l'essai réel n'a pas eu lieu."
+      - if: env.CLE != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: essai-mail
+          path: essai-mail
+      - if: env.CLE != ''
+        name: Run over a real mailbox
+        run: |
+          set -euo pipefail
+          # L'adresse n'est pas dans le dépôt, qui est public. En-tête par
+          # l'entrée standard : la clé n'est sur aucune ligne de commande.
+          boites=$(printf 'Authorization: Bearer %s' "$CLE" | curl -fsS -H @- https://api.agentmail.to/v0/inboxes)
+          if [ "$(jq '.inboxes | length' <<< "$boites")" != 1 ]; then
+            echo "::error::Une seule boîte est attendue sur ce compte AgentMail."
+            exit 1
+          fi
+          adresse=$(jq -r '.inboxes[0] | .email // .inbox_id' <<< "$boites" | tr -d '\r')
+          echo "::add-mask::$adresse"
+          ESSAI_ADRESSE=$adresse ESSAI_MOT_DE_PASSE=$CLE \
+            essai-mail/essai.exe imap imaps://imap.agentmail.to:993 smtps://smtp.agentmail.to:465
+
   publish:
     if: github.ref_type == 'tag'
     needs: [linux, windows]
@@ -86,6 +122,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" essai-mail.zip --repo "$GITHUB_REPOSITORY" --clobber
+            exit
+          fi
           gh release create "$GITHUB_REF_NAME" essai-mail.zip --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "Outil d'essai de la base mail ($GITHUB_REF_NAME)" \
             --notes "Pas encore l'appli : un outil qui vérifie, sur une boîte Gmail d'essai, que la base fonctionne. Télécharger essai-mail.zip, le décompresser, lire LISEZMOI.txt."

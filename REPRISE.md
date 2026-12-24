@@ -9,6 +9,8 @@
 - Reste à faire par le propriétaire : l'essai sur une boîte Gmail d'essai, avec `essai.exe`. Puis le même avec Outlook.
 - La répétition ne couvre ni l'API de Gmail, ni la connexion Google : seul l'essai réel les prouve.
 
+- `essai imap` refait le parcours sur une vraie boîte IMAP, sans personne : le workflow s'en sert avec l'adresse AgentMail réservée à Claude, dès que le secret `AGENTMAIL_CLE` existe dans le dépôt. AgentMail ne garde pas les brouillons par IMAP : ils n'y sont pas essayés.
+
 ## Le code
 
 - `crates/coffre` : lit et enregistre les jetons dans le coffre de Windows. Ortie l'appelle (`coffre lire <nom>`, `coffre ecrire <nom>`). Une entrée du coffre est limitée à 2560 octets : les secrets y sont découpés.

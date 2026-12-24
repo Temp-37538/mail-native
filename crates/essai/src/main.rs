@@ -3,6 +3,7 @@
 //! Le même parcours sert à la répétition, sur un faux serveur mail de cette
 //! machine, et à l'essai réel, sur une boîte Gmail d'essai.
 mod account;
+mod imap;
 mod rehearsal;
 mod run;
 mod tools;
@@ -22,7 +23,10 @@ fn main() -> ExitCode {
         [] => (gmail(), true),
         ["effacer"] => (Gmail::erase(), true),
         ["repetition", jar] => (rehearsal::start(jar).and_then(|account| run::all(&account)), false),
-        _ => (Err("usage : essai [effacer | repetition <greenmail.jar>]".into()), false),
+        ["imap", imap, smtp] => (imap::open(imap, smtp).and_then(|account| run::all(&account)), false),
+        _ => {
+            (Err("usage : essai [effacer | repetition <greenmail.jar> | imap <serveur> <serveur smtp>]".into()), false)
+        }
     };
     let code = match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -63,5 +67,5 @@ pub fn ask(question: &str) -> Result<String> {
 }
 
 pub fn agree(account: &impl Account, question: &str) -> Result<bool> {
-    Ok(account.is_rehearsal() || ask(question)?.eq_ignore_ascii_case("oui"))
+    Ok(account.is_automatic() || ask(question)?.eq_ignore_ascii_case("oui"))
 }

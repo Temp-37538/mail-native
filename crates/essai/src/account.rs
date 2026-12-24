@@ -17,13 +17,20 @@ pub const NAME: &str = "essai";
 const SECRET: &str = "gmail-essai";
 
 pub trait Account {
-    fn is_rehearsal(&self) -> bool;
+    /// Whether the run goes without asking anything.
+    fn is_automatic(&self) -> bool;
     fn address(&self) -> &str;
     fn folder(&self) -> &Path;
+    /// Whether to ask Neverest for the copy in the sent mailbox. A server may
+    /// file it itself.
+    fn asks_for_copy(&self) -> bool {
+        true
+    }
     /// Where the report goes.
     fn report(&self) -> PathBuf;
-    /// The mailbox of the drafts, as the server names it.
-    fn drafts(&self) -> &str;
+    /// The mailbox of the drafts, as the server names it. None where the
+    /// server keeps no draft it is given.
+    fn drafts(&self) -> Option<&str>;
     /// The mailbox of the sent messages, as the server names it.
     fn sent(&self) -> &str;
     fn cut_network(&self) -> Result<()>;
@@ -148,7 +155,7 @@ fn is_online() -> bool {
 }
 
 impl Account for Gmail {
-    fn is_rehearsal(&self) -> bool {
+    fn is_automatic(&self) -> bool {
         false
     }
     fn address(&self) -> &str {
@@ -160,8 +167,8 @@ impl Account for Gmail {
     fn report(&self) -> PathBuf {
         self.folder.join("rapport.txt")
     }
-    fn drafts(&self) -> &str {
-        "DRAFT"
+    fn drafts(&self) -> Option<&str> {
+        Some("DRAFT")
     }
     fn sent(&self) -> &str {
         "SENT"

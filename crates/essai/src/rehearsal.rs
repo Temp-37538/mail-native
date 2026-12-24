@@ -202,7 +202,7 @@ impl Rehearsal {
 }
 
 impl Account for Rehearsal {
-    fn is_rehearsal(&self) -> bool {
+    fn is_automatic(&self) -> bool {
         true
     }
     fn address(&self) -> &str {
@@ -214,8 +214,8 @@ impl Account for Rehearsal {
     fn report(&self) -> PathBuf {
         PathBuf::from("rapport-repetition.txt")
     }
-    fn drafts(&self) -> &str {
-        "Drafts"
+    fn drafts(&self) -> Option<&str> {
+        Some("Drafts")
     }
     fn sent(&self) -> &str {
         "Sent"

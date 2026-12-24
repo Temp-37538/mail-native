@@ -29,9 +29,11 @@ pub fn all(account: &impl Account) -> Result<()> {
     if let Err(error) = &outcome {
         writeln!(report, "ARRÊT : {error}")?;
     }
-    // The report is made to be sent: it names nobody.
-    fs::write(account.report(), report.replace(account.address(), "<adresse>"))?;
-    outcome?;
+    // The report is made to be sent, and the screen to be photographed: neither
+    // names anybody.
+    let hide = |text: &str| text.replace(account.address(), "<adresse>");
+    fs::write(account.report(), hide(&report))?;
+    outcome.map_err(|error| hide(&error.to_string()))?;
     println!("\nTout est bon. Rapport, sans adresse ni contenu de mail :\n{}", account.report().display());
     Ok(())
 }
@@ -67,7 +69,6 @@ fn steps(account: &impl Account, report: &mut String) -> Result<()> {
         neverest(&["sync", "--init"])?.success()?;
         Ok(format!("{} mails dans la boîte de réception", inbox(&himalaya)?.len()))
     })?;
-    let drafts = local_mailbox(&himalaya, account.drafts())?;
     let sent_box = local_mailbox(&himalaya, account.sent())?;
 
     account.cut_network()?;
@@ -92,14 +93,20 @@ fn steps(account: &impl Account, report: &mut String) -> Result<()> {
         }
         Err("aucun mail récent n'a de texte à chercher : envoie un mail simple à cette boîte et recommence".into())
     })?;
-    step(report, "Réseau coupé : brouillon", || {
-        compose(&himalaya, account, &draft, &["--save", &drafts])?;
-        neverest(&["sync", "--queue-only"])?.success()?;
-        expect_one(&himalaya, &drafts, &draft)?;
-        Ok("enregistré et visible".into())
-    })?;
+    if let Some(drafts) = account.drafts() {
+        step(report, "Réseau coupé : brouillon", || {
+            let drafts = local_mailbox(&himalaya, drafts)?;
+            compose(&himalaya, account, &draft, &["--save", &drafts])?;
+            neverest(&["sync", "--queue-only"])?.success()?;
+            expect_one(&himalaya, &drafts, &draft)?;
+            Ok("enregistré et visible".into())
+        })?;
+    } else {
+        writeln!(report, "Brouillon : pas essayé, ce serveur n'en garde pas")?;
+    }
     step(report, "Réseau coupé : envoi mis en attente", || {
-        compose(&himalaya, account, &sent, &["--send", "--save", &sent_box])?;
+        let copy = if account.asks_for_copy() { vec!["--save", &*sent_box] } else { vec!["--no-save"] };
+        compose(&himalaya, account, &sent, &[&["--send"], &copy[..]].concat())?;
         // A failed sync must not lose it.
         let code = neverest(&["sync"])?.code;
         let queue = himalaya(&["pimdir", "queue", "list"])?.success()?;
@@ -125,11 +132,13 @@ fn steps(account: &impl Account, report: &mut String) -> Result<()> {
         submitted += self::submitted(&neverest(&["sync"])?)?;
         if submitted == 1 { Ok("envoyé une fois, et reçu".into()) } else { Err(format!("{submitted} envois").into()) }
     })?;
-    step(report, "Sur le serveur : un brouillon et un envoi", || {
+    step(report, "Sur le serveur : ni perte ni double", || {
         let server = |arguments: &[&str]| tools::call("himalaya", &account.config("serveur"), arguments);
-        expect_one(&server, account.drafts(), &draft)?;
+        if let Some(drafts) = account.drafts() {
+            expect_one(&server, drafts, &draft)?;
+        }
         expect_one(&server, "INBOX", &sent)?;
-        Ok("un de chaque, sans double".into())
+        Ok("chaque mail y est une fois".into())
     })?;
     step(report, "Agents : lecture seule", || {
         let tools = tools::mcp_tools(&local)?;
