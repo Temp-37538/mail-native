@@ -42,7 +42,7 @@ pub fn dialog(app: &App) -> View {
             .mb(8.)
             .items_center()
             .child(filling(text("Raccourcis clavier").text_size(15.).font_weight(600)))
-            .child(icon_button(icon(Icon::X, 16., MUTED), "Fermer", "Fermer (Échap)").on_click(close.clone()));
+            .child(icon_button(icon(Icon::X, 16., MUTED), "Fermer", "Fermer (Échap)", close.clone()));
         let content = column().p(20.).items_stretch().child(title).children(SHORTCUTS.map(line));
         ui::dialog("Raccourcis clavier", 460., cx, with!([app] move || app.help.get()), close, content)
     })

@@ -47,6 +47,7 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
 - Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes, `BORDER` entre les parties, `EDGE` autour des boutons, des champs et des dialogues). Le blanc est réservé au texte, au mail ouvert, aux non lus et au bouton principal. Des bordures blanches ont été essayées et jugées trop fortes. Sous Windows 11, `native.rs` donne la même couleur au bord de la fenêtre.
 - Les pièges de zgx sont dans `REPRISE.md` d'`iptv-native`.
+- Dans zgx, `.tooltip` se met en dernier : un clic ajouté après va à l'info-bulle, et le bouton ne fait rien à la souris. `icon_button` prend donc son clic en paramètre. Essayer aussi à la souris, pas seulement au clavier.
 
 ## Vérifier son travail
 
@@ -55,5 +56,5 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - Sans vrai compte : `node outils/faux-google/serveur.mjs <dossier>` (adresse et mot de passe en tête du fichier), et ouvrir l'appli avec `MAIL_GOOGLE=<dossier>`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger).
 - Pour Outlook : `node outils/faux-microsoft/serveur.mjs <dossier> <greenmail.jar>`, puis `MAIL_MICROSOFT=<dossier>`. `moi@boite.example` marche, `neuf@` ne peut pas envoyer, `ferme@` a IMAP coupé.
 - Workflow **Boite** : `mail-store` sous Windows, sur un faux serveur, sur les faux Gmail et Microsoft, puis sur l'adresse AgentMail d'essai.
-- Workflow **Interface** : construit l'exe, l'ouvre sous Windows sur le faux Gmail, se connecte, répond, photographie, puis remplace les fichiers de la préversion `maquette` (`Mail.exe` et les captures).
+- Workflow **Interface** : construit l'exe, l'ouvre sous Windows sur le faux Gmail, se connecte, répond, archive à la souris, photographie, puis remplace les fichiers de la préversion `maquette` (`Mail.exe` et les captures).
 - L'exe sans GitHub, depuis Linux : `mingw-w64`, `rustup target add x86_64-pc-windows-gnu`, puis `MAIL_OUTILS_GZ=<dossier des .gz> cargo build --release --locked -p mail-app --target x86_64-pc-windows-gnu`.

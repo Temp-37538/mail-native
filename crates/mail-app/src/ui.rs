@@ -184,10 +184,11 @@ pub fn quiet(symbol: Option<Icon>, label: &str) -> View {
     tinted(worded(symbol, label).border_1().border_color(EDGE), fade(RAISED, 0.), RAISED)
 }
 
-/// A square button with an icon, named by its tooltip.
-pub fn icon_button(symbol: View, label: &str, hint: &str) -> View {
+/// A square button with an icon, named by its tooltip. Its click is given here:
+/// what is added after a tooltip goes to the tooltip, not to the button.
+pub fn icon_button(symbol: View, label: &str, hint: &str, click: impl FnMut() + 'static) -> View {
     let view = plain(label).size(32., 32.).shrink_0().rounded(8.).items_center().justify_center().child(symbol);
-    tinted(view, fade(RAISED, 0.), RAISED).tooltip(hint)
+    tinted(view, fade(RAISED, 0.), RAISED).on_click(click).tooltip(hint)
 }
 
 /// The keys of a shortcut.
@@ -281,5 +282,34 @@ mod tests {
             drawing(symbol, false);
             drawing(symbol, true);
         }
+    }
+
+    #[test]
+    fn a_button_with_a_tooltip_hears_the_mouse() {
+        use std::cell::Cell;
+        use zgx::{
+            compose::TaskRunner,
+            frame::FrameClock,
+            input::{InputEvent, PointerButton},
+            task::LocalExecutor,
+            widgets::Ui,
+        };
+        let clicks = Rc::new(Cell::new(0));
+        let click = with!([clicks] move || clicks.set(clicks.get() + 1));
+        let mut ui = Ui::new(100., 100.);
+        let tasks = TaskRunner::from_executor(Rc::new(RefCell::new(LocalExecutor::new())));
+        let button = icon_button(div().size(17., 17.), "Archiver", "Archiver (E)", click);
+        ui.mount(provide(tasks, provide(FrameClock::new(), button)));
+        ui.prepare_frame();
+        let (x, y, button) = (16., 16., PointerButton::Primary);
+        for event in [
+            InputEvent::PointerMove { x, y },
+            InputEvent::PointerDown { x, y, button },
+            InputEvent::PointerUp { x, y, button },
+        ] {
+            ui.dispatch(event);
+            ui.prepare_frame();
+        }
+        assert_eq!(clicks.get(), 1);
     }
 }

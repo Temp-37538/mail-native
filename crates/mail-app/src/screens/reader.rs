@@ -79,11 +79,11 @@ fn toolbar(app: &App, is_draft: bool) -> View {
                 true => (Icon::Back, "Remettre en réception", "Remettre en réception (E)"),
                 false => (Icon::Archive, "Archiver", "Archiver (E)"),
             };
-            Some(icon_button(icon(symbol, 17., MUTED), label, hint).on_click(with!([app] move || app.archive())))
+            Some(icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.archive())))
         }),
     );
-    let delete = icon_button(icon(Icon::Trash, 17., MUTED), "Supprimer", "Supprimer (Suppr)")
-        .on_click(with!([app] move || app.delete()));
+    let delete =
+        icon_button(icon(Icon::Trash, 17., MUTED), "Supprimer", "Supprimer (Suppr)", with!([app] move || app.delete()));
     let seen = switch(
         with!([app] move || app.current().is_none_or(|mail| mail.seen)),
         with!([app] move |seen, _| {
@@ -91,7 +91,7 @@ fn toolbar(app: &App, is_draft: bool) -> View {
                 true => (Icon::Mail, "Marquer comme non lu", "Marquer comme non lu (U)"),
                 false => (Icon::MailOpen, "Marquer comme lu", "Marquer comme lu (U)"),
             };
-            icon_button(icon(symbol, 17., MUTED), label, hint).on_click(with!([app] move || app.toggle_seen()))
+            icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.toggle_seen()))
         }),
     );
     let star = switch(
@@ -101,10 +101,9 @@ fn toolbar(app: &App, is_draft: bool) -> View {
                 true => (icon_filled(Icon::Star, 17., TEXT), "Ne plus suivre", "Ne plus suivre (S)"),
                 false => (icon(Icon::Star, 17., MUTED), "Suivre", "Suivre (S)"),
             };
-            icon_button(symbol, label, hint).on_click(with!([app] move || app.toggle_star()))
+            icon_button(symbol, label, hint, with!([app] move || app.toggle_star()))
         }),
     );
-    let answer = |symbol, label, hint| icon_button(icon(symbol, 17., MUTED), label, hint);
     row()
         .w_full()
         .h(48.)
@@ -120,10 +119,10 @@ fn toolbar(app: &App, is_draft: bool) -> View {
         .child(star)
         .child(div().flex_grow(1.))
         .when(!is_draft, |view| {
-            view.child(answer(Icon::Reply, "Répondre", "Répondre (R)").on_click(with!([app] move || app.reply())))
-                .child(
-                    answer(Icon::Forward, "Transférer", "Transférer (F)").on_click(with!([app] move || app.forward())),
-                )
+            let reply = with!([app] move || app.reply());
+            let forward = with!([app] move || app.forward());
+            view.child(icon_button(icon(Icon::Reply, 17., MUTED), "Répondre", "Répondre (R)", reply))
+                .child(icon_button(icon(Icon::Forward, 17., MUTED), "Transférer", "Transférer (F)", forward))
         })
 }
 

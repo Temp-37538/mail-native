@@ -118,11 +118,12 @@ fn state(app: &App) -> View {
         .pl(10.)
         .items_center()
         .child(filling(text_signal(words).text_size(12.).text_color(FAINT)))
-        .child(
-            icon_button(icon(Icon::Refresh, 13., MUTED), "Recevoir", "Recevoir les nouveaux mails (F5)")
-                .size(24., 24.)
-                .on_click(with!([app] move || app.exchange(true))),
-        )
+        .child(icon_button(
+            icon(Icon::Refresh, 13., MUTED),
+            "Recevoir",
+            "Recevoir les nouveaux mails (F5)",
+            with!([app] move || app.exchange(true)),
+        ))
 }
 
 /// The folders every mailbox has, and of the others those of this one.
