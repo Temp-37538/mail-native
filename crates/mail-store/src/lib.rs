@@ -10,12 +10,14 @@ mod microsoft;
 mod moves;
 mod ortie;
 mod previews;
+pub mod rights;
 mod store;
 mod tools;
 pub mod vault;
 
 pub use account::Account;
 pub use homes::Homes;
+pub use rights::{Right, Rights};
 pub use store::Store;
 pub use tools::Tools;
 
