@@ -341,8 +341,8 @@ jobs:
   # avant fusion, /releases/download/essai/Mail-essai.exe
   publier:
     needs: windows
-    # Chacune sa version publiee : l'essai ne remplace jamais l'exe du proprietaire.
-    if: github.event_name == 'push' && contains(fromJSON('["temp/project-thread-jpl2bf", "temp/project-thread-gnii5f"]'), github.ref_name)
+    # L'exe du proprietaire vient de main ; l'essai, publie a part, ne le remplace jamais.
+    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-gnii5f"]'), github.ref_name)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -351,7 +351,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       VERSION: 0.1.${{ github.run_number }}
-      TAG: ${{ github.ref_name == 'temp/project-thread-jpl2bf' && 'maquette' || 'essai' }}
+      TAG: ${{ github.ref_name == 'main' && 'maquette' || 'essai' }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
