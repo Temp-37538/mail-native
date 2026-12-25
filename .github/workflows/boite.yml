@@ -46,7 +46,11 @@ jobs:
         run: |
           java -Dgreenmail.setup.test.all -Dgreenmail.hostname=127.0.0.1 -Dgreenmail.users.login=email \
             -Dgreenmail.users=moi:cle@boite.example -jar paquet/greenmail.jar > greenmail.log 2>&1 &
-          for _ in $(seq 60); do curl -s telnet://127.0.0.1:3143 -m 1 < /dev/null | grep -q OK && break; sleep 1; done
+          # Pas curl telnet : sous Windows il ne voit jamais la reponse, et attendait 2 minutes.
+          for _ in $(seq 60); do
+            (read -r -t 2 hello < /dev/tcp/127.0.0.1/3143 && [[ $hello == *OK* ]]) 2> /dev/null && break
+            sleep 1
+          done
           cargo test --locked -p mail-store --test boite creates_folders -- --ignored --nocapture
           cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture
       - name: Over a fake Gmail
