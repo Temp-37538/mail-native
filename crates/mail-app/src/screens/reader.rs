@@ -208,7 +208,13 @@ fn people(app: &App, message: &Message) -> View {
         .items_center()
         .child(text(message.from.name.clone()).text_size(14.).font_weight(600).shrink_0())
         .child(filling(text(message.from.address.clone()).text_size(13.).text_color(FAINT).truncate()))
-        .child(text(clock::long(message.date)).text_size(12.5).text_color(FAINT).shrink_0());
+        .child(
+            text(clock::medium(message.date))
+                .text_size(12.5)
+                .text_color(FAINT)
+                .shrink_0()
+                .tooltip(clock::long(message.date)),
+        );
     let to = if message.to.trim().is_empty() { "Sans destinataire".into() } else { format!("À {}", message.to) };
     let account = app.line(message.id.account).filter(|_| app.several());
     column().w_full().pt(16.).pb(26.).gap(5.).items_stretch().child(name).child(
