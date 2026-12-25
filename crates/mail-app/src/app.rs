@@ -177,6 +177,13 @@ impl Writing {
         Draft { to, subject, body, answers: self.start.answers.clone() }
     }
 
+    /// What is to be kept of it, if anything was typed.
+    fn changed(&self) -> Option<Draft> {
+        let draft = self.draft();
+        let moved = self.id.as_ref().is_some_and(|id| id.account != self.from.get_untracked());
+        ((moved || draft != self.start) && !draft.is_empty()).then_some(draft)
+    }
+
     /// Where typing starts in the text: above the mail answered, after the
     /// draft continued.
     pub fn caret(&self) -> usize {
@@ -954,6 +961,9 @@ impl App {
     /// Moves a mail. It leaves the list at once. When it was open the next one
     /// opens: the same key again takes the next mail.
     fn take(&self, mail: &Arc<Summary>, to: Role, message: &'static str) {
+        if to == Role::Trash {
+            self.keep_from_leaving(&mail.id);
+        }
         let was_open = self.is_open(&mail.id);
         let leaves = to == Role::Trash || matches!(self.runtime.untracked(|| self.listed()), Place::Folder(_));
         if let (true, Some(at)) = (leaves, self.position_of(&mail.id)) {
@@ -1047,6 +1057,10 @@ impl App {
 
     /// Opens a site in the person's own browser.
     pub fn browse(&self, address: String) {
+        // As a browser reads it, with nothing for Windows to understand otherwise.
+        let Some(address) = mail_store::web_address(&address) else {
+            return self.fail(Error::Refused("Ce lien ne mène à aucun site.".into()));
+        };
         self.ask(
             // No command line: an address is whatever a stranger wrote.
             move |_| open::that_detached(address).map_err(|_| Error::Refused("Le navigateur ne s'ouvre pas.".into())),
@@ -1061,6 +1075,9 @@ impl App {
             files::Kind::Picture => self.ask(
                 move |accounts| {
                     let bytes = accounts.attachment(&id, at)?;
+                    if !files::is_light(&bytes) {
+                        return Err(Error::Refused("Cette animation est trop lourde. Tu peux l'enregistrer.".into()));
+                    }
                     // Whole at once: decoded later (`decode_image_kept`), zgx
                     // never draws it again over a page of WebView2.
                     let drawn = zgx_gpu::assets::decode_image(&bytes);
@@ -1090,13 +1107,17 @@ impl App {
 
     pub fn save_file(&self, id: &MailId, at: usize, path: PathBuf) {
         let id = id.clone();
+        let is_risky = path.file_name().is_none_or(|name| files::kind(&name.to_string_lossy()) == files::Kind::Other);
         self.ask(
             move |accounts| {
                 let bytes = accounts.attachment(&id, at)?;
                 files::save(&path, &bytes)
                     .map_err(|error| Error::Refused(format!("Le fichier n'est pas enregistré : {error}.")))
             },
-            |app, ()| app.tell("Fichier enregistré"),
+            move |app, ()| {
+                let warning = "Il peut lancer un programme : ne l'ouvre que si tu l'attendais.".to_owned();
+                app.toast(Kind::Done, "Fichier enregistré", is_risky.then_some(warning), None);
+            },
         );
     }
 
@@ -1152,6 +1173,7 @@ impl App {
 
     fn edit(&self, message: &Message) {
         let Message { id, to, subject, body, .. } = message.clone();
+        self.keep_from_leaving(&id);
         self.start_writing("Brouillon", Some(id.clone()), id.account, Draft { to, subject, body, answers: None });
     }
 
@@ -1218,9 +1240,7 @@ impl App {
         if writing.leaving.get() {
             return;
         }
-        let draft = writing.draft();
-        let moved = writing.id.as_ref().is_some_and(|id| id.account != writing.from.get_untracked());
-        if (moved || draft != writing.start) && !draft.is_empty() {
+        if let Some(draft) = writing.changed() {
             self.save(&writing, draft, |app| app.tell("Brouillon enregistré"));
         }
     }
@@ -1330,6 +1350,14 @@ impl App {
         Some(sending.remove(at))
     }
 
+    /// A draft that is deleted or written again does not leave as it was.
+    fn keep_from_leaving(&self, id: &MailId) {
+        let number = self.sending.borrow().iter().find(|held| held.id.as_ref() == Some(id)).map(|held| held.number);
+        if let Some(held) = number.and_then(|number| self.held(number)) {
+            self.toasts.leave(held.toast.get());
+        }
+    }
+
     /// Goes on writing a mail that was about to leave.
     fn take_back(&self, number: u64) {
         match self.held(number) {
@@ -1342,9 +1370,15 @@ impl App {
         }
     }
 
-    /// Hands over at once those that wait: the app is closing. They leave now
-    /// or as it opens again.
+    /// Hands over at once those that wait, and keeps the one being written: the
+    /// app is closing. They leave now or as it opens again.
     pub fn let_go(&self) {
+        if let Some(Shown(writing)) = self.writing.get_untracked() {
+            self.writing.set(None);
+            if let Some(draft) = writing.changed().filter(|_| !writing.leaving.get()) {
+                let _ = self.accounts.save_draft(writing.id.as_ref(), writing.from.get_untracked(), draft);
+            }
+        }
         for Held { id, from, draft, .. } in self.sending.take() {
             // Else it stays among the drafts.
             let _ = self.accounts.send(id.as_ref(), from, draft);

@@ -1,7 +1,7 @@
 //! The account of the window: who it is, its servers, and the configuration
 //! of the programs, written again at each start.
 use crate::{
-    Home, Period, google, microsoft, ortie,
+    Home, Period, erase_folder, google, microsoft, ortie,
     tools::{self, command_line, quoted},
     vault,
 };
@@ -270,7 +270,6 @@ impl Account {
 
     fn remove_files(home: &Home) -> Result<(), Error> {
         let files = [
-            FILE,
             "neverest.toml",
             "himalaya.toml",
             "ortie.toml",
@@ -280,16 +279,17 @@ impl Account {
             crate::agents::RECEIVED,
             crate::period::REACHED,
         ];
-        for name in files {
-            match fs::remove_file(home.data.join(name)) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-                _ => {}
-            }
-        }
-        if home.store().exists() {
-            fs::remove_dir_all(home.store())?;
-        }
-        Ok(())
+        let journals = ["reste", "echange", "envoi", "libelles", "connexion", "acces"];
+        let journals = journals.map(|kind| format!("journal-{kind}.txt"));
+        let remove = |name: &str| match fs::remove_file(home.data.join(name)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+        files.into_iter().chain(journals.iter().map(String::as_str)).try_for_each(remove)?;
+        // An agent that was reading may hold it for a moment.
+        erase_folder(&home.store())?;
+        // Last: the folder is not free for another account until it is empty.
+        Ok(remove(FILE)?)
     }
 }
 
@@ -297,6 +297,11 @@ impl Account {
 /// account that worked goes on.
 fn with_access(home: &Home, connect: impl FnOnce() -> Result<Account, Error>) -> Result<Account, Error> {
     fs::create_dir_all(&home.data)?;
+    // Left by an account that could not be taken off whole: another one would
+    // find its mails.
+    if !home.data.join(FILE).exists() {
+        Account::remove_files(home)?;
+    }
     let before = vault::read(&home.secret())?;
     let outcome = connect();
     if outcome.is_err() {

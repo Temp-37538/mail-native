@@ -14,7 +14,7 @@ use crate::{
     ui::*,
     with,
 };
-use mail_data::{Message, Place, Role};
+use mail_data::{Message, Place, Role, text::short_line};
 use std::{cell::RefCell, rc::Rc};
 use zgx::{
     compose::{NodeHandle, prelude::*},
@@ -26,6 +26,9 @@ use zgx::{
 pub const COLUMN: f32 = 760.;
 /// Between the mail and the list: the icons above start there too.
 pub const SIDE: f32 = 36.;
+
+/// Of the names of those a mail went to, what is shown.
+const MOST_NAMED: usize = 4_000;
 
 pub fn reader(app: &App) -> View {
     let pane = switch(
@@ -266,7 +269,8 @@ fn people(app: &App, message: &Message) -> View {
         .w_full()
         .gap(8.)
         .items_center()
-        .child(text(message.from.name.clone()).text_size(14.).font_weight(600).shrink_0())
+        // The address always has its place: the name is only what they say.
+        .child(text(message.from.name.clone()).text_size(14.).font_weight(600).truncate().max_w(280.).shrink_0())
         .child(filling(row().child(copied(app, &message.from.address))))
         .child(
             text(clock::medium(message.date))
@@ -275,7 +279,11 @@ fn people(app: &App, message: &Message) -> View {
                 .shrink_0()
                 .tooltip(clock::long(message.date)),
         );
-    let to = if message.to.trim().is_empty() { "Sans destinataire".into() } else { format!("À {}", message.to) };
+    let to = if message.to.trim().is_empty() {
+        "Sans destinataire".into()
+    } else {
+        format!("À {}", short_line(&message.to, MOST_NAMED))
+    };
     let account = app.line(message.id.account).filter(|_| app.several());
     column().w_full().pt(16.).pb(26.).gap(5.).items_stretch().child(name).child(
         row()

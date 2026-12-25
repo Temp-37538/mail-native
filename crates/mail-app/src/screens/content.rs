@@ -2,11 +2,13 @@
 use super::reader::SIDE;
 use crate::{
     app::{App, Peek},
-    files, native,
+    files, native, reply,
+    sheet::Target,
     ui::{self, *},
     with,
 };
-use mail_data::{Message, Page};
+use mail_data::{Message, Page, text::short_line};
+use mail_store::site;
 use std::{cell::Cell, rc::Rc, sync::Arc};
 use zgx::{
     actions::{Action, KeyBinding, Keymap, Keystroke},
@@ -21,10 +23,14 @@ struct Leave;
 
 /// Between a page and the edges of the reader.
 const EDGE_OF_PAGE: f32 = 16.;
+/// What is shown of an address, which can be as long as its writer wants.
+const LONGEST_ADDRESS: usize = 400;
+/// How many files show at first: a mail can have thousands.
+const FILES: usize = 30;
 
 /// A mail that is only text.
 pub fn plain(body: &str) -> View {
-    text(body.to_owned()).text_size(15.).line_height(25.).text_wrap(true).selectable(true)
+    text(reply::shortened(body)).text_size(15.).line_height(25.).text_wrap(true).selectable(true)
 }
 
 /// A mail as its sender laid it out, with what to do about its images.
@@ -32,7 +38,7 @@ pub fn page(app: &App, page: &Arc<Page>) -> View {
     let hidden = with!([app, page] move || page.remote && !app.sheet.remote.get());
     let banner = switch_or_none(hidden, with!([app] move |hidden, _| hidden.then(|| banner(&app))));
     let pointed = with!([app] move || app.sheet.pointed());
-    let pointed = switch_or_none(pointed, |address, _| address.map(|address| destination(&address)));
+    let pointed = switch_or_none(pointed, |address, _| address.map(|target| destination(&target)));
     let sheet = app.sheet.view().w_full().h_full().rounded(8.).overflow_hidden();
     let app = app.clone();
     let sheet = component(move |cx| {
@@ -99,8 +105,20 @@ fn banner(app: &App) -> View {
         .child(quiet(None, "Afficher les images ?").mr(-14.).on_click(show))
 }
 
-/// Where the link under the pointer leads.
-fn destination(address: &str) -> View {
+/// A site with its end always in sight: that is where its owner is.
+fn end_of(site: &str) -> String {
+    const MOST: usize = 48;
+    let count = site.chars().count();
+    if count <= MOST { site.to_owned() } else { format!("…{}", site.chars().skip(count - MOST).collect::<String>()) }
+}
+
+/// Where the link under the pointer leads: the site first, which the rest of
+/// the address could hide.
+fn destination(target: &Target) -> View {
+    let (site, address) = match target {
+        Target::Site(url) | Target::Lying(url) => (site(url).map(|site| end_of(&site)), url),
+        Target::Mail(address) => (None, address),
+    };
     row()
         .px(10.)
         .h(26.)
@@ -109,7 +127,9 @@ fn destination(address: &str) -> View {
         .bg(CARD)
         .border_1()
         .border_color(EDGE)
-        .child(text(address.to_owned()).text_size(12.).text_color(MUTED).truncate())
+        .gap(8.)
+        .when_some(site, |view, site| view.child(text(site).text_size(12.).font_weight(600).shrink_0()))
+        .child(text(short_line(address, LONGEST_ADDRESS)).text_size(12.).text_color(MUTED).truncate().min_w(0.))
 }
 
 /// The files of a mail: a click opens one, the arrow saves it.
@@ -118,7 +138,10 @@ pub fn files(app: &App, message: &Rc<Message>) -> View {
     component(move |cx| {
         let platform = cx.try_service::<PlatformService>();
         let tasks = cx.tasks();
-        let one = |(at, file): (usize, &mail_data::Attachment)| {
+        let count = message.attachments.len();
+        let most = cx.state(FILES);
+        let one = with!([message] move |at: usize| {
+            let file = &message.attachments[at];
             let (id, name) = (message.id.clone(), files::safe_name(&file.name));
             let open = plain_button(&format!("Ouvrir {name}"))
                 .h(28.)
@@ -126,14 +149,21 @@ pub fn files(app: &App, message: &Rc<Message>) -> View {
                 .gap(8.)
                 .items_center()
                 .rounded(6.)
-                .child(text(name.clone()).text_size(13.).truncate().max_w(300.))
+                .child(
+                    row()
+                        .child(text(files::parted(&name).0.to_owned()).text_size(13.).truncate().max_w(260.))
+                        .child(text(files::parted(&name).1.to_owned()).text_size(13.).shrink_0()),
+                )
                 .child(text(weight(file.bytes)).text_size(12.).text_color(FAINT).shrink_0());
             let open = tinted(open, fade(RAISED, 0.), RAISED)
                 .on_click(with!([app, id, name] move || app.open_file(&id, at, name.clone())));
             let save = with!([app, platform, tasks] move || {
                 let Some(platform) = platform.clone() else { return };
                 let picker = FilePicker {
-                    title: "Enregistrer la pièce jointe".into(),
+                    title: match files::kind(&name) {
+                        files::Kind::Other => "Enregistrer un fichier qui peut lancer un programme".into(),
+                        _ => "Enregistrer la pièce jointe".into(),
+                    },
                     directory: files::downloads(),
                     file_name: Some(name.clone()),
                     ..Default::default()
@@ -147,13 +177,21 @@ pub fn files(app: &App, message: &Rc<Message>) -> View {
             });
             let save = square_button(icon(Icon::Download, 14., FAINT), 28., "Enregistrer", "Enregistrer", save);
             row().items_center().child(open).child(save)
-        };
-        let names = message.attachments.iter().enumerate().map(one).collect::<Vec<_>>();
+        });
+        let names = switch(
+            with!([most] move || most.get().min(count)),
+            with!([most] move |shown, _| {
+                let more = with!([most] move || { most.update(|most| *most += FILES); });
+                row().gap(8.).flex_wrap().children((0..shown).map(&one).collect::<Vec<_>>()).when(shown < count, |view| {
+                    view.child(quiet(None, &format!("Et {} de plus", count - shown)).on_click(more))
+                })
+            }),
+        );
         row()
             .w_full()
             .gap(4.)
             .child(row().h(28.).items_center().child(icon(Icon::Clip, 15., MUTED)))
-            .child(filling(row().gap(8.).flex_wrap().children(names)))
+            .child(filling(names))
     })
 }
 
@@ -167,7 +205,8 @@ pub fn doubt(app: &App) -> View {
     component(move |cx| {
         let shown = with!([app] move || app.doubt.get().is_some());
         let close = with!([app] move || { app.doubt.set(None); });
-        let address = with!([app] move || app.doubt.get().unwrap_or_default());
+        let place = with!([app] move || app.doubt.get().and_then(|address| site(&address)).unwrap_or_default());
+        let address = with!([app] move || short_line(&app.doubt.get().unwrap_or_default(), LONGEST_ADDRESS));
         let go = with!([app] move || {
             if let Some(address) = app.doubt.get_untracked() {
                 app.doubt.set(None);
@@ -180,8 +219,9 @@ pub fn doubt(app: &App) -> View {
             .items_stretch()
             .child(text("Ce lien ne mène pas où il le dit").text_size(15.).font_weight(600))
             .child(
-                muted("Son texte annonce un autre site. Il mène en fait ici :", 13.).line_height(20.).text_wrap(true),
+                muted("Son texte annonce un autre site. Il mène en fait sur :", 13.).line_height(20.).text_wrap(true),
             )
+            .child(text_signal(place).text_size(17.).font_weight(600).line_height(24.).text_wrap(true))
             .child(
                 text_signal(address)
                     .text_size(13.)

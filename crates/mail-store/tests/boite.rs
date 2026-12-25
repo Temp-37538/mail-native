@@ -286,6 +286,9 @@ fn gmail_is_connected_refused_and_left() {
 
     here.store.forget().unwrap();
     assert_eq!(Account::saved(&here.home), None);
+    // Its folder may be the one of another account: it writes nothing more there.
+    assert!(here.store.save_draft(None, Draft { subject: "Trop tard".into(), ..Draft::default() }).is_err());
+    assert!(!here.home.data.join("brouillons.json").exists() && !here.home.data.join("mails").exists());
     assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
 }
 
@@ -692,6 +695,23 @@ fn agents_change_only_what_is_allowed() {
     }
     assert_eq!(count(), (before.0 + 1, before.1 + 1));
 
+    // Whoever it writes to is in sight, and it says nothing of a mail that it
+    // may not read.
+    let padded = Written { to: format!("Léa <lea@a.example>,{}x@b.example", " ".repeat(300)), ..written("Caché") };
+    let answer = || Written { answers: Some(named()), ..written("Réponse") };
+    asks::ask(&home, &account, Ask::Draft(padded)).unwrap();
+    let hidden = list(Place::Folder(Role::Drafts)).into_iter().find(|draft| draft.subject == "Caché").unwrap();
+    assert_eq!(hidden.to, "lea@a.example, x@b.example");
+    allow(Right::Read, false);
+    assert!(asks::ask(&home, &account, Ask::Draft(answer())).unwrap_err().contains("does not allow"));
+    allow(Right::Read, true);
+    asks::ask(&home, &account, Ask::Draft(answer())).unwrap();
+    for draft in
+        list(Place::Folder(Role::Drafts)).iter().filter(|draft| ["Caché", "Réponse"].contains(&&*draft.subject))
+    {
+        store.change(&draft.id.local, Change::Move(Role::Trash)).unwrap();
+    }
+
     // It deletes the draft it wrote, not the one the person did.
     let kept = store.save_draft(None, Draft { subject: "À moi".into(), ..Draft::default() }).unwrap();
     let homes = Homes { data: home.data.clone(), tools: home.tools.clone() };
@@ -763,6 +783,19 @@ fn agents_change_only_what_is_allowed() {
         fs::remove_file(file).unwrap();
         println!("Pièce jointe reçue par l'agent");
     }
+
+    // One that opens while another still works loses nothing of either.
+    let late = Store::open(home.clone(), account.clone()).unwrap();
+    let save = |store: &Store, subject: &str| {
+        store.save_draft(None, Draft { subject: subject.into(), ..Draft::default() }).unwrap();
+    };
+    save(&store, "Du premier");
+    save(&late, "Du second");
+    let subjects: Vec<_> = late.list(&everywhere(Place::Folder(Role::Drafts))).unwrap();
+    for subject in ["À moi", "Du premier", "Du second"] {
+        assert!(subjects.iter().any(|draft| draft.subject == subject), "{subject}");
+    }
+    drop(late);
 
     // The window closed.
     drop(store);

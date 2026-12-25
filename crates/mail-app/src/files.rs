@@ -1,6 +1,8 @@
 //! The files that come with a mail, once out of it. Windows is told that they
 //! come from the internet: its antivirus looks at them, and Word or Excel open
 //! them without their programs.
+use mail_data::text::{is_hidden, one_line};
+pub use mail_store::mark::save;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -38,13 +40,13 @@ pub fn kind(name: &str) -> Kind {
 /// A name chosen by whoever wrote the mail, made one that Windows takes and
 /// that shows for what it is.
 pub fn safe_name(name: &str) -> String {
-    // What turns « exe.pdf » around, or cannot be seen.
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-    };
-    let kept: String =
-        name.chars().filter(|c| !hidden(*c)).map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+    // Without what turns « exe.pdf » around, cannot be seen, or pushes the end
+    // out of sight.
+    let kept: String = one_line(name)
+        .chars()
+        .filter(|c| !is_hidden(*c))
+        .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
     let kept = kept.trim().trim_end_matches(['.', ' ']).trim_start_matches('.');
     let (stem, extension) = match kept.rsplit_once('.') {
         Some((stem, extension)) if extension.chars().count() <= 12 => (stem, format!(".{extension}")),
@@ -60,6 +62,49 @@ pub fn safe_name(name: &str) -> String {
         (true, _) => format!("fichier{extension}"),
         (_, true) => format!("_{stem}{extension}"),
         _ => format!("{stem}{extension}"),
+    }
+}
+
+/// A safe name in two, its extension alone: that part must always be seen.
+pub fn parted(name: &str) -> (&str, &str) {
+    name.rfind('.').filter(|at| *at > 0).map_or((name, ""), |at| name.split_at(at))
+}
+
+/// More than a phone animates, less than what would hold the window: whatever
+/// its size, a GIF is drawn whole for each of its frames.
+const MOST_PIXELS: u64 = 400_000_000;
+
+/// Whether an image is drawn in no time. The others are read by a reader that
+/// has its own limits.
+pub fn is_light(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(b"GIF8") {
+        return true;
+    }
+    let side = |at: usize| bytes.get(at..at + 2).map_or(0, |two| u64::from(u16::from_le_bytes([two[0], two[1]])));
+    side(6) * side(8) * frames(bytes) <= MOST_PIXELS
+}
+
+/// How many images a GIF has.
+fn frames(bytes: &[u8]) -> u64 {
+    let colours = |flags: u8| if flags & 0x80 == 0 { 0 } else { 3 << ((flags & 7) + 1) };
+    // Blocks of up to 255 bytes, until an empty one.
+    let skip = |mut at: usize| {
+        while let Some(size @ 1..) = bytes.get(at).copied() {
+            at += 1 + usize::from(size);
+        }
+        at + 1
+    };
+    let mut at = 13 + bytes.get(10).map_or(0, |flags| colours(*flags));
+    let mut frames = 0;
+    loop {
+        at = match bytes.get(at) {
+            Some(0x21) => skip(at + 2),
+            Some(0x2c) => {
+                frames += 1;
+                skip(at + 11 + bytes.get(at + 9).map_or(0, |flags| colours(*flags)))
+            }
+            _ => return frames,
+        }
     }
 }
 
@@ -87,65 +132,10 @@ pub fn open(data: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     open::that_detached(&path)
 }
 
-/// Writes a file, or nothing if Windows refuses it.
-pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    fs::write(path, bytes)?;
-    let marked = mark(path);
-    if marked.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    marked
-}
-
 /// Where a file is saved, unless told otherwise.
 pub fn downloads() -> Option<PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
     Some(PathBuf::from(home).join("Downloads")).filter(|folder| folder.is_dir())
-}
-
-#[cfg(windows)]
-fn mark(path: &Path) -> io::Result<()> {
-    use windows::{
-        Win32::{
-            System::Com::{
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-            },
-            UI::Shell::{AttachmentServices, IAttachmentExecute},
-        },
-        core::{GUID, HSTRING, w},
-    };
-    // By hand first, for a disk or a Windows where the rest does nothing. A
-    // key that cannot hold it (FAT) is no reason to refuse.
-    let mut zone = path.as_os_str().to_owned();
-    zone.push(":Zone.Identifier");
-    let _ = fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
-
-    // SAFETY: COM on this thread, begun and ended here; every object is
-    // released before the end, and the strings outlive their calls.
-    unsafe {
-        let begun = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-        let checked = (|| {
-            let Ok(file) = CoCreateInstance::<_, IAttachmentExecute>(&AttachmentServices, None, CLSCTX_INPROC_SERVER)
-            else {
-                return Ok(());
-            };
-            file.SetClientGuid(&GUID::from_u128(0x6f0b6a2e_3c0d_4a57_9d0e_5b1f7c2a9e41))?;
-            file.SetLocalPath(&HSTRING::from(path))?;
-            file.SetSource(w!("about:internet"))?;
-            file.Save()
-        })();
-        if begun {
-            CoUninitialize();
-        }
-        checked.map_err(|_: windows::core::Error| io::Error::other("Windows a refusé ce fichier"))?;
-    }
-    // The antivirus may have taken it away without a word.
-    if path.exists() { Ok(()) } else { Err(io::Error::other("l'antivirus a retiré ce fichier")) }
-}
-
-#[cfg(not(windows))]
-fn mark(_: &Path) -> io::Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]
@@ -170,7 +160,32 @@ mod tests {
         assert_eq!(safe_name("a.pdf:b.exe"), "a.pdf_b.exe");
         assert_eq!(safe_name("con.pdf"), "_con.pdf");
         assert_eq!(safe_name("  .. "), "fichier");
+        assert_eq!(safe_name(&format!("facture.pdf{}.exe", " ".repeat(80))), "facture.pdf.exe");
+        assert_eq!(parted("facture.pdf.exe"), ("facture.pdf", ".exe"));
+        assert_eq!(parted("facture"), ("facture", ""));
         assert_eq!(safe_name(&format!("{}.pdf", "a".repeat(400))).len(), 104);
+    }
+
+    #[test]
+    fn a_heavy_animation_is_not_drawn() {
+        let gif = |side: u16, count: usize| {
+            let mut gif = b"GIF89a".to_vec();
+            gif.extend([side.to_le_bytes(), side.to_le_bytes()].concat());
+            // Two colours, then a comment.
+            gif.extend([0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x21, 0xfe, 1, b'x', 0]);
+            for _ in 0..count {
+                gif.extend([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0]);
+            }
+            gif.push(0x3b);
+            gif
+        };
+        assert_eq!(frames(&gif(10, 7)), 7);
+        assert!(is_light(&gif(500, 1000)) && !is_light(&gif(4000, 1000)));
+        assert!(zgx_gpu::assets::decode_image(&gif(10, 7)).is_ok());
+        for cut in 0..60 {
+            is_light(&gif(4000, 1000)[..cut]);
+        }
+        assert!(is_light(b"\x89PNG"));
     }
 
     #[test]

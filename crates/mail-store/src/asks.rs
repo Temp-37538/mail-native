@@ -4,7 +4,7 @@
 //! time, which holds its lock. With the window open, the server of the agents
 //! leaves its asks in a folder and the window does them; otherwise it does them
 //! itself. Either way [`Store::grant`] looks at the rights first.
-use crate::{Account, Home, Right, Rights, Store};
+use crate::{Account, Home, Right, Rights, Store, store::recipients};
 use mail_data::{Change, Draft, Error, Mailbox, Role};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -98,11 +98,18 @@ impl Store {
     fn grant(&self, ask: Ask) -> Result<String, Error> {
         let address = self.account().address.clone();
         let right = ask.right();
-        if !Rights::open(&self.home().common()).allows(&address, right) {
+        let rights = Rights::open(&self.home().common());
+        if !rights.allows(&address, right) {
             return Err(Error::Refused(refusal(right, &address)));
         }
         let draft = |written: Written| -> Result<Draft, Error> {
             let Written { to, subject, body, answers } = written;
+            // As the person will see them, each address in sight.
+            let to = if to.trim().is_empty() { to } else { recipients(&to)?.join(", ") };
+            // To answer a mail tells what is in it.
+            if answers.is_some() && !rights.allows(&address, Right::Read) {
+                return Err(Error::Refused(refusal(Right::Read, &address)));
+            }
             let answers = answers.map(|mail| self.named(&mail.mailbox, &mail.message_id)).transpose()?;
             Ok(Draft { to, subject, body, answers })
         };

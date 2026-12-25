@@ -29,7 +29,7 @@ use jiff::Timestamp;
 use mail_data::{
     Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role, Service,
     Summary,
-    text::{address_of, fold, is_address, is_of_outlook, people, words},
+    text::{address_of, fold, is_address, is_of_outlook, people, short_line, words},
 };
 use serde_json::Value;
 use std::{
@@ -54,6 +54,9 @@ const PAGE: usize = 250;
 const FEW: usize = 500;
 /// How many results of the index a search takes, the latest first.
 const RESULTS: usize = 2_000;
+/// What a list shows of a mail: its sender writes what they want.
+const LONGEST_NAME: usize = 200;
+const LONGEST_SUBJECT: usize = 1_000;
 /// Neverest did what it could: what is left waits for the next run.
 const INCOMPLETE: i32 = 4;
 /// The longest an agent keeps a mailbox from the window.
@@ -70,6 +73,9 @@ struct Mail {
     summary: Arc<Summary>,
     flags: PimdirFlags,
     object: Option<PimdirHash>,
+    /// Those it goes to, for a mail of the person: a name is only what someone
+    /// calls themselves.
+    to: Vec<Person>,
     /// Its people and its subject, folded.
     searched: String,
 }
@@ -132,6 +138,8 @@ pub struct Store {
     recent: AtomicU32,
     /// Tells agents that this program has the mailbox, see [`crate::asks`].
     lock: Mutex<Option<fs::File>>,
+    /// Taken off this computer: its folder may be the one of another account.
+    removed: AtomicBool,
 }
 
 fn told(error: PimdirError) -> Error {
@@ -249,13 +257,19 @@ impl Mail {
             // Whoever wrote the mail chose it. Several addresses in one would
             // each get the answer: it has none then.
             |from| Person {
-                name: name(from).to_owned(),
+                name: short_line(name(from), LONGEST_NAME),
                 address: Some(from.address.clone()).filter(|address| is_address(address)).unwrap_or_default(),
             },
         );
-        let names = |people: &[PimdirAddress]| people.iter().map(name).collect::<Vec<_>>().join(", ");
-        let to = mail.as_ref().map(|mail| names(&mail.to)).unwrap_or_default();
-        let subject = mail.as_ref().map(|mail| mail.subject.clone()).unwrap_or_default();
+        let all = mail.as_ref().map(|mail| &*mail.to).unwrap_or_default();
+        let to = all.iter().map(|one| short_line(name(one), LONGEST_NAME)).collect::<Vec<_>>().join(", ");
+        let person = |one: &PimdirAddress| Person {
+            name: one.name.as_deref().map(|name| short_line(name, LONGEST_NAME)).unwrap_or_default(),
+            address: one.address.clone(),
+        };
+        let written = matches!(folder, Role::Sent | Role::Drafts);
+        let known = all.iter().filter(|one| written && is_address(&one.address)).map(person).collect();
+        let subject = mail.as_ref().map(|mail| short_line(&mail.subject, LONGEST_SUBJECT)).unwrap_or_default();
         let date = mail.as_ref().and_then(|mail| mail.date.as_deref()?.parse::<Timestamp>().ok());
         let searched = fold(&format!("{}\n{}\n{to}\n{subject}", from.name, from.address));
         let preview = object.as_ref().and_then(|object| previews.known().get(object.as_str()).map(|p| p.to_string()));
@@ -271,7 +285,7 @@ impl Mail {
             starred: flags.contains(STARRED),
             attached: mail.and_then(|mail| mail.attachment).unwrap_or_default(),
         };
-        Self { seq, link, still: None, summary: Arc::new(summary), flags, object, searched }
+        Self { seq, link, still: None, summary: Arc::new(summary), flags, object, to: known, searched }
     }
 }
 
@@ -474,6 +488,7 @@ impl Store {
             exchange: Mutex::new(Vec::new()),
             recent,
             lock: Mutex::new(held),
+            removed: AtomicBool::new(false),
         })
     }
 
@@ -495,11 +510,11 @@ impl Store {
 
     /// Puts what an agent wrote among the drafts.
     pub(crate) fn save_of_agent(&self, draft: Draft) -> Result<String, Error> {
-        lock(&self.state).drafts.save_of_agent(draft, Timestamp::now().as_second())
+        self.own()?.drafts.save_of_agent(draft, Timestamp::now().as_second())
     }
 
     pub(crate) fn drop_of_agent(&self, id: &str) -> Result<(), Error> {
-        lock(&self.state).drafts.drop_of_agent(id)
+        self.own()?.drafts.drop_of_agent(id)
     }
 
     pub fn account(&self) -> RwLockReadGuard<'_, Account> {
@@ -528,6 +543,7 @@ impl Store {
     pub fn forget(&self) -> Result<(), Error> {
         let _alone = lock(&self.exchange);
         let mut state = lock(&self.state);
+        self.removed.store(true, Ordering::Relaxed);
         // Its files are open until then.
         (state.reader, state.stamp, state.folders) = (None, None, Vec::new());
         let outcome = Account::forget(&self.home);
@@ -535,9 +551,27 @@ impl Store {
         outcome
     }
 
+    /// The state, its drafts and its moves being those of the files. An agent
+    /// may still have been at work as the window opened: until it is done, what
+    /// it writes is read again, and nothing of it is lost.
+    fn own(&self) -> Result<MutexGuard<'_, State>, Error> {
+        let mut state = lock(&self.state);
+        if self.removed.load(Ordering::Relaxed) {
+            return Err(Error::Missing);
+        }
+        let mut held = lock(&self.lock);
+        if held.is_none() {
+            *held = asks::take(&self.home)?;
+            state.drafts.read_again()?;
+            state.moves.read_again()?;
+        }
+        drop(held);
+        Ok(state)
+    }
+
     /// The state, as the store is now.
     fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
-        let mut state = lock(&self.state);
+        let mut state = self.own()?;
         state.update(&self.home, &self.previews)?;
         Ok(state)
     }
@@ -578,6 +612,7 @@ impl Store {
             return Ok(state);
         }
         drop(state);
+        self.hold_others()?;
         self.sync_mails(&["--accept-absences"], self.recent(), &mut Reached::of(&self.home))?;
         let mut state = self.state()?;
         state.settle_moves()?;
@@ -627,10 +662,10 @@ impl Store {
                 Ok(true) => {}
                 Ok(false) => {
                     refused += uids.len();
-                    lock(&self.state).moves.retain(|one| (&one.from, &one.to) != (&route.0, &route.1))?;
+                    self.own()?.moves.retain(|one| (&one.from, &one.to) != (&route.0, &route.1))?;
                 }
                 Err(error) => {
-                    lock(&self.state).moves.wait(&route)?;
+                    self.own()?.moves.wait(&route)?;
                     return Err(error);
                 }
             }
@@ -671,7 +706,10 @@ impl Store {
 
     /// The mail as it leaves, built by Himalaya.
     fn compose(&self, draft: &Draft, recipients: &[String], source: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
-        let text = self.home.data.join("envoi.txt");
+        // One of its own: an agent may send at the same time.
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let text = self.home.data.join(format!("envoi-{}-{number}.txt", std::process::id()));
         fs::write(&text, &draft.body)?;
         let to = recipients.join(", ");
         let subject = draft.subject.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -937,7 +975,7 @@ fn thread_fields(source: &[u8]) -> String {
 }
 
 /// The addresses of a « À » field.
-fn recipients(to: &str) -> Result<Vec<String>, Error> {
+pub(crate) fn recipients(to: &str) -> Result<Vec<String>, Error> {
     let refusal = |one: &str| Error::Refused(format!("Cette adresse n'est pas complète : {one}"));
     let all = people(to).map(|one| address_of(one).ok_or_else(|| refusal(one))).collect::<Result<Vec<_>, _>>()?;
     match all.is_empty() {
@@ -1016,6 +1054,12 @@ impl Mailbox for Store {
         Ok(list)
     }
 
+    fn written_to(&self) -> Result<Vec<Person>, Error> {
+        let state = self.state()?;
+        let sent = state.folders.iter().filter(|folder| folder.role == Role::Sent);
+        Ok(sent.flat_map(|folder| &folder.mails).flat_map(|mail| mail.to.clone()).collect())
+    }
+
     fn read(&self, id: &str) -> Result<Message, Error> {
         let state = self.state()?;
         if is_draft(id) {
@@ -1033,7 +1077,12 @@ impl Mailbox for Store {
             });
         }
         let body = self.body(&state, id)?;
-        let Summary { id, folder, from, to, subject, date, .. } = (*state.find(id)?.1.summary).clone();
+        let mail = state.find(id)?.1;
+        let Summary { id, folder, from, mut to, subject, date, .. } = (*mail.summary).clone();
+        if folder == Role::Drafts {
+            // It can be sent from here: to these, not to what they call themselves.
+            to = mail.to.iter().map(|one| &*one.address).collect::<Vec<_>>().join(", ");
+        }
         // The rest is work on this mail alone.
         drop(state);
         let Parts { page, attachments } = Parts::of(&body);
@@ -1131,7 +1180,7 @@ impl Mailbox for Store {
     }
 
     fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error> {
-        lock(&self.state).drafts.save(id, draft, Timestamp::now().as_second())
+        self.own()?.drafts.save(id, draft, Timestamp::now().as_second())
     }
 
     fn check(&self, draft: &Draft) -> Result<(), Error> {
@@ -1143,9 +1192,17 @@ impl Mailbox for Store {
         // A draft first: nothing that follows can lose it.
         let saved = self.save_draft(id, draft.clone())?;
         let outcome = self.enqueue_mail(draft, recipients);
-        let mut state = lock(&self.state);
+        let mut state = self.own()?;
         match outcome {
-            Ok(row) => state.drafts.set_leaving(&saved, Some(row.to_string())),
+            Ok(row) => {
+                let Err(error) = state.drafts.set_leaving(&saved, Some(row.to_string())) else { return Ok(()) };
+                // Not to be sent again if it leaves all the same.
+                if self.withdraw(&state, &row)? {
+                    return Err(error);
+                }
+                self.home.log("envoi", &error.to_string());
+                Ok(())
+            }
             Err(error) => {
                 // Still in the hands of the window, which has no draft of it.
                 if id != Some(&saved) {
@@ -1182,7 +1239,7 @@ impl Mailbox for Store {
         if whole && !doubts.is_empty() && self.state()?.moves.all().iter().any(|one| one.asked) {
             answer = self.receive(&mut doubts, asked, &mut reached)?;
         }
-        let blocked = self.account().is_send_blocked(&answer.json.to_string());
+        let blocked = self.account().is_send_blocked(&answer.sending_errors());
         if blocked {
             self.keep_here()?;
         }
