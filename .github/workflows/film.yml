@@ -1,0 +1,63 @@
+name: Film
+# Provisoire : filme les notifications de l'exe d'essai sous Windows.
+on:
+  push:
+    paths: [".github/workflows/film.yml"]
+permissions:
+  contents: read
+jobs:
+  film:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ZGX_RENDERER: gpu
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: temp/project-thread-gnii5f
+      - shell: bash
+        run: |
+          choco install ffmpeg -y --no-progress | tail -2
+          gh release download essai -p Mail-essai.exe
+          node outils/faux-google/serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
+          for _ in $(seq 60); do grep -q "Gmail pr" google.log && break; sleep 1; done
+          echo "MAIL_GOOGLE=$(cygpath -w "$RUNNER_TEMP/google")" >> "$GITHUB_ENV"
+      - shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -Namespace Win -Name Mouse -MemberDefinition @'
+          [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, int[] point);
+          [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+          [DllImport("user32.dll")] public static extern void mouse_event(int what, int x, int y, int data, IntPtr extra);
+          '@
+          function Press($keys, $ms) { [System.Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Milliseconds $ms }
+          function Move-To($x, $y) {
+            $p = [int[]]($x, $y); [Win.Mouse]::ClientToScreen($script:window, $p) | Out-Null
+            [Win.Mouse]::SetCursorPos($p[0] - 2, $p[1]) | Out-Null; Start-Sleep -Milliseconds 60
+            [Win.Mouse]::SetCursorPos($p[0], $p[1]) | Out-Null
+          }
+          function Click($x, $y, $ms) {
+            Move-To $x $y; Start-Sleep -Milliseconds 300
+            [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 80
+            [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds $ms
+          }
+          $app = Start-Process ./Mail-essai.exe -PassThru; Start-Sleep 12; $app.Refresh()
+          $script:window = $app.MainWindowHandle
+          (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null; Start-Sleep 1
+          Press "{TAB}{ENTER}" 2000; Press "moi@boite.example" 1000; Press "{TAB}" 500
+          Press "abcd efgh ijkl mnop" 500; Press "{ENTER}" 25000
+          Click 440 280 20000
+          $film = Start-Process ffmpeg -PassThru -ArgumentList "-loglevel error -y -f gdigrab -framerate 30 -i desktop -t 16 -c:v libx264 -preset ultrafast -qp 0 film.mkv"
+          Start-Sleep 2
+          Click 800 154 1200; Click 800 154 1000; Click 800 154 1500
+          Move-To 850 660; Start-Sleep 1; Move-To 500 400; Start-Sleep 1
+          Press "e" 1500
+          $film.WaitForExit()
+          $app.Kill()
+      - shell: bash
+        run: |
+          ffmpeg -loglevel error -ss 1 -i film.mkv -frames:v 1 -vf scale=768:-1 -q:v 6 tout.jpg
+          ffmpeg -loglevel error -i film.mkv -vf "crop=420:300:604:420,mpdecimate=hi=64*8:lo=64*2:frac=0.02,scale=300:-1,tile=8x10:padding=2:color=blue" -fps_mode vfr -frames:v 2 -q:v 5 planche%d.jpg
+          ls -la *.jpg
+          for f in tout planche1 planche2; do [ -f $f.jpg ] && base64 -w 3000 $f.jpg | sed "s/^/IMG:$f:/"; done
