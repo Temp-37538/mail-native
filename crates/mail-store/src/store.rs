@@ -28,7 +28,7 @@ use jiff::Timestamp;
 use mail_data::{
     Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role, Service,
     Summary,
-    text::{fold, words},
+    text::{fold, is_of_outlook, words},
 };
 use serde_json::Value;
 use std::{
@@ -147,20 +147,8 @@ pub(crate) fn role(collection: &PimdirCollection) -> Option<Role> {
 /// Whether a folder shows what the others already do, as in Gmail, or is one
 /// that Outlook keeps for its other programs and has nothing in it.
 fn is_aside(collection: &PimdirCollection, is_empty: bool) -> bool {
-    const OF_OUTLOOK: [&str; 10] = [
-        "outbox",
-        "boite d'envoi",
-        "notes",
-        "conversation history",
-        "historique des conversations",
-        "sync issues",
-        "problemes de synchronisation",
-        "rss feeds",
-        "flux rss",
-        "journal",
-    ];
     matches!(collection.role.as_deref(), Some("all" | "flagged" | "important"))
-        || is_empty && OF_OUTLOOK.contains(&fold(&collection.name).as_str())
+        || is_empty && is_of_outlook(own_name(&collection.name))
 }
 
 /// The name of a folder of the person. Outlook can put them in the inbox.

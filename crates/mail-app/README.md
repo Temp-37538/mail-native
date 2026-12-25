@@ -62,7 +62,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Le nombre à côté est celui des non lus. Une adresse repliée le reste (`replies` dans `barre.txt`).
 - On peut y lire, répondre, suivre et supprimer. Pas encore y ranger un mail, ni l'en sortir : Gmail enlèverait le libellé, donc `Store::change` le refuse, aux agents aussi.
 - Supprimer un mail le retire de tous ses libellés, comme Gmail. S'il est aussi dans la réception, il part de là, pour qu'« Annuler » lui rende les deux.
-- Les dossiers qu'Outlook garde pour lui (« Outbox », « Notes »…) ne se montrent que s'ils ont un mail.
+- Les dossiers qu'Outlook garde pour lui (« Problèmes de synchronisation », « Notes »…, liste dans `mail_data::text::is_of_outlook`) sont dans « Autres », sous son adresse, replié au départ. Ils ne s'y montrent que s'ils ont un mail.
 
 ## Les mails mis en page
 
