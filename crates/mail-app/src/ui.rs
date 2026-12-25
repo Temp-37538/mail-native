@@ -51,12 +51,12 @@ macro_rules! icons {
 }
 
 icons! {
-    Agents = "sparkles",
+    Agents = "sparkles", Image = "image", Power = "power", Window = "app-window",
     Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
     Done = "circle-check", Down = "chevron-down",
     Draft = "file-pen-line", Failed = "octagon-x", File = "file-text", Forward = "forward", Inbox = "inbox",
     Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Next = "chevron-right", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
-    Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", More = "ellipsis", Unblock = "user-check", Write = "square-pen", X = "x",
+    Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", Undo = "undo-2", More = "ellipsis", Unblock = "user-check", Write = "square-pen", X = "x",
 }
 
 fn drawing(icon: Icon, filled: bool) -> Arc<SvgData> {
@@ -184,17 +184,22 @@ pub fn primary(symbol: Option<Icon>, label: &str) -> View {
     tinted(worded(symbol, label).text_color(ON_PRIMARY), PRIMARY, PRIMARY_HOVER)
 }
 
-/// The mark of who keeps a mailbox: the one touch of colour of the app, so
-/// that it tells at a glance where a mail is from.
+/// The mark of who keeps a mailbox: with that of Claude Code, the one touch of
+/// colour of the app, so that it tells at a glance where a mail is from.
 pub fn service_mark(service: Service, size: f32) -> View {
-    thread_local!(static MARKS: [Arc<SvgData>; 2] = [
+    brand(if service == Service::Google { 0 } else { 1 }, size)
+}
+
+pub fn claude_code_mark(size: f32) -> View {
+    brand(2, size)
+}
+
+fn brand(at: usize, size: f32) -> View {
+    thread_local!(static MARKS: [Arc<SvgData>; 3] = [
         include_bytes!("../assets/services/gmail.svg").as_slice(),
         include_bytes!("../assets/services/microsoft.svg").as_slice(),
+        include_bytes!("../assets/services/claude-code.svg").as_slice(),
     ].map(|bytes| Arc::new(SvgData::new(bytes.to_vec()).expect("bundled mark"))));
-    let at = match service {
-        Service::Google => 0,
-        Service::Microsoft => 1,
-    };
     svg("", MARKS.with(|marks| marks[at].clone())).size(size, size).shrink_0()
 }
 

@@ -147,8 +147,13 @@ pub fn heading(words: &str) -> View {
     muted(words, 12.5).mb(8.)
 }
 
+/// The icon of a setting.
+pub fn symbol(of: Icon) -> View {
+    icon(of, 17., MUTED)
+}
+
 /// A setting: what it is, what it does, and what changes it.
-pub fn setting(name: &str, about: &str, control: View) -> View {
+pub fn setting(symbol: View, name: &str, about: &str, control: View) -> View {
     row()
         .w_full()
         .py(13.)
@@ -156,6 +161,8 @@ pub fn setting(name: &str, about: &str, control: View) -> View {
         .items_center()
         .border_edges(Insets { bottom: 1., ..Default::default() })
         .border_color(LINE)
+        // As wide for all, so that the words line up.
+        .child(row().w(20.).mr(-10.).shrink_0().justify_center().child(symbol))
         .child(filling(
             column()
                 .gap(3.)
@@ -220,7 +227,7 @@ fn general(app: &App) -> View {
                         quit();
                     }
                 }));
-                setting("Quitter Mail", "Ferme l'appli pour de bon, jusqu'à ce que tu la rouvres.", quit)
+                setting(symbol(Icon::Power), "Quitter Mail", "Ferme l'appli pour de bon, jusqu'à ce que tu la rouvres.", quit)
             })
         }),
     );
@@ -228,17 +235,20 @@ fn general(app: &App) -> View {
         .items_stretch()
         .child(div().h(1.).bg(LINE))
         .child(setting(
+            symbol(Icon::Mail),
             "Client mail par défaut",
             "Un clic sur une adresse, dans ton navigateur, ouvre un nouveau mail ici. Windows te demande de choisir Mail.",
             default,
         ))
-        .child(setting("Annuler un envoi", "Le temps que tu as pour reprendre un mail après l'avoir envoyé.", delays))
+        .child(setting(symbol(Icon::Undo), "Annuler un envoi", "Le temps que tu as pour reprendre un mail après l'avoir envoyé.", delays))
         .child(setting(
+            symbol(Icon::Image),
             "Toujours afficher les images d'internet",
             "L'expéditeur peut alors savoir que tu as ouvert son mail.",
             images,
         ))
         .child(setting(
+            symbol(Icon::Window),
             "Garder Mail en arrière-plan",
             "Mail démarre avec Windows sans montrer sa fenêtre. La fermer ne l'arrête plus : elle revient aussitôt.",
             background,

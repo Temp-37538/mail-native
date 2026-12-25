@@ -41,7 +41,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 
 ## Les réglages
 
-- Une fenêtre sur les mails floutés (`screens/settings.rs`) : Comptes, IA (`screens/agents.rs`), Général, Raccourcis clavier. Le propriétaire en veut peu : n'en ajouter que s'il le demande.
+- Une fenêtre sur les mails floutés (`screens/settings.rs`) : Comptes, IA (`screens/agents.rs`), Général, Raccourcis clavier. Le propriétaire en veut peu : n'en ajouter que s'il le demande. Chacun a son icône, ou son logo.
 - `preferences.rs` les garde dans `reglages.txt` ; les droits des agents restent dans `droits-agents.json`. Avec `MAIL_DEMO`, rien n'est écrit sur le PC.
 - Client mail par défaut : l'appli s'inscrit dans le registre et ouvre la page de Windows, qui seule permet de choisir. `mailto.rs` lit les liens.
 - Arrière-plan, coupé au départ : l'appli démarre avec Windows, cachée (`--arriere-plan`), et fermer la fenêtre la cache. La relancer la fait revenir, « Quitter » l'arrête.
@@ -88,7 +88,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
 - Un mail s'écrit dans la colonne de lecture (`screens/write.rs`). Ouvrir un autre mail pendant ce temps enregistre le brouillon.
 - Pas de cartes : le propriétaire ne les aime pas. Des lignes fines séparent, et les boutons `quiet` n'ont pas de bordure.
-- Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes d'un formulaire, `BORDER` entre les parties, les mails et les jours, `EDGE` autour des dialogues et des menus). Le blanc est réservé au texte, aux non lus et au bouton principal d'un dialogue. Les seules couleurs sont les logos de Gmail et de Microsoft (`assets/services`), qui disent de quel compte vient un mail ; une lettre s'ajoute quand deux comptes ont le même service.
+- Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes d'un formulaire, `BORDER` entre les parties, les mails et les jours, `EDGE` autour des dialogues et des menus). Le blanc est réservé au texte, aux non lus et au bouton principal d'un dialogue. Les seules couleurs sont les logos (`assets/services`) : Claude Code dans les réglages, Gmail et Microsoft pour dire de quel compte vient un mail ; une lettre s'ajoute quand deux comptes ont le même service.
 - Geist vient de `fonts/Geist/ttf` du dépôt `vercel/geist-font`, version `v1.10.0`, avec sa licence `OFL.txt`. Les fichiers du paquet npm du même numéro sont différents.
 - Les menus du clic droit passent par `menu.rs`, champs de texte compris : ceux de zgx sont en anglais. `screens/list.rs::for_mail` dit ce qu'ils proposent pour un mail. Rien n'y ouvre le mail.
 - `App::reply`, `archive`, `delete` et les autres prennent le mail en paramètre ; pour le mail ouvert, passer par `App::with_current`.

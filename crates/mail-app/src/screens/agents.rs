@@ -1,6 +1,6 @@
 //! What AI agents may do with the mails: for all the addresses at once, or for
 //! each one.
-use super::settings::{heading, setting};
+use super::settings::{heading, setting, symbol};
 use crate::{app::App, motion::unfold, ui::*, with};
 use mail_store::Right;
 use std::rc::Rc;
@@ -55,6 +55,16 @@ pub fn agents(app: &App, cx: &mut Context) -> View {
     all.child(heading("Par adresse").mt(32.)).child(div().h(1.).bg(BORDER)).children(each.collect::<Vec<_>>())
 }
 
+fn of(right: Right) -> Icon {
+    match right {
+        Right::Read => Icon::Search,
+        Right::Files => Icon::Clip,
+        Right::Draft => Icon::Draft,
+        Right::Sort => Icon::Archive,
+        Right::Send => Icon::Send,
+    }
+}
+
 fn claude_code(app: &App) -> View {
     let skill = &app.preferences.skill;
     let on = with!([skill] move || Some(skill.get()));
@@ -62,7 +72,12 @@ fn claude_code(app: &App) -> View {
         let on = !skill.with_untracked(|on| *on);
         app.kept(app.preferences.teach_claude_code(on));
     });
-    setting(CLAUDE_CODE, "Ajoute un skill à Claude Code sur ce PC.", toggle(CLAUDE_CODE, on, || true, click))
+    setting(
+        claude_code_mark(20.),
+        CLAUDE_CODE,
+        "Ajoute un skill à Claude Code sur ce PC.",
+        toggle(CLAUDE_CODE, on, || true, click),
+    )
 }
 
 fn rights(app: &App, addresses: &Rc<[String]>) -> View {
@@ -85,6 +100,6 @@ fn rights(app: &App, addresses: &Rc<[String]>) -> View {
             let on = app.runtime.untracked(&state) != Some(true);
             app.kept(app.preferences.allow(&addresses, right, on));
         });
-        setting(right.name(), right.about(), toggle(right.name(), state, able, click))
+        setting(symbol(of(right)), right.name(), right.about(), toggle(right.name(), state, able, click))
     }))
 }
