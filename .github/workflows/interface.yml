@@ -278,11 +278,12 @@ jobs:
           retention-days: 14
 
   # Telechargeable sans compte GitHub, toujours a la meme adresse :
-  # /releases/download/maquette/Mail.exe
+  # /releases/download/maquette/Mail.exe, et pour l'essai de tout ensemble,
+  # avant fusion, /releases/download/essai/Mail-essai.exe
   publier:
     needs: windows
-    # Une seule branche publie : les autres remplaceraient l'exe du proprietaire.
-    if: github.event_name == 'push' && github.ref_name == 'temp/project-thread-jpl2bf'
+    # Chacune sa version publiee : l'essai ne remplace jamais l'exe du proprietaire.
+    if: github.event_name == 'push' && contains(fromJSON('["temp/project-thread-jpl2bf", "temp/project-thread-gnii5f"]'), github.ref_name)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -291,6 +292,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       VERSION: 0.1.${{ github.run_number }}
+      TAG: ${{ github.ref_name == 'temp/project-thread-jpl2bf' && 'maquette' || 'essai' }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -301,13 +303,15 @@ jobs:
           set -euo pipefail
           find recu -type f
           mkdir pub
-          find recu -name '*.exe' -exec cp {} pub/Mail.exe \;
+          title=Mail file=Mail.exe
+          if [ "$TAG" = essai ]; then title="Mail, essai avant fusion" file=Mail-essai.exe; fi
+          find recu -name '*.exe' -exec cp {} "pub/$file" \;
           find recu -name '*.png' -exec cp {} pub/ \;
-          notes="Version $VERSION. L'appli mail, un seul fichier : telecharger Mail.exe et l'ouvrir, sans installation. Elle se connecte a une boite Gmail ou Outlook et envoie de vrais mails. Les images montrent l'appli ouverte sous Windows par GitHub, sur un faux Gmail et des mails inventes."
-          gh release view maquette > /dev/null 2>&1 ||
-            gh release create maquette --prerelease --target "$GITHUB_SHA" --title "Mail" --notes "$notes"
-          gh release edit maquette --prerelease --title "Mail $VERSION" --notes "$notes"
+          notes="Version $VERSION. L'appli mail, un seul fichier : telecharger $file et l'ouvrir, sans installation. Elle se connecte a une boite Gmail ou Outlook et envoie de vrais mails. Les images montrent l'appli ouverte sous Windows par GitHub, sur un faux Gmail et des mails inventes."
+          gh release view "$TAG" > /dev/null 2>&1 ||
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "$title" --notes "$notes"
+          gh release edit "$TAG" --prerelease --title "$title $VERSION" --notes "$notes"
           # Les images d'avant, qui n'auraient plus le meme nom.
-          gh release view maquette --json assets -q '.assets[].name' | { grep '\.png$' || true; } |
-            while read -r old; do gh release delete-asset maquette "$old" --yes; done
-          gh release upload maquette pub/* --clobber
+          gh release view "$TAG" --json assets -q '.assets[].name' | { grep '\.png$' || true; } |
+            while read -r old; do gh release delete-asset "$TAG" "$old" --yes; done
+          gh release upload "$TAG" pub/* --clobber
