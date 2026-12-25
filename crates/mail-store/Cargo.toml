@@ -6,6 +6,8 @@ description = "Une vraie boîte mail : le stockage local de Pimalaya, tenu à jo
 publish = false
 
 [dependencies]
+# L'heure du PC, comme la fenêtre.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 coffre = { path = "../coffre" }
 # Figée avec Neverest et Himalaya, qui partagent ce stockage (outils/telecharger.sh).
 io-pimdir = { version = "=1.0.0", features = ["mail", "search"] }

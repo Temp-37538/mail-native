@@ -1,16 +1,19 @@
 //! The mailbox of an account, as the window asks for it.
 use crate::{
-    Home, KIND,
+    Home, KIND, Right, Rights, Sending,
     account::{Account, NAME},
     agents, asks, body_text,
-    drafts::{self, Drafts, is_draft},
+    drafts::{self, Drafts, Entry, is_draft},
     google,
     moves::{self, Move, Moves},
     parts::{self, Parts},
     period::{Look, Period, Reached, floor},
     previews::{self, Previews},
+    requests::{self, Requests},
+    told,
     tools::{self, Answer},
 };
+use chrono::{DateTime, Utc};
 use io_pimdir::{
     client::{
         PimdirError, PimdirStore,
@@ -27,8 +30,8 @@ use io_pimdir::{
 };
 use jiff::Timestamp;
 use mail_data::{
-    Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role, Service,
-    Summary,
+    Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Request, Role,
+    Service, Summary,
     text::{address_of, fold, is_address, is_of_outlook, people, short_line, words},
 };
 use serde_json::Value;
@@ -129,7 +132,11 @@ pub struct Store {
     account: RwLock<Account>,
     /// The person is giving the access again: nothing is exchanged meanwhile.
     renewing: AtomicBool,
+    /// An agent waits for the new mails.
+    wanted: AtomicBool,
     state: Mutex<State>,
+    /// Apart, to be read while the state is busy.
+    requests: Mutex<Requests>,
     previews: Previews,
     /// One exchange at a time. Holds what the last one could not believe,
     /// see [`Store::receive`].
@@ -478,12 +485,15 @@ impl Store {
         let previews = Previews::open(home.data.join(previews::FILE));
         let drafts = Drafts::open(home.data.join(drafts::FILE), home.number)?;
         let moves = Moves::open(home.data.join(moves::FILE))?;
+        let requests = Requests::open(home.data.join(requests::FILE), home.number)?;
         let state = State { reader: None, stamp: None, folders: Vec::new(), drafts, queued: HashMap::new(), moves };
         Ok(Self {
             home,
             account: RwLock::new(account),
             renewing: AtomicBool::new(false),
+            wanted: AtomicBool::new(false),
             state: Mutex::new(state),
+            requests: Mutex::new(requests),
             previews,
             exchange: Mutex::new(Vec::new()),
             recent,
@@ -499,18 +509,44 @@ impl Store {
     /// The id of a mail that Himalaya names by its mailbox and its number.
     pub(crate) fn named(&self, mailbox: &str, number: &str) -> Result<MailId, Error> {
         let state = self.state()?;
+        let known = || state.folders.iter().map(|folder| &*folder.collection).collect::<Vec<_>>().join(", ");
         let short = |name: &str| name.rsplit('/').next().unwrap_or(name).to_lowercase();
         let find = |same: &dyn Fn(&str) -> bool| state.folders.iter().find(|folder| same(&folder.collection));
         let folder = find(&|name| name == mailbox).or_else(|| find(&|name| short(name) == mailbox.to_lowercase()));
-        let seq = number.trim().parse().map_err(|_| Error::Missing)?;
-        let local = id(seq, &folder.ok_or(Error::Missing)?.collection);
-        state.find(&local)?;
+        let folder = folder.ok_or_else(|| Error::Refused(told::no_folder(mailbox, &known())))?;
+        let missing = || Error::Refused(told::no_mail(mailbox, number));
+        let local = id(number.trim().parse().map_err(|_| missing())?, &folder.collection);
+        state.find(&local).map_err(|_| missing())?;
         Ok(self.id(&local))
+    }
+
+    /// Has the window receive the new mails now, see [`Mailbox::is_wanted`].
+    pub(crate) fn want(&self) {
+        self.wanted.store(true, Ordering::Relaxed);
     }
 
     /// Puts what an agent wrote among the drafts.
     pub(crate) fn save_of_agent(&self, draft: Draft) -> Result<String, Error> {
         self.own()?.drafts.save_of_agent(draft, Timestamp::now().as_second())
+    }
+
+    /// Has the person see what an agent wants to send, before it leaves.
+    /// Answers the id of its request.
+    pub(crate) fn request(&self, draft: Draft) -> Result<String, Error> {
+        // The addresses alone: a name could pass for another one.
+        let to = recipients(&draft.to)?.join(", ");
+        self.asked()?.add(Draft { to, ..draft }, Timestamp::now())
+    }
+
+    /// Tells the agent what became of its mail.
+    fn mark(&self, entry: &Entry, state: requests::State) {
+        if let Some(id) = &entry.request {
+            // It may be a draft since, that the person sent again.
+            let mut requests = lock(&self.requests);
+            let _ = requests
+                .mark(id, requests::State::Accepte, state)
+                .or_else(|_| requests.mark(id, requests::State::Echec, state));
+        }
     }
 
     pub(crate) fn drop_of_agent(&self, id: &str) -> Result<(), Error> {
@@ -564,9 +600,16 @@ impl Store {
             *held = asks::take(&self.home)?;
             state.drafts.read_again()?;
             state.moves.read_again()?;
+            lock(&self.requests).read_again()?;
         }
         drop(held);
         Ok(state)
+    }
+
+    /// The mails that agents ask to send, those of the file.
+    fn asked(&self) -> Result<MutexGuard<'_, Requests>, Error> {
+        drop(self.own()?);
+        Ok(lock(&self.requests))
     }
 
     /// The state, as the store is now.
@@ -877,11 +920,44 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps here, among the drafts, the mails that an agent sent by itself and
+    /// that still wait, once the person no longer lets it.
+    fn hold_unseen(&self, state: &mut State) -> Result<(), Error> {
+        let unseen = state.drafts.leaving().into_iter().filter(|entry| entry.unseen).collect::<Vec<_>>();
+        let address = &self.account().address.clone();
+        let rights = Rights::open(&self.home.common());
+        if unseen.is_empty() || (rights.allows(address, Right::Send) && rights.sending(address) == Sending::Direct) {
+            return Ok(());
+        }
+        for entry in unseen {
+            let Some(row) = entry.leaving.as_deref().and_then(|row| row.parse().ok()) else { continue };
+            if self.withdraw(state, &row)? {
+                state.drafts.set_leaving(&entry.id(), None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Has a mail leave that an agent may send by itself.
+    pub(crate) fn send_of_agent(&self, draft: Draft) -> Result<(), Error> {
+        let saved = self.save_of_agent(draft.clone())?;
+        let sent = self.send(Some(&saved), draft);
+        let mut state = self.own()?;
+        match sent {
+            Ok(()) => state.drafts.set_unseen(&saved),
+            Err(error) => {
+                state.drafts.remove(&saved)?;
+                Err(error)
+            }
+        }
+    }
+
     /// Takes out of the queue what another program put there, an agent with
     /// Himalaya: Neverest would do it at once, without the person. A mail to
     /// send becomes a draft, for the person to send or not.
     fn hold_others(&self) -> Result<(), Error> {
         let mut state = self.state()?;
+        self.hold_unseen(&mut state)?;
         let Some(reader) = &state.reader else { return Ok(()) };
         let mut queued = reader.list_pending_actions().map_err(told)?;
         queued.retain(|queued| queued.producer != PRODUCER);
@@ -922,18 +998,21 @@ impl Store {
             match status {
                 Some(PimdirActionStatus::Applied { .. }) => {
                     exchange.sent += 1;
+                    self.mark(&entry, requests::State::Envoye);
                     state.drafts.remove(&entry.id())?;
                 }
                 Some(PimdirActionStatus::Pending { .. }) => exchange.waiting += 1,
                 Some(PimdirActionStatus::Parked { error, .. }) => {
                     self.home.log("envoi", &error);
                     exchange.refused.push(entry.subject.clone());
+                    self.mark(&entry, requests::State::Echec);
                     state.drafts.set_leaving(&entry.id(), None)?;
                 }
                 // It may have left. Sending it again is for the person to say.
                 other => {
                     self.home.log("envoi", &format!("{other:?}"));
                     exchange.refused.push(entry.subject.clone());
+                    self.mark(&entry, requests::State::Echec);
                     state.drafts.set_leaving(&entry.id(), None)?;
                 }
             }
@@ -1213,7 +1292,52 @@ impl Mailbox for Store {
         }
     }
 
+    fn requests(&self) -> Vec<Request> {
+        self.asked().map_or_else(|_| Vec::new(), |requests| requests.waiting())
+    }
+
+    fn answer(&self, request: &Request, send: bool) -> Result<(), Error> {
+        use requests::State::{Accepte, Attente, Refuse};
+        let id = &*request.id.local;
+        if !send {
+            return self.asked()?.mark(id, Attente, Refuse);
+        }
+        // What the person saw, whatever the file says since. Among the drafts
+        // first: nothing that follows can lose it.
+        let now = Timestamp::now().as_second();
+        let saved = self.own()?.drafts.save_accepted(id, request.draft.clone(), now)?;
+        let accepted = self.asked()?.mark(id, Attente, Accepte);
+        let sent = accepted.and_then(|()| {
+            let sent = self.send(Some(&saved), request.draft.clone());
+            if sent.is_err() {
+                self.asked()?.mark(id, Accepte, Attente)?;
+            }
+            sent
+        });
+        if sent.is_err() {
+            self.own()?.drafts.remove(&saved)?;
+        }
+        sent
+    }
+
+    fn is_wanted(&self) -> bool {
+        self.wanted.swap(false, Ordering::Relaxed)
+    }
+
     fn exchange(&self, whole: bool) -> Result<Exchange, Error> {
+        let began = Utc::now();
+        let outcome = self.exchange_since(began, whole);
+        if let Err(error) = &outcome
+            && whole
+        {
+            agents::mark_failed(&self.home, began, &error.to_string());
+        }
+        outcome
+    }
+}
+
+impl Store {
+    fn exchange_since(&self, began: DateTime<Utc>, whole: bool) -> Result<Exchange, Error> {
         if self.renewing.load(Ordering::Relaxed) {
             return Err(Error::Offline);
         }
@@ -1251,7 +1375,7 @@ impl Mailbox for Store {
         self.home.log("reste", &held.join("\n"));
         exchange.held = held.len() + refused_moves;
         if whole && matches!(answer.code, 0 | 3) {
-            agents::mark_received(&self.home);
+            agents::mark_received(&self.home, began);
             reached.done(asked.0, asked.1, start.elapsed(), answer.downloaded(), Timestamp::now());
             reached.keep(&self.home)?;
             let left = self.state()?.settle_moves()?;

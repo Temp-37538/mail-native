@@ -246,8 +246,8 @@ jobs:
             '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mail_search","arguments":{"query":"plans"}}}' \
             '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mail_send","arguments":{}}}' |
             "out/Mail-$VERSION.exe" agents mcp | tee agent.txt
-          jq -se '(.[1].result.tools | length == 7) and (.[2].result.content[0].text | contains("Plans du salon"))
-            and (.[3].result.isError and (.[3].result.content[0].text | contains("does not allow")))' agent.txt
+          jq -se '(.[1].result.tools | length == 8) and (.[2].result.content[0].text | contains("Plans du salon"))
+            and (.[3].result.isError and (.[3].result.content[0].text | contains("ne permet pas")))' agent.txt
       # Les memes par les commandes, dans les deux terminaux de Claude Code.
       - name: Check the commands in Git Bash
         run: |
@@ -255,7 +255,7 @@ jobs:
           cat trouve.txt
           grep -q "Léa Fontanel" trouve.txt
           if "out/Mail-$VERSION.exe" agents envoyer --a a@b.example --objet x --texte x > refus.txt; then exit 1; fi
-          grep -q "does not allow" refus.txt
+          grep -q "ne permet pas" refus.txt
       - name: Check the commands in PowerShell
         shell: pwsh
         run: |

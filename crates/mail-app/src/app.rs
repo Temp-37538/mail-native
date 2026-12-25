@@ -8,8 +8,8 @@ use crate::{
     toaster::{Kind, Toast, Toasts},
 };
 use mail_data::{
-    Accounts, Before, Change, Draft, Error, Exchange, Folder, MailId, Message, Person, Place, Query, Role, Service,
-    Summary, accounts::Look,
+    Accounts, Before, Change, Draft, Error, Exchange, Folder, MailId, Message, Person, Place, Query, Request, Role,
+    Service, Summary, accounts::Look,
 };
 use mail_store::Period;
 use std::{
@@ -42,6 +42,8 @@ const READ_AFTER: Duration = Duration::from_millis(600);
 const TELL_AFTER: Duration = Duration::from_millis(1500);
 /// How often new mails are asked for.
 const ASK_EVERY: Duration = Duration::from_secs(60);
+/// How often agents that ask for them too are looked for.
+const HEAR_EVERY: Duration = Duration::from_secs(1);
 /// An exchange that is long, over many mails, is not done again before this many
 /// times what it took, nor so late that agents would think the window closed.
 const REST: u32 = 9;
@@ -252,6 +254,10 @@ pub struct Shared {
     pub picture: Signal<Option<(String, Arc<ImageData>)>>,
     pub writing: Signal<Option<Shown>>,
     pub settings: Signal<Option<Settings>>,
+    /// The mails that agents ask to send.
+    pub requests: Signal<Vec<Request>>,
+    /// The one shown to the person, as it is then.
+    pub request: Signal<Option<Request>>,
     /// Whether the search field has the keyboard.
     pub searching: Cell<bool>,
     pub toasts: Toasts,
@@ -348,6 +354,8 @@ impl App {
             writing: r.signal(None),
             searching: Cell::new(false),
             settings: r.signal(None),
+            requests: r.signal(accounts.requests()),
+            request: r.signal(None),
             toasts: Toasts::new(r),
             closed: Cell::new(false),
             exits,
@@ -461,6 +469,18 @@ impl App {
                     }
                 }
                 zgx::timer::sleep(ASK_EVERY).await;
+            }
+        });
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            while !app.closed.get() {
+                for line in &app.lines {
+                    if app.accounts.of(line.number).is_ok_and(|mailbox| mailbox.is_wanted()) {
+                        app.exchange_of(line, true);
+                    }
+                }
+                app.requests.set(app.accounts.requests());
+                zgx::timer::sleep(HEAR_EVERY).await;
             }
         });
     }
@@ -1299,6 +1319,23 @@ impl App {
             self.stop_writing();
             self.writing.set(Some(shown));
         }
+    }
+
+    /// Sends the mail of an agent that is shown, or drops it.
+    pub fn decide(&self, send: bool) {
+        let Some(request) = self.request.get_untracked() else { return };
+        self.request.set(None);
+        let from = request.id.account;
+        self.ask(
+            move |accounts| accounts.of(from)?.answer(&request, send),
+            move |app, ()| {
+                app.requests.set(app.accounts.requests());
+                match send {
+                    true => app.handed_over(from),
+                    false => app.tell("Refusé, le mail ne partira pas"),
+                }
+            },
+        );
     }
 
     /// A mail of this account waits for its server.

@@ -27,6 +27,13 @@ pub struct Entry {
     /// Written by an agent, and as it left it: the agent may delete it.
     #[serde(default)]
     by_agent: bool,
+    /// Sent by an agent that needs no one's word for it: it leaves only as long
+    /// as that is so.
+    #[serde(default)]
+    pub unseen: bool,
+    /// The request of an agent that it answers, see [`crate::requests`].
+    #[serde(default)]
+    pub request: Option<String>,
 }
 
 impl Entry {
@@ -117,7 +124,7 @@ impl Drafts {
                 // What the person touched is theirs. An agent may have deleted
                 // it while they were writing: it is back.
                 let same = (&entry.to, &entry.subject, &entry.body) == (&to, &subject, &body);
-                (entry.by_agent, entry.trashed) = (entry.by_agent && same, false);
+                (entry.by_agent, entry.trashed, entry.unseen) = (entry.by_agent && same, false, false);
                 (entry.to, entry.subject, entry.body, entry.answers, entry.date) = (to, subject, body, answers, date);
                 id.to_owned()
             }
@@ -134,6 +141,14 @@ impl Drafts {
     pub fn save_of_agent(&mut self, draft: Draft, date: i64) -> Result<String, Error> {
         let id = self.save(None, draft, date)?;
         self.find(&id)?.by_agent = true;
+        self.write()?;
+        Ok(id)
+    }
+
+    /// A mail that the person let an agent send, while it leaves.
+    pub fn save_accepted(&mut self, request: &str, draft: Draft, date: i64) -> Result<String, Error> {
+        let id = self.save(None, draft, date)?;
+        self.find(&id)?.request = Some(request.to_owned());
         self.write()?;
         Ok(id)
     }
@@ -166,6 +181,11 @@ impl Drafts {
             self.find(id)?.leaving = before;
         }
         written
+    }
+
+    pub fn set_unseen(&mut self, id: &str) -> Result<(), Error> {
+        self.find(id)?.unseen = true;
+        self.write()
     }
 
     pub fn leaving(&self) -> Vec<Entry> {

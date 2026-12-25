@@ -277,6 +277,8 @@ impl Account {
             crate::moves::FILE,
             crate::previews::FILE,
             crate::agents::RECEIVED,
+            crate::agents::FAILED,
+            crate::requests::FILE,
             crate::period::REACHED,
         ];
         let journals = ["reste", "echange", "envoi", "libelles", "connexion", "acces"];

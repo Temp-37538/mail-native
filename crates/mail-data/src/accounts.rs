@@ -1,8 +1,8 @@
 //! Several accounts as one: their mails together or apart, each change going
 //! to the account that has the mail.
 use crate::{
-    Before, Blocked, Change, Draft, Error, Folder, MailId, Mailbox, Message, Person, Place, Query, Role, Service,
-    Summary,
+    Before, Blocked, Change, Draft, Error, Folder, MailId, Mailbox, Message, Person, Place, Query, Request, Role,
+    Service, Summary,
     text::{fold, is_address},
 };
 use std::{
@@ -153,6 +153,11 @@ impl Accounts {
         // have it sent twice.
         let _ = self.drop_moved(id, from);
         Ok(())
+    }
+
+    /// The mails that agents ask to send. Answers at once.
+    pub fn requests(&self) -> Vec<Request> {
+        self.boxes.iter().flat_map(|one| one.requests()).collect()
     }
 
     /// A draft that changed account is no longer in the one it was in.
