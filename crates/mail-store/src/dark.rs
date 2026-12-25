@@ -69,6 +69,8 @@ fn sets(name: &str) -> Sets {
         "background" | "background-color" | "background-image" => Sets::Paint(Paint::Back),
         "color" | "-webkit-text-fill-color" | "text-decoration" | "text-decoration-color" => Sets::Paint(Paint::Text),
         "color-scheme" => Sets::Gone,
+        // Any of these would undo the scrollbars of the app.
+        _ if name.starts_with("scrollbar-") => Sets::Gone,
         _ if ["border", "outline", "column-rule"].iter().any(|start| name.starts_with(start)) => {
             Sets::Paint(Paint::Rule)
         }
@@ -378,6 +380,7 @@ mod tests {
     #[test]
     fn the_mail_does_not_choose_between_light_and_dark() {
         assert_eq!(repaint(":root{color-scheme:light only;color:red}").matches("light").count(), 0);
+        assert!(!repaint("html{scrollbar-color:red white}").contains("red"));
     }
 
     #[test]
