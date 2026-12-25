@@ -35,7 +35,7 @@ fn traps(spy: &str) -> Vec<(&'static str, String)> {
     let of = |name, html: &str| (name, html.replace("SPY", spy));
     vec![
         of("feuille", r#"<link rel="stylesheet" href="SPY/feuille">"#),
-        of("avance", r#"<link rel="prefetch" href="SPY/avance"><link rel="preconnect" href="SPY">"#),
+        of("avance", r#"<link rel="prefetch" href="SPY/avance">"#),
         of("import", r#"<style>@import url("SPY/import");</style>"#),
         of(
             "police",
@@ -120,6 +120,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 alone += visits.len();
                 println!("verrouillé, {name} : {visits:?}");
             }
+            // The one thing no such rule stops: a connection made ahead, with
+            // nothing said on it. The cleaning takes every `link` away.
+            sheet.show(&page(format!("<link rel=\"preconnect\" href=\"{spy}\">")), false);
+            zgx::timer::sleep(Duration::from_secs(3)).await;
+            println!("connexion d'avance, que seul le nettoyage arrête : {:?}", take());
             sheet.show(&page(whole.clone()), false);
             zgx::timer::sleep(WAIT).await;
             let (locked, drawn) = (take(), sheet.is_drawn());

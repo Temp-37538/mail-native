@@ -65,7 +65,7 @@ fn banner(app: &App, page: &Arc<Page>) -> View {
         .gap(12.)
         .shrink_0()
         .items_center()
-        .child(filling(muted("Les images de ce mail viennent d'internet.", 13.).truncate()))
+        .child(filling(muted("Images d'internet bloquées", 13.).truncate()))
         .child(quiet(None, "Afficher les images ?").mr(-14.).on_click(show))
 }
 
