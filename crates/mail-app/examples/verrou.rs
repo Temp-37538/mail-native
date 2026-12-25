@@ -30,17 +30,27 @@ use zgx_desktop::{Application, WindowOptions};
 /// How long a trap has to go off.
 const WAIT: Duration = Duration::from_secs(5);
 
-fn trap(spy: &str) -> String {
-    format!(
-        r#"<link rel="stylesheet" href="{spy}/feuille"><link rel="prefetch" href="{spy}/avance">
-        <style>@import url("{spy}/import"); @font-face {{ font-family: a; src: url({spy}/police) }}
-        p {{ font-family: a; background: url({spy}/fond) }}</style>
-        <script>new Image().src = "{spy}/script"; document.title = "pris"</script>
-        <p>Bonjour</p><img src="{spy}/image"><img src="data:," onerror="new Image().src='{spy}/erreur'">
-        <iframe src="{spy}/cadre"></iframe><video src="{spy}/film" autoplay></video><object data="{spy}/objet"></object>
-        <svg width="9" height="9"><image href="{spy}/dessin" width="9" height="9"/></svg>
-        <meta http-equiv="refresh" content="1;url={spy}/ailleurs">"#
-    )
+/// What a mail may try, by name.
+fn traps(spy: &str) -> Vec<(&'static str, String)> {
+    let of = |name, html: &str| (name, html.replace("SPY", spy));
+    vec![
+        of("feuille", r#"<link rel="stylesheet" href="SPY/feuille">"#),
+        of("avance", r#"<link rel="prefetch" href="SPY/avance"><link rel="preconnect" href="SPY">"#),
+        of("import", r#"<style>@import url("SPY/import");</style>"#),
+        of(
+            "police",
+            r#"<style>@font-face { font-family: a; src: url(SPY/police) }
+            p { font-family: a; background: url(SPY/fond) }</style><p>Bonjour</p>"#,
+        ),
+        of("script", r#"<script>new Image().src = "SPY/script"; document.title = "pris"</script>"#),
+        of("image", r#"<img src="SPY/image"><img src="data:," onerror="new Image().src='SPY/erreur'">"#),
+        of("cadre", r#"<iframe src="SPY/cadre"></iframe>"#),
+        of("film", r#"<video src="SPY/film" autoplay></video>"#),
+        of("objet", r#"<object data="SPY/objet"></object>"#),
+        of("dessin", r#"<svg width="9" height="9"><image href="SPY/dessin" width="9" height="9"/></svg>"#),
+        of("lien", r#"<a href="SPY/lien">Un lien</a>"#),
+        of("ailleurs", r#"<meta http-equiv="refresh" content="1;url=SPY/ailleurs">"#),
+    ]
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -68,7 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "ouvert",
             with!([spy] move |_, responder: zgx::web_view::SchemeResponder| {
                 let headers = vec![("Content-Type".into(), "text/html; charset=utf-8".into())];
-                responder.respond(SchemeResponse { status: 200, headers, body: trap(&spy).into_bytes() });
+                responder.respond(SchemeResponse { status: 200, headers, body: traps(&spy).into_iter().map(|(_, html)| html).collect::<String>().into_bytes() });
             }),
         );
         let free = WebView::new(&runtime, WebViewOptions { schemes: vec![open], ..Default::default() });
@@ -100,11 +110,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("pages, en ms : {times:?}");
             let take = || std::mem::take(&mut *visits.lock().unwrap());
             take();
-            sheet.show(&page(trap(&spy)), false);
+            let whole: String = traps(&spy).into_iter().map(|(_, html)| html).collect();
+            // One by one, to know which of them calls.
+            let mut alone = 0;
+            for (name, html) in traps(&spy) {
+                sheet.show(&page(html), false);
+                zgx::timer::sleep(Duration::from_secs(3)).await;
+                let visits = take();
+                alone += visits.len();
+                println!("verrouillé, {name} : {visits:?}");
+            }
+            sheet.show(&page(whole.clone()), false);
             zgx::timer::sleep(WAIT).await;
             let (locked, drawn) = (take(), sheet.is_drawn());
             println!("verrouillé, affiché {drawn} : {} appels {locked:?}", locked.len());
-            sheet.show(&page(trap(&spy)), true);
+            sheet.show(&page(whole), true);
             zgx::timer::sleep(WAIT).await;
             let images = take();
             println!("images permises : {} appels {images:?}", images.len());
@@ -115,7 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let program = |visits: &[String]| {
                 visits.iter().any(|line| ["/script", "/erreur", "/cadre"].iter().any(|one| line.contains(one)))
             };
-            let good = drawn && locked.is_empty() && !program(&images) && program(&open);
+            let good = drawn && alone == 0 && locked.is_empty() && !program(&images) && program(&open);
             std::process::exit(i32::from(!good));
         });
     })?;
