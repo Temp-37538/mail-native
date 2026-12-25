@@ -9,12 +9,14 @@ use crate::{
 use std::{cell::RefCell, rc::Rc, time::Duration};
 use zgx::{
     compose::{NodeHandle, prelude::*},
-    input::{InputEvent, Key, Modifiers},
+    input::{InputEvent, Key, Modifiers, PointerButton},
     platform::PlatformService,
 };
 
 /// The strip above each part, for the window's own buttons and to move it.
 pub const TITLE_BAR: f32 = 32.;
+/// The "back" button of a mouse.
+const BACK: PointerButton = PointerButton::Other(4);
 /// How many mails Page Up and Page Down pass.
 const PAGE: isize = 8;
 
@@ -31,6 +33,12 @@ pub fn shell(app: &App) -> View {
 fn window(app: &App) -> View {
     let root: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
     let keys = with!([app, root] move |event: &mut zgx::input::EventContext| {
+        if let InputEvent::PointerDown { button: BACK, .. } = event.event {
+            app.go_further_back();
+            event.prevent_default();
+            event.stop_propagation();
+            return;
+        }
         let InputEvent::KeyDown { key, modifiers, repeat } = &event.event else { return };
         let typing = root.borrow().as_ref().is_some_and(NodeHandle::editing);
         if key_down(&app, key, *modifiers, *repeat, typing) {
@@ -118,7 +126,7 @@ fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bo
         Key::Home => app.open_at(0),
         Key::End => app.open_at(usize::MAX),
         Key::Delete | Key::Backspace => app.with_current(App::delete),
-        Key::Escape if !app.query.with_untracked(String::is_empty) => app.clear_search(),
+        Key::Escape if !repeat => return app.go_back(),
         Key::Character(letter) => return letter_down(app, &letter.to_lowercase(), repeat),
         _ => return false,
     }

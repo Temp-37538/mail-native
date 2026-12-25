@@ -2,6 +2,7 @@
 mod agents;
 pub mod connect;
 pub mod content;
+pub mod erased;
 mod help;
 mod list;
 mod reader;

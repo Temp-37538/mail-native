@@ -3,15 +3,50 @@
 use crate::page;
 use mail_data::{Attachment, Page, Picture};
 use mime::tree::{cst::MimeCst, entity::MimeEntity};
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+/// Shown in the place of a mail that [`is_readable`] refuses.
+pub const REFUSED: &str = "Ce mail est construit de façon anormale : l'appli ne l'ouvre pas.";
 
 pub struct Parts {
     pub page: Option<Arc<Page>>,
     pub attachments: Vec<Attachment>,
 }
 
+/// Whether a mail can be taken apart in a short time. The parser copies the
+/// parameters of a field again at each word: a few megabytes of them, which
+/// no real mail has, would hold everything for minutes.
+pub fn is_readable(mail: &[u8]) -> bool {
+    // The square of 32 KB, more than any real file name takes.
+    const MOST: usize = 1 << 30;
+    let (mut spent, mut field) = (0, 0);
+    let is_costly = |line: &[u8]| {
+        let name = line.split(|byte| *byte == b':').next().unwrap_or_default().trim_ascii();
+        name.eq_ignore_ascii_case(b"content-type") || name.eq_ignore_ascii_case(b"content-disposition")
+    };
+    for line in mail.split(|byte| *byte == b'\n') {
+        if field > 0 && matches!(line.first(), Some(b' ' | b'\t')) {
+            field += line.len();
+            continue;
+        }
+        spent += field * field;
+        field = if is_costly(line) { line.len() } else { 0 };
+        if spent > MOST {
+            return false;
+        }
+    }
+    spent + field * field <= MOST
+}
+
 impl Parts {
     pub fn of(mail: &[u8]) -> Self {
+        if !is_readable(mail) {
+            return Self { page: None, attachments: Vec::new() };
+        }
         let tree = MimeCst::parse(mail);
         let lists = tree.root.body_lists();
         // Beside text parts alone, the text is shown as it always was.
@@ -24,6 +59,9 @@ impl Parts {
 
 /// The content of the attachment at this place.
 pub fn attachment(mail: &[u8], at: usize) -> Option<Vec<u8>> {
+    if !is_readable(mail) {
+        return None;
+    }
     let tree = MimeCst::parse(mail);
     let files = beside(&tree);
     let part = files.get(at)?;
@@ -40,8 +78,15 @@ fn shown(parts: &[&MimeEntity], others: &[&MimeEntity]) -> Option<Page> {
     let mut whole = String::new();
     let mut remote = false;
     let mut lying = Vec::new();
-    let candidates: Vec<(String, &MimeEntity)> =
-        others.iter().chain(parts).filter_map(|part| Some((content_id(part)?, *part))).collect();
+    let mut candidates: HashMap<String, &MimeEntity> = HashMap::new();
+    for part in others.iter().chain(parts) {
+        if let Some(id) = content_id(part) {
+            candidates.entry(id).or_insert(part);
+        }
+    }
+    // The place of each image asked for, or that there is none: a page may
+    // ask thousands of times.
+    let mut known: HashMap<String, Option<usize>> = HashMap::new();
     for part in parts {
         if let Some(picture) = picture(part) {
             // Images between two texts, as Apple's Mail sends them.
@@ -53,15 +98,12 @@ fn shown(parts: &[&MimeEntity], others: &[&MimeEntity]) -> Option<Page> {
         }
         let text = readable(part)?;
         if part.content_type().is("text", "html") {
-            let mut known: Vec<(String, usize)> = Vec::new();
             let made = page::harmless(&text, &mut lying, &mut |id| {
-                if let Some((_, at)) = known.iter().find(|(seen, _)| seen == id) {
-                    return Some(*at);
-                }
-                let (_, part) = candidates.iter().find(|(known, _)| known == id)?;
-                images.push(picture(part)?);
-                known.push((id.to_owned(), images.len() - 1));
-                Some(images.len() - 1)
+                let part = candidates.get(id)?;
+                *known.entry(id.to_owned()).or_insert_with(|| {
+                    images.push(picture(part)?);
+                    Some(images.len() - 1)
+                })
             })?;
             whole.push_str(&made.html);
             remote |= made.remote;
@@ -82,9 +124,10 @@ fn beside<'t, 'a>(tree: &'t MimeCst<'a>) -> Vec<&'t MimeEntity<'a>> {
         .filter(|part| part.content_type().is("text", "html"))
         .filter_map(|part| readable(part))
         .collect();
+    let shown: HashSet<String> = page::ids(&pages);
     let in_page = |part: &MimeEntity| {
         let attached = part.disposition().is_some_and(|how| how.is("attachment"));
-        !attached && picture(part).is_some() && content_id(part).is_some_and(|id| page::names(&pages, &id))
+        !attached && picture(part).is_some() && content_id(part).is_some_and(|id| shown.contains(&id))
     };
     let seal = |part: &MimeEntity| {
         let kind = part.content_type();
@@ -154,6 +197,53 @@ mod tests {
         assert_eq!(attachment(MAIL.as_bytes(), 0).unwrap(), b"DEF");
         assert!(attachment(MAIL.as_bytes(), 1).unwrap().starts_with(b"Subject: dedans"));
         assert_eq!(attachment(MAIL.as_bytes(), 2), None);
+    }
+
+    /// Each of these took minutes, or ended the program: a mail anyone can
+    /// send. The time is wide, for a slow computer.
+    #[test]
+    fn a_mail_made_to_hold_the_window_does_not() {
+        let start = std::time::Instant::now();
+        let related = |page: &str, headers: &str| {
+            format!(
+                "Content-Type: multipart/related; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n{page}\r\n\
+                 --b\r\nContent-ID: <a>\r\n{headers}\r\nx\r\n--b--\r\n"
+            )
+        };
+        let picture = "Content-Type: image/png\r\n";
+        let names: String = (0..100_000).map(|at| format!(" a{at}=1")).collect();
+        let mails = [
+            related(&"cid:".repeat(250_000), picture),
+            related(&format!("<style>{}</style>", "cid:a;".repeat(100_000)), &"X:\r\n".repeat(200_000)),
+            related(&format!("<p{names}>x</p>"), picture),
+            related(&format!("<p style='{}'>x</p>", "(".repeat(500_000)), picture),
+            related(&format!("{}{}", "<b>".repeat(100_000), "</i>".repeat(100_000)), picture),
+            related("x", &format!("Content-Disposition: attachment; a=b\r\n {}\r\n", "x ".repeat(500_000))),
+            format!(
+                "Content-Type: text/plain{}\r\n\r\nx",
+                (0..150_000).fold(String::new(), |all, at| all + &format!(";a{at}=1"))
+            ),
+        ];
+        for (at, mail) in mails.iter().enumerate() {
+            let begun = std::time::Instant::now();
+            let parts = Parts::of(mail.as_bytes());
+            if let Some(page) = &parts.page {
+                crate::dark(&page.html);
+            }
+            let text = crate::body_text(mail.as_bytes());
+            assert_eq!(text == REFUSED, at >= 5, "{at}");
+            println!("{at} : {:?}", begun.elapsed());
+        }
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_long_mail_is_no_strange_mail() {
+        let name = "Relevé de compte ".repeat(200);
+        let part = format!("--a\r\nContent-Disposition: attachment;\r\n filename=\"{name}\"\r\n\r\nx\r\n");
+        let mail = format!("Content-Type: multipart/mixed; boundary=a\r\n\r\n{}--a--", part.repeat(50));
+        assert!(is_readable(mail.as_bytes()));
+        assert_eq!(Parts::of(mail.as_bytes()).attachments.len(), 50);
     }
 
     #[test]

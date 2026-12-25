@@ -24,6 +24,8 @@ pub struct Layout {
     pub unfolded: Signal<Vec<Place>>,
     /// The accounts whose own folders are folded.
     pub folded: Signal<Vec<u32>>,
+    /// Those that show their « Autres ».
+    pub others: Signal<Vec<u32>>,
     pub more: Signal<bool>,
     pub recents: Signal<Vec<Place>>,
 }
@@ -54,17 +56,18 @@ fn toggle<T: PartialEq>(all: &mut Vec<T>, one: T) {
 impl Layout {
     pub fn open(file: Option<PathBuf>, r: &Runtime) -> Self {
         let spam = Place::Folder(Role::Spam);
-        let (unfolded, recents, folded) = match file.as_ref().and_then(|file| fs::read_to_string(file).ok()) {
+        let (unfolded, recents, folded, others) = match file.as_ref().and_then(|file| fs::read_to_string(file).ok()) {
             Some(text) => {
-                let folded = words(&text, "replies").filter_map(|number| number.parse().ok()).collect();
-                (read(&text, "deplies"), read(&text, "recents"), folded)
+                let accounts = |list| words(&text, list).filter_map(|number| number.parse().ok()).collect();
+                (read(&text, "deplies"), read(&text, "recents"), accounts("replies"), accounts("autres"))
             }
-            None => (vec![Place::Folder(Role::Inbox), spam], vec![spam], Vec::new()),
+            None => (vec![Place::Folder(Role::Inbox), spam], vec![spam], Vec::new(), Vec::new()),
         };
         Self {
             file,
             unfolded: r.signal(unfolded),
             folded: r.signal(folded),
+            others: r.signal(others),
             more: r.signal(false),
             recents: r.signal(recents),
         }
@@ -73,11 +76,14 @@ impl Layout {
     /// Losing it costs a click: a failure is not told.
     fn keep(&self) {
         if let Some(file) = &self.file {
-            let folded: String =
-                self.folded.with_untracked(|all| all.iter().map(|number| format!(" {number}")).collect());
+            let accounts = |list: &str, all: &Signal<Vec<u32>>| {
+                let numbers: String = all.with_untracked(|all| all.iter().map(|number| format!(" {number}")).collect());
+                format!("{list} :{numbers}\n")
+            };
             let text = self.unfolded.with_untracked(|all| write("deplies", all))
                 + &self.recents.with_untracked(|all| write("recents", all))
-                + &format!("replies :{}\n", folded);
+                + &accounts("replies", &self.folded)
+                + &accounts("autres", &self.others);
             let _ = fs::write(file, text);
         }
     }
@@ -90,6 +96,12 @@ impl Layout {
     /// Folds or unfolds the own folders of an account.
     pub fn fold_or_unfold_own(&self, account: u32) {
         self.folded.update(|all| toggle(all, account));
+        self.keep();
+    }
+
+    /// The same for its « Autres », folded at first.
+    pub fn fold_or_unfold_others(&self, account: u32) {
+        self.others.update(|all| toggle(all, account));
         self.keep();
     }
 
@@ -128,7 +140,9 @@ mod tests {
         first.fold_or_unfold_own(1);
         first.fold_or_unfold_own(12);
         first.fold_or_unfold_own(1);
+        first.fold_or_unfold_others(2);
         let again = open();
+        assert_eq!(again.others.with_untracked(Vec::clone), [2]);
         assert_eq!(again.folded.with_untracked(Vec::clone), [12]);
         assert_eq!(again.unfolded.with_untracked(Vec::clone), [spam]);
         assert_eq!(again.recents.with_untracked(Vec::clone), [Place::Starred]);

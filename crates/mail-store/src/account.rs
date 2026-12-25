@@ -1,11 +1,11 @@
 //! The account of the window: who it is, its servers, and the configuration
 //! of the programs, written again at each start.
 use crate::{
-    Home, google, microsoft, ortie,
+    Home, Period, google, microsoft, ortie,
     tools::{self, command_line, quoted},
     vault,
 };
-use mail_data::{Error, Service};
+use mail_data::{Error, Service, text::is_address};
 use serde::{Deserialize, Serialize};
 use std::{fs, sync::atomic::AtomicBool};
 
@@ -45,11 +45,6 @@ pub struct Account {
     /// Whether the service said, on connecting, that this mailbox may not send.
     #[serde(skip)]
     pub blocked: bool,
-}
-
-pub fn is_address(text: &str) -> bool {
-    let plain = |part: &str| !part.is_empty() && !part.chars().any(|c| c.is_whitespace() || "@,;<>\"".contains(c));
-    text.split_once('@').is_some_and(|(user, host)| plain(user) && plain(host) && host.contains('.'))
 }
 
 impl Account {
@@ -157,6 +152,12 @@ impl Account {
         self.access == Access::Outlook
     }
 
+    /// Whether its server can be asked for the mails of a period. AgentMail
+    /// refuses the search it takes: all of them are received.
+    pub fn is_dated(&self) -> bool {
+        !matches!(self.access, Access::Servers { .. })
+    }
+
     /// None for those of the trials, on another server.
     pub fn service(&self) -> Option<Service> {
         match self.access {
@@ -245,7 +246,13 @@ impl Account {
                 self.servers(home)
             ),
         };
-        let neverest = format!("[accounts.{NAME}]\nstore.root = {store}\n{access}");
+        // The agents ask for the recent mails alone; the window says each time
+        // how far back it looks.
+        let since = match self.is_dated() {
+            true => format!("mail.filter.since = \"{}d\"\n", Period::of(&home.common()).recent()),
+            false => String::new(),
+        };
+        let neverest = format!("[accounts.{NAME}]\nstore.root = {store}\n{since}{access}");
         fs::write(home.neverest_config(), neverest)?;
         let himalaya = format!(
             "[accounts.{NAME}]\ndefault = true\nemail = {}\npimdir.root = {store}\npimdir.account = \"{NAME}\"\n",
@@ -273,6 +280,7 @@ impl Account {
             crate::agents::RECEIVED,
             crate::agents::FAILED,
             crate::requests::FILE,
+            crate::period::REACHED,
         ];
         for name in files {
             match fs::remove_file(home.data.join(name)) {
@@ -312,14 +320,6 @@ fn failure(reason: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_one_plain_address_is_taken() {
-        assert!(is_address("essai.mail+1@example.org"));
-        for text in ["", "essai", "essai@", "@example.org", "a@b.org, c@d.org", "a b@example.org", "a@localhost"] {
-            assert!(!is_address(text), "{text}");
-        }
-    }
 
     #[test]
     fn a_wrong_key_is_not_a_cut_network() {

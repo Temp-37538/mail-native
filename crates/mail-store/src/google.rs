@@ -13,8 +13,6 @@ use std::{env, fs, path::PathBuf};
 /// The label that stands for the archives. Gmail has none: archiving there
 /// takes a mail out of the inbox, and this program would lose sight of it.
 const ARCHIVE: &str = "Archive";
-/// How far back mails are brought to this computer.
-const SINCE: &str = "90d";
 const SERVERS: &str = "imap.server = \"imaps://imap.gmail.com:993\"\nsmtp.server = \"smtps://smtp.gmail.com:465\"\n";
 /// How long an app password is. Google shows it in four groups.
 const LENGTH: usize = 16;
@@ -78,8 +76,7 @@ pub fn neverest_config(home: &Home, address: &str, folders: &Folders) -> Result<
     };
     // Neither additions nor deletions: see `moves`.
     Ok(format!(
-        "mail.filter.since = \"{SINCE}\"\n\
-         imap.collection.filter.{filter}\n\
+        "imap.collection.filter.{filter}\n\
          imap.collection.create = false\nimap.collection.rename = false\nimap.collection.delete = false\n\
          imap.item.create = false\nimap.item.delete = false\n{}",
         servers(home, address)?

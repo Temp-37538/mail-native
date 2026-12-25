@@ -83,6 +83,12 @@ fn medium_from<Z: TimeZone>(at: DateTime<Z>, now: DateTime<Z>) -> String {
     format!("{} {month}{year} à {:02}:{:02}", at.day(), at.hour(), at.minute())
 }
 
+/// `mars 2024`
+pub fn month(seconds: i64) -> String {
+    let at = local(seconds);
+    format!("{} {}", MONTHS[at.month0() as usize], at.year())
+}
+
 /// In full: `mardi 3 décembre 2026 à 14:32`
 pub fn long(seconds: i64) -> String {
     long_of(local(seconds))

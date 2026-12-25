@@ -17,7 +17,13 @@ pub fn own(number: u32) -> &'static [(Role, usize)] {
             (Role::Own("Maison/Travaux"), 9),
             (Role::Own("Voyages"), 17),
         ],
-        2 => &[(Role::Own("Clients"), 64), (Role::Own("Comptabilité"), 26)],
+        2 => &[
+            (Role::Own("Clients"), 64),
+            (Role::Own("Comptabilité"), 26),
+            // As Outlook has them, the folder they are in being empty.
+            (Role::Own("Problèmes de synchronisation/Conflits"), 3),
+            (Role::Own("Problèmes de synchronisation/Défaillances locales"), 5),
+        ],
         _ => &[],
     }
 }

@@ -157,7 +157,10 @@ fn nothing(app: &App) -> View {
         _ if app.starting() => {
             empty(Icon::Inbox, "Réception des mails", "La première fois peut prendre quelques minutes.")
         }
-        (Place::Folder(Role::Own(_)), _) => empty(Icon::Folder, "Aucun mail", "Rien ici depuis 90 jours."),
+        (Place::Folder(Role::Own(_)), _) if !app.preferences.period.get().is_everything() => {
+            let about = format!("Rien ici sur la période choisie : {}.", app.preferences.period.get().name());
+            empty(Icon::Folder, "Aucun mail", &about)
+        }
         (place, false) => empty(place_icon(place), "Aucun mail", "Ce dossier est vide."),
     })
 }

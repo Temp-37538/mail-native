@@ -2,7 +2,8 @@
 //! to the account that has the mail.
 use crate::{
     Before, Blocked, Change, Draft, Error, Folder, MailId, Mailbox, Message, Person, Place, Query, Request, Role,
-    Service, Summary, text::fold,
+    Service, Summary,
+    text::{fold, is_address},
 };
 use std::{
     collections::HashMap,
@@ -69,7 +70,9 @@ impl Accounts {
             };
             for person in people {
                 let address = person.address.to_lowercase();
-                if !address.contains('@') || own.contains(&address) || is_unread(&address) {
+                // Whoever writes a mail chooses its « From »: one that holds two
+                // addresses would add the second unseen.
+                if !is_address(&address) || own.contains(&address) || is_unread(&address) {
                     continue;
                 }
                 let (kept, count) = known.entry(address).or_insert_with(|| (person.clone(), 0));

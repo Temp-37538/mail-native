@@ -264,6 +264,11 @@ pub struct Exchange {
     /// Whether the service keeps this mailbox from sending from here. Those
     /// that were leaving are in `refused`.
     pub blocked: bool,
+    /// Older mails are still to come, and another exchange brings some.
+    pub goes_on: bool,
+    /// Since when all the mails are here, in epoch seconds, while older ones
+    /// are still to come.
+    pub since: Option<i64>,
 }
 
 /// One account, which knows its mails by their local ids. These calls may read the disk: never on the interface's

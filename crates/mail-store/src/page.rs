@@ -8,7 +8,10 @@ use lol_html::{
     html_content::{ContentType, Element},
     rewrite_str, text,
 };
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+};
 
 pub struct Made {
     pub html: String,
@@ -21,6 +24,10 @@ pub struct Made {
 const GONE: &str = "script, noscript, noembed, noframes, xmp, plaintext, template, title, iframe, frame, object, \
                     embed, applet, param, portal, link, meta, base, svg, math, audio, video, source, track, \
                     input, select, textarea, dialog";
+
+/// More attributes than any page needs. Each one is looked for among the
+/// others: thousands would hold the window for minutes.
+const MOST_ATTRIBUTES: usize = 200;
 
 /// The page, or none when it cannot be read for sure. `image` tells the place
 /// of an image inside the mail, by its id. `lying` takes the links that lead
@@ -50,7 +57,7 @@ pub fn harmless(html: &str, lying: &mut Vec<String>, image: &mut dyn FnMut(&str)
                 let mut sheet = sheet.borrow_mut();
                 sheet.push_str(chunk.as_str());
                 if chunk.last_in_text_node() {
-                    let made = styles(&sheet, &remote, &mut **image.borrow_mut());
+                    let made = undecided(styles(&sheet, &remote, &mut **image.borrow_mut()));
                     chunk.replace(&made, ContentType::Html);
                     sheet.clear();
                 } else {
@@ -177,6 +184,10 @@ fn attributes(
     remote: &Cell<bool>,
     image: &mut dyn FnMut(&str) -> Option<usize>,
 ) -> Result<(), RewritingError> {
+    if part.attributes().len() > MOST_ATTRIBUTES {
+        part.remove_and_keep_content();
+        return Ok(());
+    }
     let names: Vec<String> = part.attributes().iter().map(|one| one.name()).collect();
     for name in names {
         let Some(value) = part.get_attribute(&name) else { continue };
@@ -282,14 +293,37 @@ fn styles(css: &str, remote: &Cell<bool>, image: &mut dyn FnMut(&str) -> Option<
     out
 }
 
-/// Whether a page shows the image of this id.
-pub fn names(html: &str, wanted: &str) -> bool {
+/// A page is light or dark as the app says (`dark.rs`), not as Windows is.
+fn undecided(css: String) -> String {
+    const ASKS: &str = "prefers-color-scheme";
+    let lower = css.to_ascii_lowercase();
+    if !lower.contains(ASKS) {
+        return css;
+    }
+    let mut out = String::with_capacity(css.len());
+    let mut from = 0;
+    for (at, _) in lower.match_indices(ASKS) {
+        out.push_str(&css[from..at]);
+        // Known to no browser: what depends on it is passed over.
+        out.push_str("x-none");
+        from = at + ASKS.len();
+    }
+    out.push_str(&css[from..]);
+    out
+}
+
+/// The ids of the images a page shows, read in one go.
+pub fn ids(html: &str) -> HashSet<String> {
     let lower = html.to_ascii_lowercase();
-    lower.match_indices("cid:").any(|(at, _)| {
-        let rest = &html[at + 4..];
-        let end = rest.find(['"', '\'', ')', ' ', '>', '\n', '\r']).unwrap_or(rest.len());
-        id(&rest[..end]) == wanted
-    })
+    let mut found = HashSet::new();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("cid:") {
+        let start = from + at + 4;
+        let end = html[start..].find(['"', '\'', ')', ' ', '>', '\n', '\r']).map_or(html.len(), |end| start + end);
+        found.insert(id(&html[start..end]));
+        from = end;
+    }
+    found
 }
 
 /// An id as the part writes it: the page may have it percent-encoded.
@@ -368,6 +402,12 @@ mod tests {
     }
 
     #[test]
+    fn a_page_is_the_same_whether_windows_is_light_or_dark() {
+        let page = made("<style>@media (Prefers-Color-Scheme: dark) { p { color: #fff } } b { color: red }</style>");
+        assert!(page.html.contains("@media (x-none: dark)") && page.html.contains("b { color: red }"), "{}", page.html);
+    }
+
+    #[test]
     fn spies_are_never_asked_for() {
         for spy in
             ["width=1 height=1", "width='1px' height='1px'", "style='display: none'", "style='width:1px;height:1px'"]
@@ -404,6 +444,7 @@ mod tests {
 
     #[test]
     fn ids_are_found_as_written() {
-        assert!(names("<img src=\"cid:a%40b\">", "a@b") && !names("<img src=\"cid:a@bc\">", "a@b"));
+        let found = ids("<img src=\"cid:a%40b\"><img src='CID:a@bc'>");
+        assert_eq!(found, HashSet::from(["a@b".to_owned(), "a@bc".to_owned()]));
     }
 }

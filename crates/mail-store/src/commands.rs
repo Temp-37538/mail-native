@@ -21,7 +21,7 @@ Les mails du PC, pour un agent IA. Ce que la personne n'a pas permis (Réglages,
   lister [--dossier <d>] [--page <n>]      les mails d'un dossier, la réception sinon
   lire --dossier <d> --id <id>             un mail
   pieces --dossier <d> --id <id>           ses pièces jointes
-  telecharger --dossier <d> --id <id> --piece <n> --vers <répertoire>
+  telecharger --dossier <d> --id <id> --piece <n>    dans Téléchargements, répertoire « Mail »
   brouillon --a <adresses> --objet <texte> --texte-fichier <fichier>
   brouillons                               ceux préparés par un agent, que la personne n'a ni corrigés ni envoyés
   supprimer-brouillon --id <id>            un de ceux-là, jamais ceux de la personne
@@ -97,7 +97,7 @@ fn answer(homes: &Homes, name: &str, words: &[String]) -> Result<(String, bool),
         "lister" => ("envelope_list", &["dossier", "page"]),
         "lire" => ("message_read", &MAIL),
         "pieces" => ("attachment_list", &MAIL),
-        "telecharger" => ("attachment_download", &["dossier", "id", "piece", "vers"]),
+        "telecharger" => ("attachment_download", &["dossier", "id", "piece"]),
         "brouillon" => ("draft_save", &WRITTEN),
         "brouillons" => ("draft_list", &[]),
         "supprimer-brouillon" => ("draft_delete", &["id"]),
@@ -164,7 +164,7 @@ fn answer(homes: &Homes, name: &str, words: &[String]) -> Result<(String, bool),
         return Err(format!("En trop : {}\n\n{HELP}", options.plain.join(" ")));
     }
     if name == "telecharger" {
-        return download(homes, &arguments, &options.take("piece")?, &options.take("vers")?);
+        return download(homes, &arguments, &options.take("piece")?);
     }
     let outcome = agents::call(homes, &mut agents::Receptions::default(), tool, &Value::Object(arguments))?;
     let content = outcome["content"].as_array().into_iter().flatten();
@@ -180,20 +180,26 @@ fn unread(file: &str, error: &io::Error) -> String {
     }
 }
 
+/// Where the files of the mails go: always there. A mail could ask the agent
+/// for another place, where its file would be run or trusted.
+fn downloads() -> Result<PathBuf, String> {
+    Ok(env::home_dir().ok_or("Ton dossier personnel est introuvable.")?.join("Downloads").join("Mail"))
+}
+
 /// Himalaya writes the file itself, beside those of the same name.
-fn download(homes: &Homes, arguments: &Map<String, Value>, part: &str, to: &str) -> Result<(String, bool), String> {
+fn download(homes: &Homes, arguments: &Map<String, Value>, part: &str) -> Result<(String, bool), String> {
+    let to = downloads()?;
     let mut arguments = Value::Object(arguments.clone());
     let (home, account) = agents::only(homes, &arguments, Right::Files)?;
-    if !Path::new(to).is_dir() {
-        return Err(format!("Le répertoire {to} n'existe pas."));
-    }
+    fs::create_dir_all(&to).map_err(|error| format!("Le répertoire {} ne se crée pas : {error}", to.display()))?;
     let asked = arguments.clone();
     if let Some(pending) = Pending::open(&home) {
         agents::place(&pending, &mut arguments);
     }
     let text = |name: &str| arguments[name].as_str().unwrap_or_default();
     let mut command = tools::command(&homes.tools.himalaya, &homes.agents_config(), &["attachment", "download"]);
-    command.args(["-a", &account.address, "-m", text("mailbox"), "-d", to, "--json", "--", text("message-id"), part]);
+    command.args(["-a", &account.address, "-m", text("mailbox"), "--json", "-d"]).arg(to);
+    command.args(["--", text("message-id"), part]);
     let answer = tools::Answer::new(&command.output().map_err(|error| error.to_string())?);
     match answer.code {
         0 => Ok((answer.json.to_string(), true)),
@@ -279,7 +285,7 @@ Si elle dit que la recherche est incomplète, `lister` montre déjà les mails q
 
 Une requête : des mots, tous exigés ; `"une phrase"` ; `debut*` ; `from:`, `to:`, `subject:`, `is:unread`, `has:attachment`, `date:2026-01..2026-03`, `or`, `not`. Si elle commence par un tiret, mettre `--` devant.
 
-Seuls les mails récents sont sur le PC, environ 90 jours : le dire quand rien n'est trouvé.
+Seuls les mails d'une période que l'utilisateur a choisie sont sur le PC. `onlySince` dit depuis quand (`null` : tous) : le dire quand rien n'est trouvé. Il peut l'allonger dans les réglages de l'appli, « Recevoir les mails depuis ».
 
 ## Les règles
 
