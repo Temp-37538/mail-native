@@ -1,17 +1,33 @@
 //! The mails of a folder or of a search, under the search field.
-use super::sidebar::{place_icon, place_name, role_name};
+use super::{
+    shell::title_strip,
+    sidebar::{account_mark, place_icon, place_name, role_name},
+};
 use crate::{
-    app::{App, Peek},
+    app::App,
     clock,
+    menu::{self, Item, entry, on_right_click},
+    motion::watch_pointer,
     ui::*,
     with,
 };
 use mail_data::{Place, Role, Summary};
 use std::{cell::Cell, sync::Arc};
-use zgx::{compose::prelude::*, scene::Insets, semantics::Role as Semantic};
+use zgx::{
+    compose::{VariableHeights, prelude::*, variable_virtual_list},
+    input::{EventContext, InputEvent},
+    reactive::Signal,
+    scene::{Color, Insets},
+    semantics::Role as Semantic,
+};
 
-const WIDTH: f32 = 372.;
-const HEIGHT: f32 = 82.;
+const WIDTH: f32 = 388.;
+const HEIGHT: f32 = 78.;
+const DAY_HEIGHT: f32 = 38.;
+/// Under each mail and each day, from one side of the list to the other.
+const UNDER: Insets = Insets { top: 0., right: 0., bottom: 1., left: 0. };
+/// The sender of a mail already read.
+const READ: Color = Color(200, 200, 200, 255);
 
 pub fn list(app: &App) -> View {
     let app = app.clone();
@@ -41,6 +57,7 @@ pub fn list(app: &App) -> View {
             .items_stretch()
             .border_edges(Insets { right: 1., ..Default::default() })
             .border_color(BORDER)
+            .child(title_strip())
             .child(search_field(&app))
             .child(title(&app))
             .child(content.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
@@ -54,7 +71,13 @@ fn search_field(app: &App) -> View {
         .placeholder_color(FAINT)
         .apply(bare_field)
         .text_size(13.)
-        .on_mount(with!([app] move |node| *app.search.borrow_mut() = Some(node)));
+        .on_mount(with!([app] move |node| *app.search.borrow_mut() = Some(node)))
+        .on_event(with!([app] move |event: &mut EventContext| match event.event {
+            InputEvent::Focus => app.searching.set(true),
+            InputEvent::Blur => app.searching.set(false),
+            _ => {}
+        }))
+        .apply(menu::editing);
     let end = switch(
         with!([app] move || app.query.with(String::is_empty)),
         with!([app] move |empty, _| match empty {
@@ -70,15 +93,13 @@ fn search_field(app: &App) -> View {
     row()
         .h(34.)
         .mx(12.)
-        .mt(12.)
+        .mt(4.)
         .px(10.)
         .gap(8.)
         .shrink_0()
         .items_center()
         .rounded(8.)
         .bg(CARD)
-        .border_1()
-        .border_color(EDGE)
         .child(icon(Icon::Search, 15., FAINT))
         .child(filling(field))
         .child(end.shrink_0())
@@ -101,24 +122,28 @@ fn title(app: &App) -> View {
         .shrink_0()
         .rounded(13.)
         .items_center()
-        .border_1()
         .reactive_style(with!([on] move || match on() {
-            true => Styles::new().bg(PRIMARY).border_color(PRIMARY).text_color(ON_PRIMARY),
-            false => Styles::new().border_color(EDGE).text_color(MUTED),
+            true => Styles::new().bg(PRIMARY).text_color(ON_PRIMARY),
+            false => Styles::new().text_color(MUTED),
         }))
         .pressed_when(on)
         .child(text("Non lus").text_size(12.).font_weight(500))
         .on_click(on_or_off(&app.unread_only));
     row()
         .w_full()
-        .h(52.)
-        .px(16.)
+        .h(50.)
+        .pt(6.)
+        .pl(20.)
+        .pr(14.)
         .gap(8.)
         .shrink_0()
         .items_center()
-        .border_edges(Insets { bottom: 1., ..Default::default() })
-        .border_color(BORDER)
-        .child(text_signal(with!([app] move || place_name(app.listed()).to_owned())).text_size(15.).font_weight(600))
+        .child(
+            text_signal(with!([app] move || place_name(app.listed()).to_owned()))
+                .text_size(17.)
+                .font_weight(600)
+                .letter_spacing(-0.3),
+        )
         .child(filling(text_signal(count).text_size(12.).text_color(FAINT).truncate()))
         .child(filter)
 }
@@ -130,32 +155,87 @@ fn nothing(app: &App) -> View {
         _ if app.starting() => {
             empty(Icon::Inbox, "Réception des mails", "La première fois peut prendre quelques minutes.")
         }
+        (Place::Folder(Role::Own(_)), _) => empty(Icon::Folder, "Aucun mail", "Rien ici depuis 90 jours."),
         (place, false) => empty(place_icon(place), "Aucun mail", "Ce dossier est vide."),
     })
 }
 
+/// A line of the list.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Row {
+    /// The day of the mails under it.
+    Day(&'static str),
+    /// `mixed`: the mails of several accounts are listed, and each says its own.
+    Mail { mail: Arc<Summary>, mixed: bool },
+}
+
+fn rows(mails: &[Arc<Summary>], days: &[(i64, &'static str)], mixed: bool) -> (Vec<Row>, Vec<usize>) {
+    let mut rows = Vec::with_capacity(mails.len() + days.len());
+    let (mut firsts, mut at) = (Vec::new(), 0);
+    for (from, name) in days {
+        // The latest first.
+        let end = at + mails[at..].partition_point(|mail| mail.date >= *from);
+        if end > at {
+            firsts.push(at);
+            rows.push(Row::Day(name));
+            rows.extend(mails[at..end].iter().map(|mail| Row::Mail { mail: mail.clone(), mixed }));
+        }
+        at = end;
+    }
+    (rows, firsts)
+}
+
 fn mails(app: &App) -> View {
-    virtual_list(
-        app.offset.clone(),
-        HEIGHT,
-        6,
-        with!([app] move || app.items.with(Vec::len)),
-        // A mail that changes is another line.
-        with!([app] move |at| {
+    let app = app.clone();
+    component(move |cx| {
+        let runtime = cx.runtime();
+        let shown: Signal<Vec<Row>> = cx.state(Vec::new());
+        let heights = VariableHeights::new(&runtime, 0, HEIGHT);
+        cx.retain(runtime.effect(with!([app, shown, heights, runtime] move || {
             let mixed = app.several() && (app.only.get().is_none() || app.listed() == Place::Everywhere);
-            app.items.with(|items| items.get(at).cloned()).map(|mail| (mail, mixed))
-        }),
-        with!([app] move |_, mail: Option<(Arc<Summary>, bool)>, _| {
-            mail.map_or_else(div, |(mail, mixed)| line(&app, &mail, mixed))
-        }),
-    )
-    .on_mount(with!([app] move |node| *app.list.borrow_mut() = Some(node)))
-    .scrollbar_style(edge_bar())
-    .role(Semantic::ListBox)
-    .accessible_label("Mails")
-    .w_full()
+            let (rows, firsts) = app.items.with(|items| rows(items, &clock::days(), mixed));
+            app.days.replace(firsts);
+            runtime.batch(|| {
+                let tall = |row: &Row| if matches!(row, Row::Day(_)) { DAY_HEIGHT } else { HEIGHT };
+                heights.replace(rows.iter().map(tall)).expect("heights above zero");
+                shown.set(rows);
+            });
+        })));
+        variable_virtual_list(
+            app.offset.clone(),
+            heights,
+            6,
+            // A mail that changes is another line.
+            move |at| shown.with(|rows| rows.get(at).cloned()),
+            with!([app] move |_, row: Option<Row>, cx| match row {
+                Some(Row::Mail { mail, mixed }) => line(&app, &mail, mixed, cx),
+                Some(Row::Day(name)) => day(name),
+                None => div(),
+            }),
+        )
+        .on_mount(with!([app] move |node| *app.list.borrow_mut() = Some(node)))
+        .scrollbar_style(edge_bar())
+        .role(Semantic::ListBox)
+        .accessible_label("Mails")
+        .w_full()
+        .flex_grow(1.)
+        .flex_basis(0.)
+    })
     .flex_grow(1.)
     .flex_basis(0.)
+    .min_h(0.)
+    .w_full()
+}
+
+fn day(name: &str) -> View {
+    row()
+        .w_full()
+        .h(DAY_HEIGHT)
+        .pl(34.)
+        .items_center()
+        .border_edges(UNDER)
+        .border_color(BETWEEN)
+        .child(text(name.to_owned()).text_size(12.).font_weight(500).text_color(FAINT))
 }
 
 /// Who a line is about: those written here are about whom they go to.
@@ -171,27 +251,29 @@ pub fn subject(subject: &str) -> &str {
     if subject.trim().is_empty() { "(sans objet)" } else { subject }
 }
 
-/// `mixed`: the mails of several accounts are listed, and each says its own.
-fn line(app: &App, mail: &Summary, mixed: bool) -> View {
+fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
     let id = mail.id.clone();
     let selected = with!([app, id] move || app.selected.with(|now| now.as_ref() == Some(&id)));
     let strong = if mail.seen { 400 } else { 600 };
     let found = app.runtime.untracked(|| app.listed()) == Place::Everywhere;
-    // The mail open is the one bright mark among the lines.
-    let bar = with!([selected] move || match selected() {
-        true => Styles::new().bg(PRIMARY),
-        false => Styles::new(),
-    });
-    let bar = div().absolute().left(0.).top(0.).w(2.).h(HEIGHT - 1.).reactive_style(bar);
+    let over = cx.state(false);
     let dot = div().size(7., 7.).shrink_0().rounded(3.5).when(!mail.seen, |view| view.bg(PRIMARY));
+    let end = switch(
+        with!([over] move || over.get()),
+        with!([app, mail] move |over, _| if over { quick(&app, &mail) } else { facts(&mail) }),
+    );
     let top = row()
         .w_full()
         .gap(6.)
         .items_center()
-        .child(filling(text(who(mail)).text_size(13.5).font_weight(strong).truncate()))
-        .when(mail.attached, |view| view.child(icon(Icon::Clip, 13., FAINT)))
-        .when(mail.starred, |view| view.child(icon_filled(Icon::Star, 13., TEXT)))
-        .child(text(clock::short(mail.date)).text_size(12.).text_color(FAINT).shrink_0());
+        .child(filling(
+            text(who(mail))
+                .text_size(13.5)
+                .font_weight(strong)
+                .text_color(if mail.seen { READ } else { TEXT })
+                .truncate(),
+        ))
+        .child(end.shrink_0());
     let middle = row()
         .w_full()
         .gap(6.)
@@ -204,24 +286,24 @@ fn line(app: &App, mail: &Summary, mixed: bool) -> View {
                 .truncate(),
         ))
         .when(found, |view| view.child(text(role_name(mail.folder)).text_size(11.).text_color(FAINT).shrink_0()));
-    let words = column().gap(4.).items_stretch().child(top).child(middle).child(
+    let words = column().gap(3.).items_stretch().child(top).child(middle).child(
         row()
             .w_full()
-            .h(16.)
-            .gap(6.)
+            .h(17.)
+            .gap(8.)
             .items_center()
             .child(filling(text(mail.preview.clone()).text_size(12.5).text_color(FAINT).truncate()))
-            .when(mixed, |view| view.child(mark(&app.mark(mail.id.account), 16.))),
+            .when_some(app.line(mail.id.account).filter(|_| mixed), |view, line| view.child(account_mark(line, 13.))),
     );
-    row()
+    let line = row()
         .w_full()
         .h(HEIGHT)
-        .pl(10.)
-        .pr(16.)
-        .gap(8.)
+        .pl(18.)
+        .pr(20.)
+        .gap(9.)
         .items_center()
-        .border_edges(Insets { bottom: 1., ..Default::default() })
-        .border_color(LINE)
+        .border_edges(UNDER)
+        .border_color(BETWEEN)
         .cursor(Cursor::Pointer)
         .role(Semantic::ListBoxOption)
         .focusable(false)
@@ -232,14 +314,140 @@ fn line(app: &App, mail: &Summary, mixed: bool) -> View {
             false => Styles::new(),
         }))
         .selected_when(selected)
-        .relative()
-        .child(bar)
         .child(dot)
         .child(filling(words))
+        .on_event(watch_pointer(over))
         .on_click(with!([app] move || {
             app.leave_search();
-            if app.selected.get_untracked().as_ref() != Some(&id) {
-                app.open(&id);
-            }
-        }))
+            app.choose(&id);
+        }));
+    on_right_click(line, with!([app, mail] move || for_mail(&app, &mail)))
+}
+
+/// What a line says at its end, before the pointer comes.
+fn facts(mail: &Summary) -> View {
+    row()
+        .gap(6.)
+        .items_center()
+        .when(mail.attached, |view| view.child(icon(Icon::Clip, 13., FAINT)))
+        .when(mail.starred, |view| view.child(icon_filled(Icon::Star, 12., TEXT)))
+        .child(text(clock::short(mail.date)).text_size(12.).text_color(FAINT))
+}
+
+/// What is done most, in the place of the date. As tall as the line of text it
+/// is on, for nothing to move.
+fn quick(app: &App, mail: &Arc<Summary>) -> View {
+    let button = |symbol: Icon, label: &str, act: fn(&App, &Arc<Summary>)| {
+        square_button(icon(symbol, 16., MUTED), 28., label, label, with!([app, mail] move || act(&app, &mail)))
+    };
+    let seen = match mail.seen {
+        true => button(Icon::Mail, "Marquer comme non lu", App::toggle_seen),
+        false => button(Icon::MailOpen, "Marquer comme lu", App::toggle_seen),
+    };
+    row()
+        .h(16.)
+        .mr(-6.)
+        .gap(2.)
+        .items_center()
+        .when(mail.folder != Role::Drafts, |view| view.child(seen))
+        .when(mail.folder != Role::Trash, |view| view.child(button(Icon::Trash, "Supprimer", App::delete)))
+}
+
+fn put_away(mail: &Summary) -> bool {
+    matches!(mail.folder, Role::Archive | Role::Trash | Role::Spam)
+}
+
+fn can_archive(app: &App, mail: &Summary) -> bool {
+    mail.folder == Role::Inbox && app.runtime.untracked(|| app.has(Role::Archive, Some(mail.id.account)))
+}
+
+/// What a right click offers for a mail. Nothing here opens it.
+pub fn for_mail(app: &App, mail: &Arc<Summary>) -> Vec<Item> {
+    let act = |symbol: Icon, label: &str, keys: &'static str, act: fn(&App, &Arc<Summary>)| {
+        entry(symbol, label, keys, with!([app, mail] move || act(&app, &mail)))
+    };
+    let mut items = Vec::new();
+    match mail.folder {
+        Role::Drafts => items.push(act(Icon::Pencil, "Modifier", "M", App::edit_draft)),
+        _ => {
+            items.push(act(Icon::Reply, "Répondre", "R", App::reply));
+            items.push(act(Icon::Forward, "Transférer", "F", App::forward));
+        }
+    }
+    items.push(Item::Rule);
+    items.push(match mail.starred {
+        true => act(Icon::Star, "Ne plus suivre", "S", App::toggle_star),
+        false => act(Icon::Star, "Suivre", "S", App::toggle_star),
+    });
+    if mail.folder != Role::Drafts {
+        items.push(match mail.seen {
+            true => act(Icon::Mail, "Marquer comme non lu", "U", App::toggle_seen),
+            false => act(Icon::MailOpen, "Marquer comme lu", "U", App::toggle_seen),
+        });
+    }
+    if put_away(mail) {
+        items.push(act(Icon::Back, "Remettre en réception", "E", App::archive));
+    } else if can_archive(app, mail) {
+        items.push(act(Icon::Archive, "Archiver", "E", App::archive));
+    }
+    // About whom it is from; those written here are from oneself.
+    if !matches!(mail.folder, Role::Drafts | Role::Sent) {
+        let address = mail.from.address.clone();
+        items.push(Item::Rule);
+        items.push(entry(
+            Icon::Person,
+            "Voir tous ses mails",
+            "",
+            with!([app, address] move || app.search_for(&address)),
+        ));
+        items.push(entry(Icon::Copy, "Copier son adresse", "", with!([app] move || app.copy(&address))));
+        if mail.folder == Role::Inbox {
+            items.push(match app.runtime.untracked(|| app.listed()) == Place::Blocked {
+                true => act(Icon::Unblock, "Débloquer l'expéditeur", "B", App::block),
+                false => act(Icon::Block, "Bloquer l'expéditeur", "B", App::block),
+            });
+        }
+    }
+    if mail.folder != Role::Trash {
+        items.push(Item::Rule);
+        items.push(act(Icon::Trash, "Supprimer", "Suppr", App::delete));
+    }
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mail_data::{MailId, Person};
+
+    fn mail(date: i64) -> Arc<Summary> {
+        Arc::new(Summary {
+            id: MailId { account: 1, local: date.to_string() },
+            folder: Role::Inbox,
+            from: Person { name: "Léa".into(), address: "lea@atelier.example".into() },
+            to: String::new(),
+            subject: String::new(),
+            preview: String::new(),
+            date,
+            seen: true,
+            starred: false,
+            attached: false,
+        })
+    }
+
+    #[test]
+    fn each_day_is_over_its_mails_and_empty_ones_do_not_show() {
+        let days = [(100, "a"), (50, "b"), (20, "c"), (i64::MIN, "d")];
+        let mails = [130, 100, 99, 10].map(mail);
+        let (rows, firsts) = rows(&mails, &days, false);
+        let names: Vec<_> = rows
+            .iter()
+            .map(|row| match row {
+                Row::Day(name) => (*name).to_owned(),
+                Row::Mail { mail, .. } => mail.date.to_string(),
+            })
+            .collect();
+        assert_eq!(names, ["a", "130", "100", "b", "99", "d", "10"]);
+        assert_eq!(firsts, [0, 2, 3]);
+    }
 }

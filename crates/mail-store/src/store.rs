@@ -2,10 +2,11 @@
 use crate::{
     Home, KIND,
     account::{Account, NAME, is_address},
-    body_text,
+    agents, asks, body_text,
     drafts::{self, Drafts, is_draft},
     google,
     moves::{self, Move, Moves},
+    parts::{self, Parts},
     previews::{self, Previews},
     tools::{self, Answer},
 };
@@ -17,7 +18,7 @@ use io_pimdir::{
         search::{PimdirIndex, PimdirSearchOptions},
     },
     codec::{PimdirAction, PimdirActionHandle},
-    intent::PimdirSubmit,
+    intent::{PimdirSubmit, SUBMIT},
     object::PimdirHash,
     placement::{PimdirFlags, PimdirLinkId},
     search::query::PimdirQuery,
@@ -25,7 +26,7 @@ use io_pimdir::{
 };
 use jiff::Timestamp;
 use mail_data::{
-    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role,
+    Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role, Service,
     Summary,
     text::{fold, words},
 };
@@ -37,8 +38,12 @@ use std::{
         Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, Ordering},
     },
+    thread::sleep,
+    time::{Duration, Instant},
 };
 
+/// How the queue tells the actions of the window from others.
+const PRODUCER: &str = "mail-native";
 const SEEN: &str = "\\Seen";
 const STARRED: &str = "\\Flagged";
 /// More mails than a folder holds.
@@ -47,6 +52,8 @@ const ALL: usize = 1_000_000;
 const RESULTS: usize = 2_000;
 /// Neverest did what it could: what is left waits for the next run.
 const INCOMPLETE: i32 = 4;
+/// The longest an agent keeps a mailbox from the window.
+const AGENT: Duration = Duration::from_secs(10);
 
 /// A mail as the store has it.
 struct Mail {
@@ -100,6 +107,8 @@ pub struct Store {
     /// One exchange at a time. Holds what the last one could not believe,
     /// see [`Store::receive`].
     exchange: Mutex<Vec<Value>>,
+    /// Tells agents that this program has the mailbox, see [`crate::asks`].
+    lock: Mutex<Option<fs::File>>,
 }
 
 fn told(error: PimdirError) -> Error {
@@ -110,8 +119,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The folder a mailbox is, as its server says, else by its usual names.
-fn role(collection: &PimdirCollection) -> Option<Role> {
+/// The usual folder a mailbox is, as its server says, else by its names.
+pub(crate) fn role(collection: &PimdirCollection) -> Option<Role> {
     match collection.role.as_deref() {
         Some("inbox") => return Some(Role::Inbox),
         Some("sent") => return Some(Role::Sent),
@@ -132,6 +141,33 @@ fn role(collection: &PimdirCollection) -> Option<Role> {
         "spam" | "junk" | "junk e-mail" | "junk email" | "indesirables" | "courrier indesirable" => Some(Role::Spam),
         "archive" | "archives" => Some(Role::Archive),
         _ => None,
+    }
+}
+
+/// Whether a folder shows what the others already do, as in Gmail, or is one
+/// that Outlook keeps for its other programs and has nothing in it.
+fn is_aside(collection: &PimdirCollection, is_empty: bool) -> bool {
+    const OF_OUTLOOK: [&str; 10] = [
+        "outbox",
+        "boite d'envoi",
+        "notes",
+        "conversation history",
+        "historique des conversations",
+        "sync issues",
+        "problemes de synchronisation",
+        "rss feeds",
+        "flux rss",
+        "journal",
+    ];
+    matches!(collection.role.as_deref(), Some("all" | "flagged" | "important"))
+        || is_empty && OF_OUTLOOK.contains(&fold(&collection.name).as_str())
+}
+
+/// The name of a folder of the person. Outlook can put them in the inbox.
+fn own_name(name: &str) -> &str {
+    match name.split_at_checked("inbox/".len()) {
+        Some((inbox, rest)) if inbox.eq_ignore_ascii_case("inbox/") && !rest.is_empty() => rest,
+        _ => name,
     }
 }
 
@@ -209,13 +245,18 @@ impl State {
             return Ok(());
         }
         let mut folders: Vec<Mails> = Vec::new();
-        for collection in reader.list_collections_by_account(Some(NAME)).map_err(told)? {
-            let Some(role) = role(&collection).filter(|_| collection.kind.starts_with(KIND)) else { continue };
-            // The first one of its kind: two would be shown as one.
-            if folders.iter().any(|folder| folder.role == role) {
+        let mut collections = reader.list_collections_by_account(Some(NAME)).map_err(told)?;
+        collections.retain(|collection| collection.kind.starts_with(KIND));
+        // What the server says goes before a name, and « Archive » before
+        // « Famille/Archive », which is the person's.
+        collections.sort_by_key(|one| (one.role.is_none(), one.name.matches('/').count()));
+        for collection in collections {
+            let items = reader.list_summaries(&collection.id, None, ALL).map_err(told)?;
+            if is_aside(&collection, items.is_empty()) {
                 continue;
             }
-            let items = reader.list_summaries(&collection.id, None, ALL).map_err(told)?;
+            let usual = role(&collection).filter(|role| folders.iter().all(|folder| folder.role != *role));
+            let role = usual.unwrap_or_else(|| Role::own(own_name(&collection.name)));
             let mails =
                 items.into_iter().map(|item| Mail::new(item, home.number, role, &collection.id, previews)).collect();
             folders.push(Mails { role, collection: collection.id, mails });
@@ -271,6 +312,12 @@ fn show_moved(folders: &mut [Mails], one: &Move) {
     let Some(from) = folders.iter_mut().find(|folder| folder.collection == one.from) else { return };
     let Some(at) = from.mails.iter().position(|mail| mail.seq == one.seq) else { return };
     let mut mail = from.mails.remove(at);
+    // Gmail then takes it out of all its labels.
+    if folders.iter().any(|folder| folder.collection == one.to && matches!(folder.role, Role::Trash | Role::Spam)) {
+        for folder in folders.iter_mut().filter(|folder| folder.collection != one.to) {
+            folder.mails.retain(|mail| mail.seq != one.seq);
+        }
+    }
     let Some(to) = folders.iter_mut().find(|folder| folder.collection == one.to) else { return };
     if to.mails.iter().any(|mail| mail.seq == one.seq) {
         return;
@@ -283,6 +330,24 @@ fn show_moved(folders: &mut [Mails], one: &Move) {
 
 impl Store {
     pub fn open(home: Home, account: Account) -> Result<Self, Error> {
+        // An agent has it for the time of a change. Beyond, it is another
+        // window: they lived together before.
+        let start = Instant::now();
+        let mut held = asks::take(&home)?;
+        while held.is_none() && start.elapsed() < AGENT {
+            sleep(Duration::from_millis(100));
+            held = asks::take(&home)?;
+        }
+        Self::open_with(home, account, held)
+    }
+
+    /// The same for an agent: nothing when another program has it.
+    pub fn open_alone(home: Home, account: Account) -> Result<Option<Self>, Error> {
+        let Some(held) = asks::take(&home)? else { return Ok(None) };
+        Self::open_with(home, account, Some(held)).map(Some)
+    }
+
+    fn open_with(home: Home, account: Account, held: Option<fs::File>) -> Result<Self, Error> {
         account.write_configs(&home)?;
         let previews = Previews::open(home.data.join(previews::FILE));
         let drafts = Drafts::open(home.data.join(drafts::FILE), home.number)?;
@@ -295,7 +360,33 @@ impl Store {
             state: Mutex::new(state),
             previews,
             exchange: Mutex::new(Vec::new()),
+            lock: Mutex::new(held),
         })
+    }
+
+    pub(crate) fn home(&self) -> &Home {
+        &self.home
+    }
+
+    /// The id of a mail that Himalaya names by its mailbox and its number.
+    pub(crate) fn named(&self, mailbox: &str, number: &str) -> Result<MailId, Error> {
+        let state = self.state()?;
+        let short = |name: &str| name.rsplit('/').next().unwrap_or(name).to_lowercase();
+        let find = |same: &dyn Fn(&str) -> bool| state.folders.iter().find(|folder| same(&folder.collection));
+        let folder = find(&|name| name == mailbox).or_else(|| find(&|name| short(name) == mailbox.to_lowercase()));
+        let seq = number.trim().parse().map_err(|_| Error::Missing)?;
+        let local = id(seq, &folder.ok_or(Error::Missing)?.collection);
+        state.find(&local)?;
+        Ok(self.id(&local))
+    }
+
+    /// Puts what an agent wrote among the drafts.
+    pub(crate) fn save_of_agent(&self, draft: Draft) -> Result<String, Error> {
+        lock(&self.state).drafts.save_of_agent(draft, Timestamp::now().as_second())
+    }
+
+    pub(crate) fn drop_of_agent(&self, id: &str) -> Result<(), Error> {
+        lock(&self.state).drafts.drop_of_agent(id)
     }
 
     pub fn account(&self) -> RwLockReadGuard<'_, Account> {
@@ -326,7 +417,9 @@ impl Store {
         let mut state = lock(&self.state);
         // Its files are open until then.
         (state.reader, state.stamp, state.folders) = (None, None, Vec::new());
-        Account::forget(&self.home)
+        let outcome = Account::forget(&self.home);
+        *lock(&self.lock) = None;
+        outcome
     }
 
     /// The state, as the store is now.
@@ -337,7 +430,7 @@ impl Store {
     }
 
     fn queue(&self) -> Result<PimdirProducer, Error> {
-        Ok(PimdirProducer::open(self.home.store(), "mail-native").map_err(told)?.for_account(NAME))
+        Ok(PimdirProducer::open(self.home.store(), PRODUCER).map_err(told)?.for_account(NAME))
     }
 
     fn enqueue(&self, collection: &str, action: &PimdirAction) -> Result<PimdirActionHandle, Error> {
@@ -514,6 +607,28 @@ impl Store {
         Ok(tools::call(&self.home.tools.neverest, &self.home.neverest_config(), &options)?)
     }
 
+    /// Has the labels of Gmail brought here too, for an account connected
+    /// before they were. If its folders change names with its language, what is
+    /// left there has to be told again. A failure waits for the next exchange.
+    fn learn_labels(&self) -> Result<(), Error> {
+        let account = self.account().clone();
+        let renamed = {
+            let state = self.state()?;
+            let collections = match &state.reader {
+                Some(reader) => reader.list_collections_by_account(Some(NAME)).map_err(told)?,
+                None => Vec::new(),
+            };
+            collections.iter().any(|one| one.role.as_deref() == Some("all") && account.repeats(&one.name))
+        };
+        if account.lacks_labels() || renamed {
+            match account.learn_folders(&self.home) {
+                Ok(account) => *self.account.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = account,
+                Err(error) => self.home.log("libelles", &error.to_string()),
+            }
+        }
+        Ok(())
+    }
+
     /// Neverest keeps the mails here when the server suddenly shows a folder
     /// empty, or most of it gone: it may have answered badly. The same answer
     /// twice is believed, or an inbox emptied elsewhere would stay full here.
@@ -536,6 +651,40 @@ impl Store {
         for entry in state.drafts.leaving() {
             if let Some(action) = entry.leaving.as_deref().and_then(|row| row.parse().ok()) {
                 self.withdraw(&state, &action)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes out of the queue what another program put there, an agent with
+    /// Himalaya: Neverest would do it at once, without the person. A mail to
+    /// send becomes a draft, for the person to send or not.
+    fn hold_others(&self) -> Result<(), Error> {
+        let mut state = self.state()?;
+        let Some(reader) = &state.reader else { return Ok(()) };
+        let mut queued = reader.list_pending_actions().map_err(told)?;
+        queued.retain(|queued| queued.producer != PRODUCER);
+        if queued.is_empty() {
+            return Ok(());
+        }
+        let blobs = reader.blobs();
+        for queued in queued {
+            let draft = match &queued.action {
+                PimdirAction::Unknown { kind, payload, object_hash: Some(object) } if kind == SUBMIT => {
+                    let to = PimdirSubmit::from_payload(payload).map(|submit| submit.rcpts.join(", "));
+                    let subject = PimdirSubmit::from_payload(payload).ok().and_then(|submit| submit.subject);
+                    let body = blobs.get(object)?.map(|message| body_text(&message));
+                    let (to, subject, body) =
+                        (to.unwrap_or_default(), subject.unwrap_or_default(), body.unwrap_or_default());
+                    Some(Draft { to, subject, body, answers: None })
+                }
+                _ => None,
+            };
+            if !self.withdraw(&state, &PimdirActionHandle { id: queued.id, store: None })? {
+                return Err(Error::Storage("Une action d'un autre programme n'a pas pu être retenue.".into()));
+            }
+            if let Some(draft) = draft {
+                state.drafts.save_of_agent(draft, Timestamp::now().as_second())?;
             }
         }
         Ok(())
@@ -626,6 +775,10 @@ impl Mailbox for Store {
         Person { name: address.clone(), address }
     }
 
+    fn service(&self) -> Option<Service> {
+        self.account().service()
+    }
+
     fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error> {
         let state = self.state()?;
         let mut folders: Vec<Folder> = state
@@ -654,10 +807,15 @@ impl Mailbox for Store {
             summary.is_in(query.place, &query.blocked)
                 && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id))
         };
-        // A mail to oneself is in two folders. The inbox comes first.
+        // A mail to oneself is in two folders, and one with a label too. The
+        // inbox comes first, the label last.
         let mut once = HashSet::new();
         let mut order: Vec<&Mails> = state.folders.iter().collect();
-        order.sort_by_key(|folder| folder.role != Role::Inbox);
+        order.sort_by_key(|folder| match folder.role {
+            Role::Inbox => 0,
+            Role::Own(_) => 2,
+            _ => 1,
+        });
         let mut list: Vec<Arc<Summary>> = order
             .iter()
             .flat_map(|folder| &folder.mails)
@@ -689,19 +847,24 @@ impl Mailbox for Store {
                 subject: entry.subject,
                 date: entry.date,
                 body: entry.body,
+                page: None,
                 attachments: Vec::new(),
             });
         }
         let body = self.body(&state, id)?;
         let Summary { id, folder, from, to, subject, date, .. } = (*state.find(id)?.1.summary).clone();
-        let attachments = mail::attachments::attachments(&body)
-            .into_iter()
-            .map(|file| Attachment {
-                name: if file.name.is_empty() { "Sans nom".into() } else { file.name },
-                bytes: file.size.unwrap_or_default(),
-            })
-            .collect();
-        Ok(Message { id, folder, from, to, subject, date, body: body_text(&body), attachments })
+        // The rest is work on this mail alone.
+        drop(state);
+        let Parts { page, attachments } = Parts::of(&body);
+        Ok(Message { id, folder, from, to, subject, date, body: body_text(&body), page, attachments })
+    }
+
+    fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error> {
+        let body = {
+            let state = self.state()?;
+            self.body(&state, id)?
+        };
+        parts::attachment(&body, at).ok_or(Error::Missing)
     }
 
     fn change(&self, id: &str, change: Change) -> Result<Before, Error> {
@@ -714,12 +877,25 @@ impl Mailbox for Store {
                 Change::Move(_) => Err(Error::Refused("Un brouillon ne se range pas.".into())),
             };
         }
+        // Out of the trash of Gmail a mail goes back to a single folder, and
+        // keeps its labels: deleted from the inbox, it finds both again.
+        let received = match (change, state.find(id)?.0.role) {
+            (Change::Move(Role::Trash), Role::Own(_)) if self.account().is_gmail() => state.folder(Role::Inbox),
+            _ => None,
+        };
+        let received = received.map(|inbox| self::id(split(id).map_or(0, |(seq, _)| seq), &inbox.collection));
+        let received = received.filter(|id| state.find(id).is_ok());
+        let id = received.as_deref().unwrap_or(id);
         let (folder, mail) = state.find(id)?;
         let Summary { seen, starred, .. } = *mail.summary;
         let mut before = Before { id: self.id(id), now: self.id(id), folder: folder.role, seen, starred };
         match change {
             Change::Seen(seen) => self.set_flag(&folder.collection, mail, SEEN, seen)?,
             Change::Starred(starred) => self.set_flag(&folder.collection, mail, STARRED, starred)?,
+            // Gmail would take the label off, wherever else the mail is.
+            Change::Move(role) if role != Role::Trash && matches!(folder.role, Role::Own(_)) => {
+                return Err(Error::Refused("Ce mail est déjà rangé dans un dossier.".into()));
+            }
             Change::Move(role) => {
                 let to = state.folder(role).ok_or_else(|| {
                     let name = if role == Role::Archive { "d'archives" } else { "pour ça" };
@@ -777,6 +953,10 @@ impl Mailbox for Store {
         lock(&self.state).drafts.save(id, draft, Timestamp::now().as_second())
     }
 
+    fn check(&self, draft: &Draft) -> Result<(), Error> {
+        recipients(&draft.to).map(drop)
+    }
+
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
         let recipients = recipients(&draft.to)?;
         // A draft first: nothing that follows can lose it.
@@ -800,11 +980,19 @@ impl Mailbox for Store {
             return Err(Error::Offline);
         }
         let mut doubts = lock(&self.exchange);
+        self.hold_others()?;
+        if whole {
+            self.learn_labels()?;
+        }
         let refused_moves = if whole { self.move_there()? } else { 0 };
-        let answer = match whole {
+        let mut answer = match whole {
             true => self.receive(&mut doubts)?,
             false => self.sync(&["--intents-only"])?,
         };
+        // The last mail of a label was deleted here: no need to doubt for long.
+        if whole && !doubts.is_empty() && self.state()?.moves.all().iter().any(|one| one.asked) {
+            answer = self.receive(&mut doubts)?;
+        }
         let blocked = self.account().is_send_blocked(&answer.json.to_string());
         if blocked {
             self.keep_here()?;
@@ -817,6 +1005,7 @@ impl Mailbox for Store {
         self.home.log("reste", &held.join("\n"));
         exchange.held = held.len() + refused_moves;
         if whole && matches!(answer.code, 0 | 3) {
+            agents::mark_received(&self.home);
             let left = self.state()?.settle_moves()?;
             // A folder just emptied is believed at the next exchange.
             if doubts.is_empty() {

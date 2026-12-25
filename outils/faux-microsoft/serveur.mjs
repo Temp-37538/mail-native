@@ -22,6 +22,7 @@ const IMAP = 4013;
 const SMTP = 4014;
 const BEHIND = { imap: 3143, smtp: 3025 }; // GreenMail
 const FOLDERS = ["Sent", "Drafts", "Deleted", "Junk", "Archive"]; // les noms d'Outlook
+const OWN = ["Projets", "Projets/Atelier", "Factures", "Outbox", "Notes"]; // les siens, et deux d'Outlook, vides
 mkdirSync(folder, { recursive: true });
 
 const [key, certificate] = ["cle.pem", "certificat.pem"].map((name) => path.join(folder, name));
@@ -244,23 +245,26 @@ net.createServer((socket) => submission(socket, false)).listen(SMTP, "127.0.0.1"
 // ----------------------------------------------------------- les boîtes --
 
 const encoded = (text) => `=?utf-8?B?${Buffer.from(text).toString("base64")}?=`;
+// Le dernier champ, s'il est là : son dossier.
 const MAILS = [
   ["Salomé Roux", "salome@atelier.example", "Photos de la table", 190, "Bonjour,\n\nVoici où en est la table : le plateau est poncé, il reste l'huile. Elle sera prête jeudi.\n\nSalomé"],
   ["Mairie de Valombre", "accueil@valombre.example", "Votre rendez-vous du 6 janvier", 1500, "Bonjour,\n\nVotre rendez-vous est confirmé le 6 janvier à 10 h, bureau 4. Pensez à un justificatif de domicile.\n\nLe service accueil"],
   ["Idris Benali", "idris@equipe.example", "Compte rendu de lundi", 2900, "Salut,\n\nLe compte rendu est prêt. Trois points restent ouverts : les délais, la livraison et le devis.\n\nIdris"],
   ["Coopérative du Pré", "panier@dupre.example", "Le panier de la semaine", 4400, "Au menu : poireaux, courges, pommes et un pot de miel. Retrait vendredi dès 17 h."],
+  ["Scierie Morel", "commandes@morel.example", "Planches de chêne : livraison", 6200, "Bonjour,\n\nVos planches partent lundi. Comptez trois jours.\n\nScierie Morel", "Projets/Atelier"],
+  ["Énergie Ouest", "clients@ouest.example", "Facture de décembre", 8000, "Votre facture de décembre est de 61 €.", "Factures"],
 ];
 const fill = async (address) => {
   const box = await mailbox(address);
-  for (const name of FOLDERS) await box.ask(`CREATE ${name}`);
-  for (const [name, from, subject, ago, text] of MAILS.toReversed()) {
+  for (const name of [...FOLDERS, ...OWN]) await box.ask(`CREATE ${name}`);
+  for (const [name, from, subject, ago, text, folder = "INBOX"] of MAILS.toReversed()) {
     const date = new Date(Date.now() - ago * 60_000).toUTCString().replace("GMT", "+0000");
     const message = [
       `From: ${encoded(name)} <${from}>`, `To: ${address}`, `Subject: ${encoded(subject)}`, `Date: ${date}`,
       `Message-ID: <${ago}@${from.split("@")[1]}>`, "MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8",
       "Content-Transfer-Encoding: base64", "", Buffer.from(text).toString("base64"),
     ].join("\r\n");
-    await box.append("INBOX", Buffer.from(message));
+    await box.append(folder, Buffer.from(message));
   }
   box.socket.end();
 };

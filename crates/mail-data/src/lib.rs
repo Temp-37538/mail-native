@@ -7,7 +7,11 @@ pub mod text;
 
 pub use accounts::Accounts;
 
-use std::{collections::HashSet, fmt, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fmt,
+    sync::{Arc, Mutex},
+};
 
 /// A mail among those of every account.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -31,6 +35,23 @@ pub enum Role {
     Archive,
     Spam,
     Trash,
+    /// One the person made, or a label of Gmail, by its name with those it is
+    /// in: `Maison/Travaux`. Two accounts may have the same.
+    Own(&'static str),
+}
+
+impl Role {
+    /// The folder of this name. The names are few and kept until the end.
+    pub fn own(name: &str) -> Self {
+        static NAMES: Mutex<BTreeSet<&str>> = Mutex::new(BTreeSet::new());
+        let mut names = NAMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let known = names.get(name).copied();
+        Self::Own(known.unwrap_or_else(|| {
+            let kept: &'static str = name.to_owned().leak();
+            names.insert(kept);
+            kept
+        }))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +65,13 @@ pub struct Folder {
 pub struct Person {
     pub name: String,
     pub address: String,
+}
+
+/// Who keeps a mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Service {
+    Google,
+    Microsoft,
 }
 
 /// A mail as a list shows it.
@@ -89,10 +117,35 @@ pub struct Message {
     pub to: String,
     pub subject: String,
     pub date: i64,
+    /// Its text, for an answer and for a mail without a page.
     pub body: String,
+    pub page: Option<Arc<Page>>,
     pub attachments: Vec<Attachment>,
 }
 
+/// A mail laid out by its sender, made harmless: see `mail_store::page`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub html: String,
+    /// The images that came inside the mail. The page asks for them by their
+    /// place here: `image/0`.
+    pub images: Vec<Picture>,
+    /// Whether it wants images from the internet, which tell its sender that
+    /// it was read.
+    pub remote: bool,
+    /// Where the links lead whose text names another site. The page has their
+    /// place here instead: `lien/0`.
+    pub lying: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// `image/png`
+    pub kind: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A file that came with a mail. Its place in the list names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     pub name: String,
@@ -211,15 +264,21 @@ pub trait Mailbox: Send + Sync {
     fn number(&self) -> u32;
     /// Whose mails these are.
     fn owner(&self) -> Person;
+    /// None for those of the tests.
+    fn service(&self) -> Option<Service>;
     /// The inbox is counted without the blocked mails.
     fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error>;
     /// The latest first.
     fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error>;
     fn read(&self, id: &str) -> Result<Message, Error>;
+    /// What is in the attachment at this place of the list of `read`.
+    fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error>;
     fn change(&self, id: &str, change: Change) -> Result<Before, Error>;
     fn undo(&self, before: Before) -> Result<(), Error>;
     /// Saves over the draft `id`, or a new one. Answers its id.
     fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error>;
+    /// Whether a mail could be sent as it is, for one that waits before.
+    fn check(&self, draft: &Draft) -> Result<(), Error>;
     /// Takes the mail to send, which was the draft `id`. It leaves at the
     /// next exchange, even after a restart.
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error>;

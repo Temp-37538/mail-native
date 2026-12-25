@@ -1,56 +1,55 @@
 //! The mail being written.
+use super::{
+    reader::{COLUMN, SIDE},
+    sidebar::symbol_of,
+    suggest::Suggestions,
+};
 use crate::{
-    app::{App, Shown, Writing},
-    ui::{self, *},
+    app::{App, Writing},
+    menu::{Item, editing, under},
+    motion::entering,
+    ui::*,
     with,
 };
+use std::time::Duration;
 use zgx::{
-    compose::{menu, menu_item, prelude::*},
+    compose::prelude::*,
     input::{EventContext, InputEvent, Key},
     reactive::Signal,
     scene::Insets,
 };
 
-const WIDTH: f32 = 700.;
+const TOP: f32 = 42.;
+const LINE_HEIGHT: f32 = 44.;
+const LABEL: f32 = 52.;
 
-pub fn dialog(app: &App) -> View {
-    let app = app.clone();
-    component(move |cx| {
-        let content = switch_or_none(
-            with!([app] move || app.writing.get()),
-            with!([app] move |writing, cx| writing.map(|Shown(writing)| content(&app, &writing, cx))),
-        );
-        let shown = with!([app] move || app.writing.with(Option::is_some));
-        ui::dialog("Écrire un mail", WIDTH, cx, shown, with!([app] move || app.stop_writing()), content)
-    })
-}
-
-fn content(app: &App, writing: &Writing, cx: &mut Context) -> View {
+/// Takes the place of the mail open: what is quoted is in the text.
+pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
     let field = |label: &str, value: &Signal<String>| {
         text_input(label, value.clone()).apply(bare_field).text_size(14.).flex_grow(1.).flex_basis(0.).min_w(0.)
     };
     let line = |label: &str, field: View| {
         row()
             .w_full()
-            .h(44.)
-            .px(20.)
-            .gap(12.)
+            .h(LINE_HEIGHT)
             .shrink_0()
             .items_center()
             .border_edges(Insets { bottom: 1., ..Default::default() })
-            .border_color(LINE)
-            .child(text(label.to_owned()).w(44.).shrink_0().text_size(13.).text_color(FAINT))
+            .border_color(BORDER)
+            .child(text(label.to_owned()).w(LABEL).shrink_0().text_size(13.).text_color(FAINT))
             .child(field)
     };
     let (mut to, subject) = (field("À", &writing.to), field("Objet", &writing.subject));
+    let suggestions = Suggestions::new(app, &writing.to, cx);
     let mut body = text_area("Texte du mail", writing.body.clone())
         .apply(bare_field)
         .w_full()
-        .h(330.)
-        .px(20.)
-        .py(16.)
-        .text_size(14.5)
-        .line_height(23.)
+        .flex_grow(1.)
+        .flex_basis(0.)
+        .min_h(0.)
+        .pt(20.)
+        .text_size(15.)
+        .line_height(25.)
         .text_wrap(true);
     match writing.is_addressed() {
         true => body = focused(body, writing.caret(), cx),
@@ -67,12 +66,11 @@ fn content(app: &App, writing: &Writing, cx: &mut Context) -> View {
     });
     let top = row()
         .w_full()
-        .h(48.)
-        .pl(20.)
-        .pr(10.)
+        .h(TOP)
+        .mb(6.)
         .shrink_0()
         .items_center()
-        .child(filling(text(writing.title).text_size(14.).font_weight(600)))
+        .child(filling(text(writing.title).text_size(17.).font_weight(600).letter_spacing(-0.3)))
         .child(icon_button(
             icon(Icon::X, 16., MUTED),
             "Fermer",
@@ -81,26 +79,38 @@ fn content(app: &App, writing: &Writing, cx: &mut Context) -> View {
         ));
     let bottom = row()
         .w_full()
-        .p(14.)
+        .py(18.)
         .gap(10.)
         .shrink_0()
         .items_center()
-        .border_edges(Insets { top: 1., ..Default::default() })
-        .border_color(BORDER)
         .child(primary(Some(Icon::Send), "Envoyer").on_click(with!([app] move || app.send())))
         .child(keys("Ctrl Entrée"))
         .child(filling(problem(&writing.problem)))
         .child(quiet(None, "Abandonner").on_click(with!([app] move || app.drop_writing())));
-    column()
+    let content = column()
         .w_full()
+        .max_w(COLUMN)
+        .h_full()
+        .px(SIDE)
         .items_stretch()
+        .on_mount(with!([app] move |node| *app.pane.borrow_mut() = Some(node)))
         .on_event(keys_down)
         .child(top)
         .when(app.several(), |view| view.child(line("De", sender(app, writing))))
-        .child(line("À", to))
-        .child(line("Objet", subject))
-        .child(body)
+        .child(line("À", suggestions.field(filling(editing(to)))))
+        .child(line("Objet", filling(editing(subject))))
+        .child(editing(body).w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
         .child(bottom)
+        .relative()
+        .child(
+            suggestions
+                .list()
+                .absolute()
+                .left(SIDE + LABEL - 10.)
+                .top(TOP + 6. + LINE_HEIGHT * if app.several() { 2. } else { 1. } - 4.)
+                .z(1),
+        );
+    entering(column().w_full().h_full().items_start().child(content), Duration::from_millis(160), 8.)
 }
 
 /// The address it leaves from, and the way to take another. An answer leaves
@@ -126,15 +136,16 @@ fn sender(app: &App, writing: &Writing) -> View {
             .on_click(on_or_off(&open));
         let choice = |line: &std::rc::Rc<crate::app::Line>| {
             let number = line.number;
-            menu_item(line.owner.address.clone()).on_click(with!([from] move || {
+            let run = with!([from] move || {
                 from.set(number);
-            }))
+            });
+            Item::Entry {
+                symbol: Box::new(symbol_of(line)),
+                label: line.owner.address.clone(),
+                keys: "",
+                run: std::rc::Rc::new(run),
+            }
         };
-        menu("Adresse d'envoi", open, anchor)
-            .bg(BACKGROUND)
-            .border_1()
-            .border_color(EDGE)
-            .rounded(8.)
-            .children(app.lines.iter().map(choice).collect::<Vec<_>>())
+        under("Adresse d'envoi", open, anchor, app.lines.iter().map(choice).collect())
     })
 }

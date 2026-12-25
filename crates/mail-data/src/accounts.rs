@@ -1,7 +1,11 @@
 //! Several accounts as one: their mails together or apart, each change going
 //! to the account that has the mail.
-use crate::{Before, Blocked, Change, Draft, Error, Folder, MailId, Mailbox, Message, Person, Query, Role, Summary};
+use crate::{
+    Before, Blocked, Change, Draft, Error, Folder, MailId, Mailbox, Message, Person, Place, Query, Role, Service,
+    Summary, text::fold,
+};
 use std::{
+    collections::HashMap,
     fs, io,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
@@ -40,6 +44,47 @@ impl Accounts {
         self.boxes.iter().map(|one| (one.number(), one.owner())).collect()
     }
 
+    pub fn service(&self, account: u32) -> Option<Service> {
+        self.of(account).ok()?.service()
+    }
+
+    /// Who the mails were exchanged with, those written to most often first.
+    /// The trash, the spam and the blocked senders are left out.
+    pub fn people(&self) -> Vec<Person> {
+        let query = Query {
+            place: Place::Everywhere,
+            text: String::new(),
+            unread_only: false,
+            keep: None,
+            blocked: Arc::default(),
+        };
+        let own: Vec<String> = self.owners().into_iter().map(|(_, owner)| owner.address.to_lowercase()).collect();
+        // By address: the person, and how much they count.
+        let mut known: HashMap<String, (Person, usize)> = HashMap::new();
+        for mail in self.look(None, query).items {
+            let (people, weight) = match mail.folder {
+                Role::Drafts => continue,
+                Role::Sent => (addressees(&mail.to), WRITTEN_TO),
+                _ => (vec![mail.from.clone()], 1),
+            };
+            for person in people {
+                let address = person.address.to_lowercase();
+                if !address.contains('@') || own.contains(&address) || is_unread(&address) {
+                    continue;
+                }
+                let (kept, count) = known.entry(address).or_insert_with(|| (person.clone(), 0));
+                *count += weight;
+                // Mails sent to a bare address do not tell the name.
+                if kept.name.is_empty() || kept.name == kept.address {
+                    kept.name = person.name;
+                }
+            }
+        }
+        let mut people: Vec<_> = known.into_values().collect();
+        people.sort_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.address.cmp(&b.address)));
+        people.into_iter().map(|(person, _)| person).collect()
+    }
+
     pub fn of(&self, account: u32) -> Result<&dyn Mailbox, Error> {
         self.boxes.iter().find(|one| one.number() == account).map(|one| &**one).ok_or(Error::Missing)
     }
@@ -74,6 +119,10 @@ impl Accounts {
         self.of(id.account)?.read(&id.local)
     }
 
+    pub fn attachment(&self, id: &MailId, at: usize) -> Result<Vec<u8>, Error> {
+        self.of(id.account)?.attachment(&id.local, at)
+    }
+
     pub fn change(&self, id: &MailId, change: Change) -> Result<Before, Error> {
         self.of(id.account)?.change(&id.local, change)
     }
@@ -88,6 +137,12 @@ impl Accounts {
         let local = self.of(from)?.save_draft(here.map(|id| &*id.local), draft)?;
         self.drop_moved(id, from)?;
         Ok(MailId { account: from, local })
+    }
+
+    /// Keeps a mail about to be sent among the drafts, if it can be.
+    pub fn hold(&self, id: Option<&MailId>, from: u32, draft: Draft) -> Result<MailId, Error> {
+        self.of(from)?.check(&draft)?;
+        self.save_draft(id, from, draft)
     }
 
     /// Takes the mail to send `from` this account, which was the draft `id`.
@@ -131,6 +186,48 @@ impl Accounts {
     }
 }
 
+/// How much a mail written to someone counts, over one received.
+const WRITTEN_TO: usize = 5;
+
+/// Whether it says of itself that no one reads what it gets.
+fn is_unread(address: &str) -> bool {
+    let name: String = address.split('@').next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect();
+    ["noreply", "donotreply", "nepasrepondre"].iter().any(|word| name.contains(word))
+}
+
+/// The people of a « To » line: `Léa <lea@a.example>, jean@b.example`.
+fn addressees(line: &str) -> Vec<Person> {
+    let one = |part: &str| {
+        let (name, address) = match part.split_once('<') {
+            Some((name, rest)) => (name.trim().trim_matches('"'), rest.trim_end_matches('>').trim()),
+            None => ("", part.trim()),
+        };
+        Person { name: name.trim().to_owned(), address: address.to_owned() }
+    };
+    line.split([',', ';']).map(one).filter(|person| !person.address.is_empty()).collect()
+}
+
+/// Those a few letters may mean: the start of the name or of the address
+/// first, then that of any word in them, accents and case ignored.
+pub fn suggest<'a>(people: &'a [Person], typed: &str, most: usize) -> Vec<&'a Person> {
+    let typed = fold(typed.trim());
+    if typed.is_empty() {
+        return Vec::new();
+    }
+    let (mut first, mut then) = (Vec::new(), Vec::new());
+    for person in people {
+        let texts = [fold(&person.name), fold(&person.address)];
+        let in_word =
+            |text: &String| text.match_indices(&typed).any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric));
+        if texts.iter().any(|text| text.starts_with(&typed)) {
+            first.push(person);
+        } else if texts.iter().any(in_word) {
+            then.push(person);
+        }
+    }
+    first.into_iter().chain(then).take(most).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +260,27 @@ mod tests {
         assert_eq!(all.items.len(), one.items.len() + two.items.len());
         // The counts are those of every account all the same.
         assert_eq!(two.folders.len(), 2);
+    }
+
+    #[test]
+    fn the_people_written_to_are_suggested_first() {
+        let accounts = accounts(None);
+        let draft = Draft { to: "Zoé Martin <zoe@nord.example>, lea.b@sud.example".into(), ..Draft::default() };
+        for _ in 0..200 {
+            accounts.send(None, 1, draft.clone()).unwrap();
+        }
+        let people = accounts.people();
+        assert!(people.iter().all(|person| person.address != "moi@boite.example"));
+        let find = |typed: &str| suggest(&people, typed, 3).into_iter().map(|one| &*one.address).collect::<Vec<_>>();
+        assert_eq!(find("zoe")[0], "zoe@nord.example");
+        assert_eq!(find("MARTIN Z").len(), 0);
+        assert_eq!(find("lea")[0], "lea.b@sud.example");
+        assert!(find("lea").len() > 1);
+        assert!(is_unread("no-reply@shop.example") && is_unread("ne_pas_repondre@shop.example"));
+        assert!(!is_unread("reply@shop.example"));
+        // Not in the middle of a word, and nothing typed suggests no one.
+        assert!(!find("artin").contains(&"zoe@nord.example"));
+        assert!(find(" ").is_empty());
     }
 
     #[test]

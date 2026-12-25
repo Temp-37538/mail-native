@@ -27,6 +27,9 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
       # Les programmes que l'exe emporte.
       MAIL_OUTILS_GZ: ${{ github.workspace }}/emporte
+      # Pas de carte graphique ici : sans ceci, zgx dessine sans elle et ne
+      # montre pas WebView2, donc pas les mails mis en page.
+      ZGX_RENDERER: gpu
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -79,22 +82,30 @@ jobs:
           }
           Add-Type -Namespace Win -Name Mouse -MemberDefinition @'
           [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, int[] point);
+          [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
           [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
           [DllImport("user32.dll")] public static extern void mouse_event(int what, int x, int y, int data, IntPtr extra);
           '@
           # Reste d'abord sur le bouton, comme une personne : l'info-bulle s'ouvre.
-          function Click-At($app, $x, $y, $seconds) {
-            $app.Refresh()
+          function Click-At($app, $x, $y, $seconds, $right) {
             $point = [int[]]($x, $y)
-            [Win.Mouse]::ClientToScreen($app.MainWindowHandle, $point) | Out-Null
+            [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
             [Win.Mouse]::SetCursorPos($point[0] - 3, $point[1]) | Out-Null
             Start-Sleep -Milliseconds 100
             [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
             Start-Sleep -Milliseconds 1200
-            [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+            [Win.Mouse]::mouse_event($(if ($right) { 8 } else { 2 }), 0, 0, 0, [IntPtr]::Zero)
             Start-Sleep -Milliseconds 80
-            [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+            [Win.Mouse]::mouse_event($(if ($right) { 16 } else { 4 }), 0, 0, 0, [IntPtr]::Zero)
             Start-Sleep -Seconds $seconds
+          }
+          # La couleur d'un point de la fenetre.
+          function Get-Color($x, $y) {
+            $point = [int[]]($x, $y)
+            [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
+            $picture = New-Object System.Drawing.Bitmap 1, 1
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($point[0], $point[1], 0, 0, $picture.Size)
+            $picture.GetPixel(0, 0)
           }
           function Test-Alive($app) {
             $app.Refresh()
@@ -110,6 +121,8 @@ jobs:
             $app = Start-Process "out/Mail-$env:VERSION.exe" -PassThru
             Start-Sleep -Seconds 12
             Test-Alive $app
+            # Gardee : cachee, Windows en donnerait une autre, interne.
+            $script:window = $app.MainWindowHandle
             Show-App $app
             $app
           }
@@ -118,6 +131,7 @@ jobs:
             $app.CloseMainWindow() | Out-Null
             if (-not $app.WaitForExit(5000)) { Write-Error "Ne se ferme pas"; exit 1 }
           }
+          $env:MAIL_MESURE = "$env:RUNNER_TEMP/mesure.txt"
           $app = Open-App
           Save-Screen 1-connexion
           Press "{TAB}{ENTER}" 2
@@ -135,8 +149,40 @@ jobs:
           Press "^{ENTER}" 3
           Save-Screen 6-envoye
           # Archiver, a la souris.
-          Click-At $app 656 56 2
+          Click-At $app 684 53 2
           Save-Screen 7-archive
+          # Un mail mis en page et piege : rien ne part avant qu'on demande les images.
+          $visits = "$env:MAIL_GOOGLE/visites.txt"
+          Click-At $app 440 200 1
+          # Le premier demarrage de WebView2 prend plus de 10 secondes ici.
+          foreach ($i in 1..60) { if (Test-Path $env:MAIL_MESURE) { break }; Start-Sleep -Seconds 1 }
+          Start-Sleep -Seconds 3
+          Save-Screen 20-mail-html
+          Get-Content $env:MAIL_MESURE
+          if ((Get-Item $visits).Length -ne 0) { Get-Content $visits; Write-Error "Le mail a appele son expediteur"; exit 1 }
+          Click-At $app 925 306 5
+          Save-Screen 21-images-affichees
+          if ((Get-Item $visits).Length -eq 0) { Get-Content $env:MAIL_MESURE; Write-Error "Les images n'ont pas ete demandees"; exit 1 }
+          [Win.Mouse]::SetCursorPos(850, 600) | Out-Null
+          1..6 | ForEach-Object { [Win.Mouse]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero); Start-Sleep -Milliseconds 150 }
+          Start-Sleep -Seconds 1
+          Save-Screen 22-bas-du-mail
+          # L'image verte du haut est partie : la souris atteint la page.
+          $color = Get-Color 800 420
+          if ($color.G - $color.R -gt 50) { Write-Error "La molette ne fait pas defiler le mail"; exit 1 }
+          Click-At $app 737 225 2
+          # Sans carte graphique, elle peut tarder.
+          foreach ($i in 1..20) { if ((Get-Color 512 420).R -gt 60) { break }; Start-Sleep -Seconds 1 }
+          "Image jointe : $i s"
+          Save-Screen 23-image-jointe
+          if ((Get-Color 512 420).R -le 60) { Write-Error "L'image jointe reste noire"; exit 1 }
+          Press "{ESC}" 1
+          # D'un mail mis en page a un autre, pour le temps.
+          Press "{DOWN 3}" 3
+          Save-Screen 24-autre-mail-html
+          Get-Content $env:MAIL_MESURE
+          $web = Get-Process msedgewebview2 -ErrorAction SilentlyContinue
+          "WebView2 : $($web.Count) processus, $([int](($web | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB)) Mo"
           Start-Sleep -Seconds 8
           Test-Alive $app
           "Titre : $($app.MainWindowTitle), memoire : $([int]($app.WorkingSet64 / 1MB)) Mo"
@@ -144,15 +190,54 @@ jobs:
           # L'acces vient maintenant du coffre de Windows : rien a refaire.
           $app = Open-App
           Save-Screen 8-reouverture
-          Close-App $app
+          # Garder en arriere-plan : fermer cache, un lien de mail fait revenir.
+          function Test-That($what, $ok) {
+            "$what : $ok"
+            if (-not $ok) { Save-Screen echec; Write-Error $what; exit 1 }
+          }
+          function Test-Shown { [Win.Mouse]::IsWindowVisible($script:window) }
+          $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
+          Click-At $app 72 666 1
+          Click-At $app 130 188 1
+          Click-At $app 942 348 1
+          Save-Screen 13-general
+          Test-That "Demarre avec Windows" ((Get-ItemProperty $run)."Mail Native" -like "*--arriere-plan*")
+          Press "{ESC}" 1
+          $app.CloseMainWindow() | Out-Null
+          Start-Sleep -Seconds 2
+          Test-Alive $app
+          Test-That "Fenetre cachee" (-not (Test-Shown))
+          $second = Start-Process "out/Mail-$env:VERSION.exe" "mailto:lea@atelier.example?subject=Salon" -PassThru
+          Start-Sleep -Seconds 4
+          Test-That "Une seule appli" $second.HasExited
+          Test-That "Fenetre revenue" (Test-Shown)
+          Show-App $app
+          Save-Screen 14-lien
+          Press "{ESC}" 1
+          Click-At $app 72 666 1
+          Click-At $app 130 188 1
+          # Windows ouvre sa page de choix, par-dessus.
+          Click-At $app 890 143 4
+          Save-Screen 15-client-mail
+          Test-That "Proposee comme client mail" ((Get-ItemProperty "HKCU:/Software/RegisteredApplications")."Mail Native")
+          Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process
+          Show-App $app
+          Click-At $app 942 414 1
+          Test-That "Quittee" ($app.WaitForExit(5000))
+          Remove-ItemProperty $run "Mail Native"
+          Remove-Item "$env:LOCALAPPDATA/mail-native/reglages.txt"
           # Trois comptes inventes : tous ensemble, puis un seul, a la souris.
           $env:MAIL_DEMO = "1"
           $app = Open-App
           Save-Screen 9-comptes
-          Click-At $app 120 178 1
-          Click-At $app 440 180 2
+          Click-At $app 120 170 1
+          Click-At $app 440 200 2
           Save-Screen 10-un-compte
-          Click-At $app 72 766 2
+          # Le menu du clic droit, sur un mail qui n'est pas ouvert.
+          Click-At $app 440 280 1 $true
+          Save-Screen 12-clic-droit
+          Press "{ESC}" 1
+          Click-At $app 72 666 2
           Save-Screen 11-reglages
           Press "{ESC}" 1
           Close-App $app
@@ -169,6 +254,36 @@ jobs:
         run: |
           paquet/himalaya.exe envelope list -m compte/imap/Archive -c "$LOCALAPPDATA/mail-native/himalaya.toml" | tee archives.txt
           grep -q "Plans du salon" archives.txt
+      # Comme le ferait Claude Code, fenetre fermee.
+      - name: Check that an agent reads and cannot send
+        run: |
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mail_search","arguments":{"query":"plans"}}}' \
+            '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mail_send","arguments":{}}}' |
+            "out/Mail-$VERSION.exe" agents mcp | tee agent.txt
+          jq -se '(.[1].result.tools | length == 7) and (.[2].result.content[0].text | contains("Plans du salon"))
+            and (.[3].result.isError and (.[3].result.content[0].text | contains("does not allow")))' agent.txt
+      # Les memes par les commandes, dans les deux terminaux de Claude Code.
+      - name: Check the commands in Git Bash
+        run: |
+          "out/Mail-$VERSION.exe" agents chercher plans > trouve.txt
+          cat trouve.txt
+          grep -q "Léa Fontanel" trouve.txt
+          if "out/Mail-$VERSION.exe" agents envoyer --a a@b.example --objet x --texte x > refus.txt; then exit 1; fi
+          grep -q "does not allow" refus.txt
+      - name: Check the commands in PowerShell
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $found = & "out/Mail-$env:VERSION.exe" agents chercher "plans" | Out-String
+          $found
+          if (-not $found.Contains("Léa Fontanel")) { exit 1 }
+      # Un mail piege, pose tel quel sur la page : le verrou seul doit le tenir.
+      - run: cargo run --release --locked -p mail-app --example verrou
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -178,11 +293,12 @@ jobs:
           retention-days: 14
 
   # Telechargeable sans compte GitHub, toujours a la meme adresse :
-  # /releases/download/maquette/Mail.exe
+  # /releases/download/maquette/Mail.exe, et pour l'essai de tout ensemble,
+  # avant fusion, /releases/download/essai/Mail-essai.exe
   publier:
     needs: windows
-    # Une seule branche publie : les autres remplaceraient l'exe du proprietaire.
-    if: github.event_name == 'push' && github.ref_name == 'temp/project-thread-jpl2bf'
+    # L'exe du proprietaire vient de main ; l'essai, publie a part, ne le remplace jamais.
+    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-gnii5f"]'), github.ref_name)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -191,6 +307,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       VERSION: 0.1.${{ github.run_number }}
+      TAG: ${{ github.ref_name == 'main' && 'maquette' || 'essai' }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -201,13 +318,15 @@ jobs:
           set -euo pipefail
           find recu -type f
           mkdir pub
-          find recu -name '*.exe' -exec cp {} pub/Mail.exe \;
+          title=Mail file=Mail.exe
+          if [ "$TAG" = essai ]; then title="Mail, essai avant fusion" file=Mail-essai.exe; fi
+          find recu -name '*.exe' -exec cp {} "pub/$file" \;
           find recu -name '*.png' -exec cp {} pub/ \;
-          notes="Version $VERSION. L'appli mail, un seul fichier : telecharger Mail.exe et l'ouvrir, sans installation. Elle se connecte a une boite Gmail ou Outlook et envoie de vrais mails. Les images montrent l'appli ouverte sous Windows par GitHub, sur un faux Gmail et des mails inventes."
-          gh release view maquette > /dev/null 2>&1 ||
-            gh release create maquette --prerelease --target "$GITHUB_SHA" --title "Mail" --notes "$notes"
-          gh release edit maquette --prerelease --title "Mail $VERSION" --notes "$notes"
+          notes="Version $VERSION. L'appli mail, un seul fichier : telecharger $file et l'ouvrir, sans installation. Elle se connecte a une boite Gmail ou Outlook et envoie de vrais mails. Les images montrent l'appli ouverte sous Windows par GitHub, sur un faux Gmail et des mails inventes."
+          gh release view "$TAG" > /dev/null 2>&1 ||
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "$title" --notes "$notes"
+          gh release edit "$TAG" --prerelease --title "$title $VERSION" --notes "$notes"
           # Les images d'avant, qui n'auraient plus le meme nom.
-          gh release view maquette --json assets -q '.assets[].name' | { grep '\.png$' || true; } |
-            while read -r old; do gh release delete-asset maquette "$old" --yes; done
-          gh release upload maquette pub/* --clobber
+          gh release view "$TAG" --json assets -q '.assets[].name' | { grep '\.png$' || true; } |
+            while read -r old; do gh release delete-asset "$TAG" "$old" --yes; done
+          gh release upload "$TAG" pub/* --clobber

@@ -1,14 +1,15 @@
 //! The look: its colours, its typeface, its small parts.
 use crate::{
-    motion::{on_hover, opening},
+    motion::{QUICK, follow, on_hover, opening},
     with,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use mail_data::Service;
+use std::{cell::RefCell, collections::HashMap, f32::consts::FRAC_PI_2, rc::Rc, sync::Arc, time::Duration};
 use zgx::{
     compose::{ScrollbarStyle, prelude::*},
     reactive::Signal,
     scene::Color,
-    semantics::Live,
+    semantics::{Live, Role},
     theme::mix,
 };
 
@@ -17,17 +18,20 @@ const fn gray(level: u8) -> Color {
 }
 
 pub const BACKGROUND: Color = gray(0);
-pub const CARD: Color = gray(12);
-pub const RAISED: Color = gray(26);
+pub const CARD: Color = gray(15);
+pub const RAISED: Color = gray(28);
 pub const RAISED_MORE: Color = gray(42);
-/// Between the lines of a list or of a form.
+const SWITCH_OFF: Color = gray(82);
+/// Between the lines of a form.
 pub const LINE: Color = gray(24);
 /// Between the parts of the window.
-pub const BORDER: Color = gray(44);
+pub const BORDER: Color = gray(34);
+/// Between two mails of the list, and between two days.
+pub const BETWEEN: Color = gray(52);
 /// Around what can be pressed or typed in, and what lies over the rest.
-pub const EDGE: Color = gray(64);
+pub const EDGE: Color = gray(54);
 pub const TEXT: Color = gray(237);
-pub const MUTED: Color = gray(165);
+pub const MUTED: Color = gray(161);
 pub const FAINT: Color = gray(125);
 pub const PRIMARY: Color = gray(255);
 pub const PRIMARY_HOVER: Color = gray(208);
@@ -50,18 +54,21 @@ macro_rules! icons {
 }
 
 icons! {
-    Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Block = "thumbs-down", Clip = "paperclip",
-    Closed = "chevron-right", Done = "circle-check", Down = "chevron-down",
-    Draft = "file-pen-line", Failed = "octagon-x", File = "file-text", Forward = "forward", Inbox = "inbox",
-    Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
-    Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", More = "ellipsis", Plus = "plus", Unblock = "user-check", Write = "square-pen", X = "x",
+    Agents = "sparkles", Image = "image", Power = "power", Window = "app-window",
+    Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
+    Done = "circle-check", Down = "chevron-down", Download = "download",
+    Draft = "file-pen-line", Failed = "octagon-x", Folder = "folder", Forward = "forward", Inbox = "inbox",
+    Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Next = "chevron-right", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
+    Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", Undo = "undo-2", More = "ellipsis", Unblock = "user-check", Write = "square-pen", X = "x",
 }
 
 fn drawing(icon: Icon, filled: bool) -> Arc<SvgData> {
     thread_local!(static DRAWINGS: RefCell<HashMap<(Icon, bool), Arc<SvgData>>> = RefCell::default());
     DRAWINGS.with_borrow_mut(|drawings| {
         let make = || {
-            let mut source = String::from_utf8_lossy(icon.bytes()).into_owned();
+            // Finer than drawn, for the strokes of Geist.
+            let source = String::from_utf8_lossy(icon.bytes());
+            let mut source = source.replace("stroke-width=\"2\"", "stroke-width=\"1.75\"");
             if filled {
                 source = source.replace("fill=\"none\"", "fill=\"currentColor\"");
             }
@@ -127,7 +134,9 @@ pub fn plain(label: impl Into<String>) -> View {
         .p(0.)
         .bg(rgba(0))
         .cursor(Cursor::Pointer)
-        .hover(|s| s.opacity(1.))
+        // Neither changes by itself: zgx would paint its own grey over the colour.
+        .hover(|s| s)
+        .active(|s| s)
         .focus(|s| s.stroke(2., fade(PRIMARY, 0.7), StrokeAlign::Inside))
 }
 
@@ -180,6 +189,25 @@ pub fn primary(symbol: Option<Icon>, label: &str) -> View {
     tinted(worded(symbol, label).text_color(ON_PRIMARY), PRIMARY, PRIMARY_HOVER)
 }
 
+/// The mark of who keeps a mailbox: with that of Claude Code, the one touch of
+/// colour of the app, so that it tells at a glance where a mail is from.
+pub fn service_mark(service: Service, size: f32) -> View {
+    brand(if service == Service::Google { 0 } else { 1 }, size)
+}
+
+pub fn claude_code_mark(size: f32) -> View {
+    brand(2, size)
+}
+
+fn brand(at: usize, size: f32) -> View {
+    thread_local!(static MARKS: [Arc<SvgData>; 3] = [
+        include_bytes!("../assets/services/gmail.svg").as_slice(),
+        include_bytes!("../assets/services/microsoft.svg").as_slice(),
+        include_bytes!("../assets/services/claude-code.svg").as_slice(),
+    ].map(|bytes| Arc::new(SvgData::new(bytes.to_vec()).expect("bundled mark"))));
+    svg("", MARKS.with(|marks| marks[at].clone())).size(size, size).shrink_0()
+}
+
 /// The letter of an account, in a circle.
 pub fn mark(letter: &str, size: f32) -> View {
     row()
@@ -193,29 +221,80 @@ pub fn mark(letter: &str, size: f32) -> View {
         .child(text(letter.to_owned()).text_size(size * 0.5).font_weight(600).text_color(MUTED))
 }
 
-/// A button that stands back.
+/// A button that stands back: only its words, until the pointer comes.
 pub fn quiet(symbol: Option<Icon>, label: &str) -> View {
-    tinted(worded(symbol, label).border_1().border_color(EDGE), fade(RAISED, 0.), RAISED)
+    tinted(worded(symbol, label), fade(RAISED, 0.), RAISED)
 }
 
 /// A square button with an icon, named by its tooltip. Its click is given here:
 /// what is added after a tooltip goes to the tooltip, not to the button.
 pub fn icon_button(symbol: View, label: &str, hint: &str, click: impl FnMut() + 'static) -> View {
-    let view = plain(label).size(32., 32.).shrink_0().rounded(8.).items_center().justify_center().child(symbol);
+    square_button(symbol, 32., label, hint, click)
+}
+
+pub fn square_button(symbol: View, side: f32, label: &str, hint: &str, click: impl FnMut() + 'static) -> View {
+    let view =
+        plain(label).size(side, side).shrink_0().rounded(side / 4.).items_center().justify_center().child(symbol);
     tinted(view, fade(RAISED, 0.), RAISED).on_click(click).tooltip(hint)
+}
+
+/// What is on or off. `on` answers nothing when it is some of both.
+pub fn toggle(
+    label: &str,
+    on: impl Fn() -> Option<bool> + Clone + 'static,
+    able: impl Fn() -> bool + Clone + 'static,
+    click: impl Fn() + 'static,
+) -> View {
+    let label = label.to_owned();
+    component(move |cx| {
+        let target = with!([on] move || match on() {
+            Some(true) => 1.,
+            Some(false) => 0.,
+            None => 0.5,
+        });
+        let start = cx.runtime().untracked(&target);
+        let part = follow(cx, start, QUICK, target);
+        let knob = div().size(14., 14.).rounded(7.).reactive_style(with!([part] move || {
+            // Always black: from grey, it would be lost in its track half way.
+            Styles::new().bg(ON_PRIMARY).translate(14. * part.get(), 0.)
+        }));
+        let checked = with!([on] move || on() == Some(true));
+        let strength = with!([able] move || if able() { 1. } else { 0.4 });
+        let start = cx.runtime().untracked(&strength);
+        let strength = follow(cx, start, QUICK, strength);
+        plain(label)
+            .role(Role::Switch)
+            .checked_when(checked)
+            .size(34., 20.)
+            .p(3.)
+            .shrink_0()
+            .rounded(10.)
+            .items_center()
+            .justify_start()
+            .reactive_style(move || Styles::new().bg(mix(SWITCH_OFF, PRIMARY, part.get())).opacity(strength.get()))
+            .child(knob)
+            .on_click(move || {
+                if able() {
+                    click();
+                }
+            })
+    })
+}
+
+/// The arrow of what unfolds.
+pub fn folding(open: impl Fn() -> bool + 'static) -> View {
+    component(move |cx| {
+        let runtime = cx.runtime();
+        let start = if runtime.untracked(&open) { 1. } else { 0. };
+        let part = follow(cx, start, QUICK, move || if open() { 1. } else { 0. });
+        let turned = move || Styles::new().rotate(FRAC_PI_2 * part.get());
+        row().shrink_0().child(icon(Icon::Next, 15., FAINT)).reactive_style(turned)
+    })
 }
 
 /// The keys of a shortcut.
 pub fn keys(label: &str) -> View {
-    text(label.to_owned())
-        .px(6.)
-        .shrink_0()
-        .rounded(4.)
-        .border_1()
-        .border_color(BORDER)
-        .text_size(11.)
-        .line_height(17.)
-        .text_color(MUTED)
+    text(label.to_owned()).px(6.).shrink_0().rounded(4.).bg(RAISED).text_size(11.).line_height(18.).text_color(MUTED)
 }
 
 /// A field drawn by what holds it.

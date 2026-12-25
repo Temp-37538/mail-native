@@ -4,7 +4,7 @@ mod mails;
 
 use crate::{
     Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role,
-    Summary,
+    Service, Summary,
     text::{fold, preview, words},
 };
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -75,17 +75,23 @@ impl Mailbox for Demo {
         mails::owner(self.number)
     }
 
+    /// Two of the same one, as anyone can have.
+    fn service(&self) -> Option<Service> {
+        Some(if self.number == 2 { Service::Microsoft } else { Service::Google })
+    }
+
     fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error> {
         let state = self.state();
         let roles = [Role::Inbox, Role::Drafts, Role::Sent, Role::Archive, Role::Spam, Role::Trash];
-        let mut folders = roles.map(|role| Folder { role, total: 0, unread: 0 });
+        let roles = roles.into_iter().chain(mails::own(self.number).iter().map(|(role, _)| *role));
+        let mut folders: Vec<Folder> = roles.map(|role| Folder { role, total: 0, unread: 0 }).collect();
         for mail in state.mails.iter().filter(|mail| !mail.summary.is_blocked(blocked)) {
             for folder in folders.iter_mut().filter(|folder| folder.role == mail.summary.folder) {
                 folder.total += 1;
                 folder.unread += usize::from(!mail.summary.seen);
             }
         }
-        Ok(folders.into())
+        Ok(folders)
     }
 
     fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error> {
@@ -111,8 +117,15 @@ impl Mailbox for Demo {
             subject,
             date,
             body: mail.body.clone(),
+            page: None,
             attachments: mail.attachments.clone(),
         })
+    }
+
+    fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error> {
+        let mut state = self.state();
+        let file = state.find(id)?.attachments.get(at).ok_or(Error::Missing)?;
+        Ok(format!("{} : fichier fictif", file.name).into_bytes())
     }
 
     fn change(&self, id: &str, change: Change) -> Result<Before, Error> {
@@ -168,6 +181,13 @@ impl Mailbox for Demo {
         let at = state.mails.partition_point(|mail| mail.summary.date > summary.date);
         state.mails.insert(at, Mail::new(summary, draft.body, Vec::new()));
         Ok(id)
+    }
+
+    fn check(&self, draft: &Draft) -> Result<(), Error> {
+        match draft.to.contains('@') {
+            true => Ok(()),
+            false => Err(Error::Refused("Il manque le destinataire.".into())),
+        }
     }
 
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
