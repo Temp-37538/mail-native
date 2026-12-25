@@ -180,9 +180,9 @@ jobs:
           }
           function Test-Shown($app) { $app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero }
           $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
-          Click-At $app 72 766 1
-          Click-At $app 240 238 1
-          Click-At $app 1070 400 1
+          Click-At $app 72 666 1
+          Click-At $app 130 188 1
+          Click-At $app 942 348 1
           Save-Screen 13-general
           Test-That "Demarre avec Windows" ((Get-ItemProperty $run)."Mail Native" -like "*--arriere-plan*")
           Press "{ESC}" 1
@@ -197,15 +197,15 @@ jobs:
           Show-App $app
           Save-Screen 14-lien
           Press "{ESC}" 1
-          Click-At $app 72 766 1
-          Click-At $app 240 238 1
+          Click-At $app 72 666 1
+          Click-At $app 130 188 1
           # Windows ouvre sa page de choix, par-dessus.
-          Click-At $app 1070 193 4
+          Click-At $app 890 143 4
           Save-Screen 15-client-mail
           Test-That "Proposee comme client mail" ((Get-ItemProperty "HKCU:/Software/RegisteredApplications")."Mail Native")
           Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process
           Show-App $app
-          Click-At $app 1070 464 1
+          Click-At $app 942 414 1
           Test-That "Quittee" ($app.WaitForExit(5000))
           Remove-ItemProperty $run "Mail Native"
           Remove-Item "$env:LOCALAPPDATA/mail-native/reglages.txt"
@@ -220,7 +220,7 @@ jobs:
           Click-At $app 440 280 1 $true
           Save-Screen 12-clic-droit
           Press "{ESC}" 1
-          Click-At $app 72 766 2
+          Click-At $app 72 666 2
           Save-Screen 11-reglages
           Press "{ESC}" 1
           Close-App $app
