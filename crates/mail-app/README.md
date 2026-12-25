@@ -65,7 +65,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 ## Les mails mis en page
 
 - Un mail avec du HTML s'affiche dans WebView2, une seule page réutilisée (`sheet.rs`). Un mail en texte simple reste dessiné par zgx. Sans WebView2, ou sur un PC sans carte graphique (zgx n'y montre pas WebView2, sauf avec `ZGX_RENDERER=gpu`), le texte s'affiche au bout de 8 secondes.
-- La règle qui verrouille la page ne couvre pas `<link rel=preconnect>`, qui ouvre une connexion vide : le nettoyage retire tous les `link` (essai dans `page.rs`).
+- La règle qui verrouille la page laisse passer une connexion vide, vers l'adresse d'un `<link rel=preconnect>` sous Linux ou d'un `<iframe>` sous Windows : le nettoyage retire toutes ces balises (essais dans `page.rs`).
 - zgx ne donne pas de place à une page transparente, et WebView2 attend d'en avoir une pour démarrer : en attendant le mail, la page est couverte, jamais rendue transparente. Couverte aussi sous les réglages, que WebView2 ne sait pas flouter.
 - « Toujours afficher les images d'internet » (réglages, coupé au départ) remplace le bouton pour les mails ouverts ensuite.
 - Deux barrières. Le nettoyage (`mail-store/src/page.rs`) retire programmes, formulaires, cadres et images espionnes d'un pixel. Le verrou (`sheet::lock`), donné avec la page, interdit au moteur tout programme et tout appel. zgx n'a pas de réglage pour couper JavaScript : c'est ce verrou qui le coupe. `cargo run -p mail-app --example verrou` l'essaie seul, sur un mail piégé.

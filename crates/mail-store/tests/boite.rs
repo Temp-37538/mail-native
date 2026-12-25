@@ -18,8 +18,8 @@ use std::{
     fs,
     path::PathBuf,
     process::Command,
-    sync::Arc,
     sync::atomic::AtomicBool,
+    sync::{Arc, LazyLock},
     thread::{sleep, spawn},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -51,7 +51,10 @@ fn home(name: &str) -> Home {
         microsoft: tools.join("microsoft.toml"),
         vault,
     };
-    Home { data: temp_dir().join(format!("mail-store-{name}-{}", std::process::id())), tools, number: 1 }
+    // Not the number of the process: Windows soon gives it again, and a folder
+    // left behind would then be found with its mails.
+    static RUN: LazyLock<u128> = LazyLock::new(|| UNIX_EPOCH.elapsed().unwrap().as_nanos());
+    Home { data: temp_dir().join(format!("mail-store-{name}-{}", *RUN)), tools, number: 1 }
 }
 
 /// The app password of the fake Gmail, as Google shows them.
