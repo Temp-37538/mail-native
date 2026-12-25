@@ -383,7 +383,16 @@ const fill = (id, name, address, subject, ago, labels, flags, body) =>
 const DAY = 24 * 60;
 fill("m0", "Vieux Club", "club@ancien.example", "Bien trop ancien", 200 * DAY, ["INBOX"], ["\\Seen"], text("Plus de 90 jours."));
 fill("m1", "Nora Petit", "nora@voisins.example", "Clés du local", 4300, ["INBOX"], [], text("Bonsoir,\n\nJ'ai laissé les clés du local chez le gardien. Tu peux passer les prendre avant 20 h.\n\nNora"));
-fill("m2", "Banque Orée", "releves@oree.example", "Votre relevé de décembre est disponible", 1500, ["INBOX"], [], part("text/html", "<h1>Votre relevé</h1><p>Bonjour,</p><p>Votre relevé du mois de <b>décembre</b> est disponible.</p><p>Banque Orée</p>"));
+// En noir sur blanc, comme beaucoup de mails automatiques.
+const notice = `<style>.bouton { color: #ffffff !important; background-color: #1f883d; border: 1px solid rgba(31,35,40,.15) }</style>
+<body style="background-color:#ffffff;color:#1f2328;font-family:&quot;Segoe UI&quot;,sans-serif;font-size:14px">
+<table align="center" width="600" cellpadding="0" cellspacing="0" style="border:1px solid #d1d9e0;border-radius:6px">
+<tr><td align="center" style="padding:24px"><h1 style="font-size:22px">Votre relevé</h1>
+<a class="bouton" href="https://oree.example/releve" style="display:inline-block;padding:9px 20px;border-radius:6px;text-decoration:none">Voir le relevé</a></td></tr>
+<tr><td style="padding:20px;border-top:1px solid #d1d9e0"><p>Bonjour,</p><p>Votre relevé du mois de <b>décembre</b> est disponible.</p>
+<p style="color:#59636e">Banque Orée</p></td></tr>
+<tr><td bgcolor="#f6f8fa" style="padding:16px 20px">Une question ? <a href="https://oree.example/aide" style="color:#0969da">Notre aide</a></td></tr></table></body>`;
+fill("m2", "Banque Orée", "releves@oree.example", "Votre relevé de décembre est disponible", 1500, ["INBOX"], [], part("text/html", notice));
 fill("m6", "Loterie", "gains@loterie.example", "Vous avez gagné", 600, [SPAM], [], text("Cliquez ici."));
 fill("m3", "École Al-Bayane", "cours@al-bayane.example", "Cours d'arabe : leçon 4", 290, ["INBOX", "Famille"], ["\\Seen", "\\Flagged"], text("As-salâmu ʿalaykum,\n\nLa leçon 4 porte sur la phrase nominale. À préparer pour la prochaine fois :\n\nالكتابُ جديدٌ\nالبيتُ كبيرٌ\n\nLe cours commence à 18 h 30."));
 fill("m8", "Électricité du Val", "factures@val.example", "Votre facture de novembre", 20 * DAY, ["Maison/Re&AOc-us"], [], text("Bonjour,\n\nVotre facture de novembre est de 42 €."));

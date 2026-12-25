@@ -41,6 +41,83 @@ pub fn outline() {
 #[cfg(not(windows))]
 pub fn outline() {}
 
+/// Has `take` hear the "back" button of the mouse before the page of a mail,
+/// which keeps every button for itself. It tells whether it took it; from
+/// there, it can only ask for more to be done later. To be called again once a
+/// page is shown: the last one to listen is the first to hear.
+#[cfg(windows)]
+pub fn on_back(take: impl Fn() -> bool + 'static) {
+    use std::cell::RefCell;
+
+    type Window = isize;
+    type Procedure = unsafe extern "system" fn(Window, u32, usize, isize, usize, usize) -> isize;
+    const BUTTON_DOWN: u32 = 0x020B;
+    const BUTTON_TWICE: u32 = 0x020D;
+    const DESTROYED: u32 = 0x0082;
+    /// Of this procedure, among those of the window.
+    const NUMBER: usize = 0x4d61;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumThreadWindows(thread: u32, each: unsafe extern "system" fn(Window, isize) -> i32, data: isize) -> i32;
+        fn IsWindowVisible(window: Window) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    #[link(name = "comctl32")]
+    unsafe extern "system" {
+        fn SetWindowSubclass(window: Window, procedure: Procedure, number: usize, data: usize) -> i32;
+        fn RemoveWindowSubclass(window: Window, procedure: Procedure, number: usize) -> i32;
+        fn DefSubclassProc(window: Window, message: u32, wparam: usize, lparam: isize) -> isize;
+    }
+
+    thread_local! {
+        static TAKE: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    }
+
+    unsafe extern "system" fn hear(
+        window: Window,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        _: usize,
+        _: usize,
+    ) -> isize {
+        let is_back = (wparam >> 16) & 0xffff == 1;
+        let taken = match message {
+            BUTTON_DOWN | BUTTON_TWICE if is_back => TAKE.with_borrow(|take| take.as_ref().is_some_and(|take| take())),
+            _ => false,
+        };
+        // SAFETY: the window and the message are those Windows handed, and the
+        // procedure is one of the window's.
+        unsafe {
+            if message == DESTROYED {
+                RemoveWindowSubclass(window, hear, NUMBER);
+            }
+            if taken { 1 } else { DefSubclassProc(window, message, wparam, lparam) }
+        }
+    }
+
+    unsafe extern "system" fn each(window: Window, _: isize) -> i32 {
+        // SAFETY: a window of this thread; `hear` stays for as long as the app.
+        unsafe {
+            if IsWindowVisible(window) != 0 {
+                RemoveWindowSubclass(window, hear, NUMBER);
+                SetWindowSubclass(window, hear, NUMBER, 0);
+            }
+        }
+        1
+    }
+    TAKE.with(|held| held.replace(Some(Box::new(take))));
+    // SAFETY: `each` has the signature Windows asks for and keeps nothing.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), each, 0) };
+}
+
+#[cfg(not(windows))]
+pub fn on_back(_: impl Fn() -> bool + 'static) {}
+
 /// Starts the app out of sight, with Windows.
 pub const HIDDEN: &str = "--arriere-plan";
 

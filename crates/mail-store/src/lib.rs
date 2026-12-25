@@ -5,6 +5,7 @@ mod account;
 pub mod agents;
 pub mod asks;
 pub mod commands;
+mod dark;
 mod drafts;
 mod google;
 mod homes;
@@ -20,6 +21,7 @@ mod tools;
 pub mod vault;
 
 pub use account::Account;
+pub use dark::dark;
 pub use homes::Homes;
 pub use rights::{Right, Rights};
 pub use store::Store;

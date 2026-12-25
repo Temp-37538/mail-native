@@ -193,6 +193,22 @@ fn toolbar(app: &App, is_draft: bool) -> View {
             Some(icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.with_current(App::block))))
         }),
     );
+    // A mail that is only text has no colours of its own.
+    let colours = switch_or_none(
+        with!([app] move || {
+            let has_page = app.message.with(|message| message.as_ref().is_some_and(|message| message.page.is_some()));
+            (has_page && !app.sheet.broken.get()).then(|| app.sheet.original.get())
+        }),
+        with!([app] move |original: Option<bool>, _| {
+            let original = original?;
+            let (symbol, label) = match original {
+                true => (Icon::Dark, "Remettre en fond sombre"),
+                false => (Icon::Light, "Voir l'original"),
+            };
+            let turn = with!([app] move || app.sheet.show_original(!original));
+            Some(icon_button(icon(symbol, 17., MUTED), label, label, turn))
+        }),
+    );
     row()
         .w_full()
         .h(42.)
@@ -208,6 +224,7 @@ fn toolbar(app: &App, is_draft: bool) -> View {
         .child(star)
         .when(!is_draft, |view| view.child(block))
         .child(div().flex_grow(1.))
+        .child(colours)
         .when(!is_draft, |view| {
             let reply = with!([app] move || app.with_current(App::reply));
             let forward = with!([app] move || app.with_current(App::forward));
