@@ -56,17 +56,29 @@ pub struct Written {
 #[serde(rename_all = "lowercase")]
 pub enum Ask {
     Draft(Written),
+    /// Deletes a draft that an agent wrote.
+    Discard {
+        draft: String,
+    },
     Send(Written),
-    Sort { mail: Named, action: Sorting },
+    Sort {
+        mail: Named,
+        action: Sorting,
+    },
 }
 
 impl Ask {
     fn right(&self) -> Right {
         match self {
-            Self::Draft(_) => Right::Draft,
+            Self::Draft(_) | Self::Discard { .. } => Right::Draft,
             Self::Send(_) => Right::Send,
             Self::Sort { .. } => Right::Sort,
         }
+    }
+
+    /// Whether the mail server has nothing to learn of it.
+    fn is_local(&self) -> bool {
+        self.right() == Right::Draft
     }
 }
 
@@ -96,9 +108,20 @@ impl Store {
         };
         match ask {
             Ask::Draft(written) => {
-                self.save_draft(None, draft(written)?)?;
-                Ok("Saved in the drafts of the Mail window. Nothing was sent: the user sends it or not.".into())
+                let id = self.save_of_agent(draft(written)?)?;
+                Ok(format!(
+                    "Saved as {id} in the drafts of the Mail window. Nothing was sent: the user sends it or not."
+                ))
             }
+            Ask::Discard { draft } => match self.drop_of_agent(&draft) {
+                Ok(()) => Ok("The draft is deleted.".into()),
+                Err(Error::Missing) => Err(Error::Refused(
+                    "No draft of yours has this id. One that the user wrote, corrected or sent is theirs: only they \
+                     can delete it."
+                        .into(),
+                )),
+                Err(error) => Err(error),
+            },
             Ask::Send(written) => {
                 self.send(None, draft(written)?)?;
                 Ok("The mail is leaving.".into())
@@ -113,8 +136,9 @@ impl Store {
                     Sorting::Trash => Change::Move(Role::Trash),
                     Sorting::Inbox => Change::Move(Role::Inbox),
                 };
-                self.change(&self.named(&mail.mailbox, &mail.message_id)?.local, change)?;
-                Ok("Done.".into())
+                let before = self.change(&self.named(&mail.mailbox, &mail.message_id)?.local, change)?;
+                let folder = before.now.local.split_once('@').map_or("", |(_, folder)| folder);
+                Ok(format!("Done. The mail is in the mailbox `{folder}`."))
             }
         }
     }
@@ -188,7 +212,7 @@ pub fn ask(home: &Home, account: &Account, ask: Ask) -> Result<String, String> {
             let _ = fs::remove_file(&answered);
             let answer = serde_json::from_slice::<Result<String, String>>(&bytes);
             return answer.map_err(|error| error.to_string())?.map(|done| {
-                if matches!(ask, Ask::Draft(_)) {
+                if ask.is_local() {
                     return done;
                 }
                 let sending = matches!(ask, Ask::Send(_));
@@ -215,7 +239,7 @@ pub fn ask(home: &Home, account: &Account, ask: Ask) -> Result<String, String> {
 
 /// With the window closed: nobody else would tell the server.
 fn alone(store: &Store, ask: Ask) -> Result<String, String> {
-    let (sending, local) = (matches!(ask, Ask::Send(_)), matches!(ask, Ask::Draft(_)));
+    let (sending, local) = (matches!(ask, Ask::Send(_)), ask.is_local());
     let done = store.grant(ask).map_err(|error| error.to_string())?;
     if local {
         return Ok(done);
