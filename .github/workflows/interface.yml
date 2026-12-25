@@ -199,7 +199,7 @@ jobs:
           $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
           Click-At $app 72 666 1
           Click-At $app 130 188 1
-          Click-At $app 942 348 1
+          Click-At $app 942 432 1
           Save-Screen 13-general
           Test-That "Demarre avec Windows" ((Get-ItemProperty $run)."Mail Native" -like "*--arriere-plan*")
           Press "{ESC}" 1
@@ -222,7 +222,7 @@ jobs:
           Test-That "Proposee comme client mail" ((Get-ItemProperty "HKCU:/Software/RegisteredApplications")."Mail Native")
           Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process
           Show-App $app
-          Click-At $app 942 414 1
+          Click-At $app 942 498 1
           Test-That "Quittee" ($app.WaitForExit(5000))
           Remove-ItemProperty $run "Mail Native"
           Remove-Item "$env:LOCALAPPDATA/mail-native/reglages.txt"
