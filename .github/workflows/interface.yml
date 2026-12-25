@@ -144,7 +144,42 @@ jobs:
           # L'acces vient maintenant du coffre de Windows : rien a refaire.
           $app = Open-App
           Save-Screen 8-reouverture
-          Close-App $app
+          # Garder en arriere-plan : fermer cache, un lien de mail fait revenir.
+          function Test-That($what, $ok) {
+            "$what : $ok"
+            if (-not $ok) { Save-Screen echec; Write-Error $what; exit 1 }
+          }
+          function Test-Shown($app) { $app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero }
+          $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
+          Click-At $app 72 766 1
+          Click-At $app 240 238 1
+          Click-At $app 1070 400 1
+          Save-Screen 13-general
+          Test-That "Demarre avec Windows" ((Get-ItemProperty $run)."Mail Native" -like "*--arriere-plan*")
+          Press "{ESC}" 1
+          $app.CloseMainWindow() | Out-Null
+          Start-Sleep -Seconds 2
+          Test-Alive $app
+          Test-That "Fenetre cachee" (-not (Test-Shown $app))
+          $second = Start-Process "out/Mail-$env:VERSION.exe" "mailto:lea@atelier.example?subject=Salon" -PassThru
+          Start-Sleep -Seconds 4
+          Test-That "Une seule appli" $second.HasExited
+          Test-That "Fenetre revenue" (Test-Shown $app)
+          Show-App $app
+          Save-Screen 14-lien
+          Press "{ESC}" 1
+          Click-At $app 72 766 1
+          Click-At $app 240 238 1
+          # Windows ouvre sa page de choix, par-dessus.
+          Click-At $app 1070 193 4
+          Save-Screen 15-client-mail
+          Test-That "Proposee comme client mail" ((Get-ItemProperty "HKCU:/Software/RegisteredApplications")."Mail Native")
+          Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process
+          Show-App $app
+          Click-At $app 1070 464 1
+          Test-That "Quittee" ($app.WaitForExit(5000))
+          Remove-ItemProperty $run "Mail Native"
+          Remove-Item "$env:LOCALAPPDATA/mail-native/reglages.txt"
           # Trois comptes inventes : tous ensemble, puis un seul, a la souris.
           $env:MAIL_DEMO = "1"
           $app = Open-App
@@ -181,9 +216,24 @@ jobs:
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
             '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mail_search","arguments":{"query":"plans"}}}' \
             '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mail_send","arguments":{}}}' |
-            "out/Mail-$VERSION.exe" agents | tee agent.txt
+            "out/Mail-$VERSION.exe" agents mcp | tee agent.txt
           jq -se '(.[1].result.tools | length == 7) and (.[2].result.content[0].text | contains("Plans du salon"))
             and (.[3].result.isError and (.[3].result.content[0].text | contains("does not allow")))' agent.txt
+      # Les memes par les commandes, dans les deux terminaux de Claude Code.
+      - name: Check the commands in Git Bash
+        run: |
+          "out/Mail-$VERSION.exe" agents chercher plans > trouve.txt
+          cat trouve.txt
+          grep -q "Léa Fontanel" trouve.txt
+          if "out/Mail-$VERSION.exe" agents envoyer --a a@b.example --objet x --texte x > refus.txt; then exit 1; fi
+          grep -q "does not allow" refus.txt
+      - name: Check the commands in PowerShell
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $found = & "out/Mail-$env:VERSION.exe" agents chercher "plans" | Out-String
+          $found
+          if (-not $found.Contains("Léa Fontanel")) { exit 1 }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

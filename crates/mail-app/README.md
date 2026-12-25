@@ -22,15 +22,13 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 
 ## Les agents IA
 
-`Mail.exe agents` est un serveur MCP, sans fenêtre, que le programme de l'agent lance lui-même. Pour Claude Code, une seule fois, dans PowerShell (avec le vrai chemin de l'exe) :
+Un agent qui a un terminal, comme Claude Code, utilise les commandes de `Mail.exe` : `Mail.exe agents chercher "lampe"`, et `Mail.exe agents` pour les voir toutes. Un skill les lui apprend. `commands::install_skill` l'écrit dans `~/.claude/skills/mail-native`, `remove_skill` l'enlève, et la fenêtre le met à jour à son ouverture s'il est là.
 
-```
-claude mcp add --scope user mail "$env:USERPROFILE\Downloads\Mail.exe" agents
-```
+Pour les programmes sans terminal, les mêmes outils par MCP : `Mail.exe agents mcp`.
 
-Ensuite, demander à Claude Code : « Cherche dans mes mails quand arrive ma lampe. »
+Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 
-- Le code est dans `mail-store/src/agents.rs`. Himalaya répond (`himalaya mcp`, lancé pour une seule question) ; l'appli ajoute tous les comptes à la fois et la recherche dans tous les dossiers (`mail_search`, sur `himalaya pimdir search`).
+- Le code est dans `mail-store/src/agents.rs`, et `commands.rs` pour les commandes, qui passent par les mêmes contrôles. Himalaya répond (`himalaya mcp`, lancé pour une seule question) ; l'appli ajoute tous les comptes à la fois et la recherche dans tous les dossiers (`mail_search`, sur `himalaya pimdir search`).
 - Les droits sont dans `droits-agents.json` (`mail-store/src/rights.rs`), adresse par adresse : lire, pièces jointes, brouillons, ranger, envoyer. Les deux premiers sont permis au départ, les autres non. Relu à chaque demande ; un fichier abîmé interdit tout.
 - Les changements passent par `mail-store/src/asks.rs`. Un seul programme à la fois a les brouillons et les déplacements d'une boîte : celui qui a le verrou (`fenetre.verrou`). Fenêtre ouverte, l'agent dépose sa demande dans `demandes` et la fenêtre la fait ; fermée, il la fait lui-même et l'envoie au serveur. Les droits sont vérifiés des deux côtés, au moment de faire.
 - Himalaya est toujours lancé sans `--allow-write` ni `--allow-send`.
@@ -40,6 +38,15 @@ Ensuite, demander à Claude Code : « Cherche dans mes mails quand arrive ma lam
 - Un mail peut contenir des ordres pour l'agent, même en blanc sur blanc. Le serveur le rappelle à l'agent après chaque contenu, ce qui réduit le risque sans l'annuler. Le vrai danger vient des autres outils de l'agent (envoyer, publier) : lui laisser demander l'accord pour ceux-là.
 - Les mails lus par l'agent partent chez le fournisseur de son modèle.
 - Remplacer `Mail.exe` demande de fermer d'abord le programme de l'agent, qui l'utilise.
+
+## Les réglages
+
+- Une fenêtre sur les mails floutés (`screens/settings.rs`) : Comptes, IA (`screens/agents.rs`), Général, Raccourcis clavier. Le propriétaire en veut peu : n'en ajouter que s'il le demande.
+- `preferences.rs` les garde dans `reglages.txt` ; les droits des agents restent dans `droits-agents.json`. Avec `MAIL_DEMO`, rien n'est écrit sur le PC.
+- Client mail par défaut : l'appli s'inscrit dans le registre et ouvre la page de Windows, qui seule permet de choisir. `mailto.rs` lit les liens.
+- Arrière-plan, coupé au départ : l'appli démarre avec Windows, cachée (`--arriere-plan`), et fermer la fenêtre la cache. La relancer la fait revenir, « Quitter » l'arrête.
+- Annuler un envoi, 5 secondes au départ : le mail reste un brouillon pendant ce temps (`App::hold`), donc rien ne se perd si l'appli s'arrête.
+- Le registre n'est touché que par `native.rs`, sous `HKCU`.
 
 ## La barre de gauche
 
@@ -79,7 +86,9 @@ Ensuite, demander à Claude Code : « Cherche dans mes mails quand arrive ma lam
 - `App::ask` fait le travail de la boîte sur un autre fil, dans l'ordre demandé. `App::exchange` attend le serveur sur un deuxième : chaque minute, après un changement, après un envoi et sur F5.
 - Un mail compte comme lu après 0,6 s : ceux que les flèches traversent restent non lus.
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
-- Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes d'un formulaire, `BORDER` entre les parties, les mails et les jours, `EDGE` autour des boutons, des champs et des dialogues). Le blanc est réservé au texte, aux non lus et au bouton principal d'un dialogue. Les seules couleurs sont les logos de Gmail et de Microsoft (`assets/services`), qui disent de quel compte vient un mail ; une lettre s'ajoute quand deux comptes ont le même service.
+- Un mail s'écrit dans la colonne de lecture (`screens/write.rs`). Ouvrir un autre mail pendant ce temps enregistre le brouillon.
+- Pas de cartes : le propriétaire ne les aime pas. Des lignes fines séparent, et les boutons `quiet` n'ont pas de bordure.
+- Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes d'un formulaire, `BORDER` entre les parties, les mails et les jours, `EDGE` autour des dialogues et des menus). Le blanc est réservé au texte, aux non lus et au bouton principal d'un dialogue. Les seules couleurs sont les logos de Gmail et de Microsoft (`assets/services`), qui disent de quel compte vient un mail ; une lettre s'ajoute quand deux comptes ont le même service.
 - Geist vient de `fonts/Geist/ttf` du dépôt `vercel/geist-font`, version `v1.10.0`, avec sa licence `OFL.txt`. Les fichiers du paquet npm du même numéro sont différents.
 - Les menus du clic droit passent par `menu.rs`, champs de texte compris : ceux de zgx sont en anglais. `screens/list.rs::for_mail` dit ce qu'ils proposent pour un mail. Rien n'y ouvre le mail.
 - `App::reply`, `archive`, `delete` et les autres prennent le mail en paramètre ; pour le mail ouvert, passer par `App::with_current`.

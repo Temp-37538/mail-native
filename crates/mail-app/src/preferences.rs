@@ -1,6 +1,6 @@
 //! What the person chose in the settings, kept from one start to the next.
 use crate::native;
-use mail_store::{Right, Rights};
+use mail_store::{Right, Rights, commands};
 use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc};
 use zgx::reactive::{Runtime, Signal};
 
@@ -62,6 +62,8 @@ pub struct Preferences {
     /// What agents may do.
     pub rights: RefCell<Rights>,
     pub rights_changed: Signal<u32>,
+    /// Whether Claude Code was taught to read the mails.
+    pub skill: Signal<bool>,
     /// Ends the app, window hidden or not.
     pub quit: RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -74,8 +76,10 @@ impl Preferences {
             native::refresh(saved.background);
         }
         let rights = Rights::open(data.as_deref().unwrap_or(&env::temp_dir().join("mail-native-demo")));
+        let skill = data.is_some() && commands::has_skill();
         Rc::new(Self {
             data,
+            skill: r.signal(skill),
             rights: RefCell::new(rights),
             rights_changed: r.signal(0),
             always_images: r.signal(saved.always_images),
@@ -120,6 +124,19 @@ impl Preferences {
         drop(rights);
         self.rights_changed.update(|count| *count += 1);
         outcome
+    }
+
+    /// Adds a file for Claude Code out of the folder of the app, or removes it.
+    pub fn teach_claude_code(&self, on: bool) -> Result<(), String> {
+        if self.data.is_some() {
+            let done = match on {
+                true => commands::install_skill(&env::current_exe().map_err(|error| error.to_string())?),
+                false => commands::remove_skill(),
+            };
+            done.map_err(|error| error.to_string())?;
+        }
+        self.skill.set(on);
+        Ok(())
     }
 
     /// Has Windows know the app as one that writes mails, then opens the page

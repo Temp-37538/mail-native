@@ -1,4 +1,4 @@
-//! What AI agents read of the mails, over MCP: « Mail.exe agents », which their
+//! What AI agents read of the mails, over MCP: « Mail.exe agents mcp », which their
 //! program starts and talks to on its input and output, window open or closed.
 //!
 //! Himalaya answers, on the stores of all the accounts. This adds what its own
@@ -281,7 +281,21 @@ fn chosen(homes: &Homes, arguments: &Value) -> Result<Vec<(Home, Account)>, Stri
     Ok(accounts)
 }
 
-fn call(homes: &Homes, receptions: &mut Receptions, name: &str, arguments: &Value) -> Result<Value, String> {
+/// The one account asked for, where the person allows this.
+pub(crate) fn only(homes: &Homes, arguments: &Value, right: Right) -> Result<(Home, Account), String> {
+    let mut accounts = chosen(homes, arguments)?;
+    if accounts.len() > 1 {
+        let known = accounts.iter().map(|(_, account)| &*account.address).collect::<Vec<_>>().join(", ");
+        return Err(format!("Several accounts, say which one: {known}"));
+    }
+    let one = accounts.remove(0);
+    match Rights::open(&homes.data).allows(&one.1.address, right) {
+        true => Ok(one),
+        false => Err(refusal(right, &one.1.address)),
+    }
+}
+
+pub(crate) fn call(homes: &Homes, receptions: &mut Receptions, name: &str, arguments: &Value) -> Result<Value, String> {
     let mut accounts = chosen(homes, arguments)?;
     let rights = Rights::open(&homes.data);
     let mut unread = Vec::new();
@@ -417,7 +431,7 @@ fn himalaya(homes: &Homes, address: &str, method: &str, parameters: Value) -> io
 
 /// The receptions this server started, when no window does it.
 #[derive(Default)]
-struct Receptions {
+pub(crate) struct Receptions {
     running: HashMap<u32, Child>,
     failed: HashMap<u32, Instant>,
 }

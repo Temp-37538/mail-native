@@ -9,6 +9,8 @@ use zgx::{compose::prelude::*, reactive::Signal, scene::Insets};
 const ABOUT: &str = "Ce qu'un agent comme Claude Code peut faire avec tes mails, par l'accès « Mail.exe agents ». Un agent \
                      qui a accès au terminal de ton PC peut contourner ces réglages.";
 
+const CLAUDE_CODE: &str = "Utiliser mes mails dans Claude Code";
+
 /// On, off, or not the same for all of them.
 type State = Option<bool>;
 
@@ -19,7 +21,9 @@ pub fn agents(app: &App, cx: &mut Context) -> View {
     let all = column()
         .items_stretch()
         .child(muted(ABOUT, 13.5).line_height(21.).mb(20.).text_wrap(true))
-        .child(heading(title))
+        .child(div().h(1.).bg(LINE))
+        .child(claude_code(app))
+        .child(heading(title).mt(32.))
         .child(div().h(1.).bg(LINE))
         .child(rights(app, &addresses.clone().into()));
     if one {
@@ -49,6 +53,16 @@ pub fn agents(app: &App, cx: &mut Context) -> View {
         column().items_stretch().child(head).child(content)
     });
     all.child(heading("Par adresse").mt(32.)).child(div().h(1.).bg(BORDER)).children(each.collect::<Vec<_>>())
+}
+
+fn claude_code(app: &App) -> View {
+    let skill = &app.preferences.skill;
+    let on = with!([skill] move || Some(skill.get()));
+    let click = with!([app, skill] move || {
+        let on = !skill.with_untracked(|on| *on);
+        app.kept(app.preferences.teach_claude_code(on));
+    });
+    setting(CLAUDE_CODE, "Ajoute un skill à Claude Code sur ce PC.", toggle(CLAUDE_CODE, on, || true, click))
 }
 
 fn rights(app: &App, addresses: &Rc<[String]>) -> View {

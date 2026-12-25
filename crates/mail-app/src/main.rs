@@ -22,7 +22,7 @@ use mail_data::{
     Accounts, Mailbox,
     demo::{ACCOUNTS, Demo},
 };
-use mail_store::Homes;
+use mail_store::{Homes, commands};
 use preferences::{Preferences, Saved};
 use session::{Session, Stage};
 use std::{
@@ -62,15 +62,22 @@ fn main() -> ExitCode {
         };
     }
     // Started by the program of an AI agent, which talks to it: no window.
-    if arguments == ["agents"] {
-        let homes = || {
+    if let Some(("agents", words)) = arguments.split_first().map(|(first, rest)| (&**first, rest)) {
+        let homes = || -> Result<Homes, String> {
             let data = data_folder().ok_or("The folder of the app was not found.")?;
             Ok(Homes { tools: carried::tools_beside(&data)?, data })
         };
-        return match mail_store::agents::serve(homes, std::io::stdin().lock(), std::io::stdout().lock()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
+        let output = std::io::stdout().lock();
+        let done = match words {
+            [mcp] if mcp == "mcp" => mail_store::agents::serve(homes, std::io::stdin().lock(), output)
+                .map(|()| true)
+                .map_err(|e| e.to_string()),
+            words => homes().and_then(|homes| commands::run(&homes, words, output).map_err(|e| e.to_string())),
         };
+        if let Err(error) = &done {
+            eprintln!("{error}");
+        }
+        return if done == Ok(true) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     // No console on Windows: an error at start is written to a file.
     if let Err(error) = run() {
@@ -215,6 +222,13 @@ fn start(preferences: &Rc<Preferences>, runtime: &Runtime, tasks: &TaskSpawner) 
     }
     let data = data_folder().ok_or("Le dossier de l'appli est introuvable.")?;
     std::fs::create_dir_all(&data).map_err(|error| error.to_string())?;
+    // The program may have moved, or the commands changed.
+    if commands::has_skill()
+        && let Ok(program) = std::env::current_exe()
+        && let Err(error) = commands::install_skill(&program)
+    {
+        eprintln!("{error}");
+    }
     let session = Session::new(Homes { tools: carried::tools(&data)?, data }, preferences.clone(), runtime, tasks)?;
     let shown = with!([session] move || session.stage.get());
     let app = with!([session] move || session.app());
