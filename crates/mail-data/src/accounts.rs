@@ -1,0 +1,332 @@
+//! Several accounts as one: their mails together or apart, each change going
+//! to the account that has the mail.
+use crate::{
+    Before, Blocked, Change, Draft, Error, Folder, MailId, Mailbox, Message, Person, Place, Query, Role, Service,
+    Summary, text::fold,
+};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+pub struct Accounts {
+    boxes: Vec<Arc<dyn Mailbox>>,
+    blocked: Mutex<Arc<Blocked>>,
+    /// Where the blocked addresses are kept, one a line.
+    file: Option<PathBuf>,
+}
+
+/// What a list shows, with the counts beside it.
+pub struct Look {
+    /// The folders of each account, by its number.
+    pub folders: Vec<(u32, Vec<Folder>)>,
+    /// The latest first.
+    pub items: Vec<Arc<Summary>>,
+    /// Why an account is missing from it.
+    pub problem: Option<Error>,
+}
+
+impl Accounts {
+    pub fn new(boxes: Vec<Arc<dyn Mailbox>>, file: Option<PathBuf>) -> Result<Self, Error> {
+        let text = match file.as_ref().map(fs::read_to_string) {
+            Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            Some(Ok(text)) => text,
+            _ => String::new(),
+        };
+        let blocked: Blocked = text.lines().filter(|line| !line.is_empty()).map(str::to_owned).collect();
+        Ok(Self { boxes, blocked: Mutex::new(Arc::new(blocked)), file })
+    }
+
+    /// Who they are, by their numbers.
+    pub fn owners(&self) -> Vec<(u32, Person)> {
+        self.boxes.iter().map(|one| (one.number(), one.owner())).collect()
+    }
+
+    pub fn service(&self, account: u32) -> Option<Service> {
+        self.of(account).ok()?.service()
+    }
+
+    /// Who the mails were exchanged with, those written to most often first.
+    /// The trash, the spam and the blocked senders are left out.
+    pub fn people(&self) -> Vec<Person> {
+        let query = Query {
+            place: Place::Everywhere,
+            text: String::new(),
+            unread_only: false,
+            keep: None,
+            blocked: Arc::default(),
+        };
+        let own: Vec<String> = self.owners().into_iter().map(|(_, owner)| owner.address.to_lowercase()).collect();
+        // By address: the person, and how much they count.
+        let mut known: HashMap<String, (Person, usize)> = HashMap::new();
+        for mail in self.look(None, query).items {
+            let (people, weight) = match mail.folder {
+                Role::Drafts => continue,
+                Role::Sent => (addressees(&mail.to), WRITTEN_TO),
+                _ => (vec![mail.from.clone()], 1),
+            };
+            for person in people {
+                let address = person.address.to_lowercase();
+                if !address.contains('@') || own.contains(&address) || is_unread(&address) {
+                    continue;
+                }
+                let (kept, count) = known.entry(address).or_insert_with(|| (person.clone(), 0));
+                *count += weight;
+                // Mails sent to a bare address do not tell the name.
+                if kept.name.is_empty() || kept.name == kept.address {
+                    kept.name = person.name;
+                }
+            }
+        }
+        let mut people: Vec<_> = known.into_values().collect();
+        people.sort_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.address.cmp(&b.address)));
+        people.into_iter().map(|(person, _)| person).collect()
+    }
+
+    pub fn of(&self, account: u32) -> Result<&dyn Mailbox, Error> {
+        self.boxes.iter().find(|one| one.number() == account).map(|one| &**one).ok_or(Error::Missing)
+    }
+
+    fn blocked(&self) -> MutexGuard<'_, Arc<Blocked>> {
+        self.blocked.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The mails of every account, or of `only` one. An account that fails
+    /// does not hide the others. The blocked addresses are filled in here.
+    pub fn look(&self, only: Option<u32>, mut query: Query) -> Look {
+        query.blocked = self.blocked().clone();
+        let mut look = Look { folders: Vec::new(), items: Vec::new(), problem: None };
+        for one in &self.boxes {
+            let listed = only.is_none_or(|only| only == one.number());
+            let answer = one
+                .folders(&query.blocked)
+                .and_then(|folders| Ok((folders, if listed { one.list(&query)? } else { Vec::new() })));
+            match answer {
+                Ok((folders, items)) => {
+                    look.folders.push((one.number(), folders));
+                    look.items.extend(items);
+                }
+                Err(error) => look.problem = Some(error),
+            }
+        }
+        look.items.sort_by_key(|mail| std::cmp::Reverse(mail.date));
+        look
+    }
+
+    pub fn read(&self, id: &MailId) -> Result<Message, Error> {
+        self.of(id.account)?.read(&id.local)
+    }
+
+    pub fn attachment(&self, id: &MailId, at: usize) -> Result<Vec<u8>, Error> {
+        self.of(id.account)?.attachment(&id.local, at)
+    }
+
+    pub fn change(&self, id: &MailId, change: Change) -> Result<Before, Error> {
+        self.of(id.account)?.change(&id.local, change)
+    }
+
+    pub fn undo(&self, before: Before) -> Result<(), Error> {
+        self.of(before.id.account)?.undo(before)
+    }
+
+    /// Saves over the draft `id`, or a new one, in the account it is `from`.
+    pub fn save_draft(&self, id: Option<&MailId>, from: u32, draft: Draft) -> Result<MailId, Error> {
+        let here = id.filter(|id| id.account == from);
+        let local = self.of(from)?.save_draft(here.map(|id| &*id.local), draft)?;
+        self.drop_moved(id, from)?;
+        Ok(MailId { account: from, local })
+    }
+
+    /// Keeps a mail about to be sent among the drafts, if it can be.
+    pub fn hold(&self, id: Option<&MailId>, from: u32, draft: Draft) -> Result<MailId, Error> {
+        self.of(from)?.check(&draft)?;
+        self.save_draft(id, from, draft)
+    }
+
+    /// Takes the mail to send `from` this account, which was the draft `id`.
+    pub fn send(&self, id: Option<&MailId>, from: u32, draft: Draft) -> Result<(), Error> {
+        let here = id.filter(|id| id.account == from);
+        self.of(from)?.send(here.map(|id| &*id.local), draft)?;
+        self.drop_moved(id, from)
+    }
+
+    /// A draft that changed account is no longer in the one it was in.
+    fn drop_moved(&self, id: Option<&MailId>, from: u32) -> Result<(), Error> {
+        match id.filter(|id| id.account != from) {
+            Some(id) => self.change(id, Change::Move(Role::Trash)).map(drop),
+            None => Ok(()),
+        }
+    }
+
+    /// Keeps the mails of this address out of the inbox, or no longer.
+    pub fn block(&self, address: &str, on: bool) -> Result<(), Error> {
+        let address = address.trim().to_lowercase();
+        if on && (address.is_empty() || self.boxes.iter().any(|one| one.owner().address.to_lowercase() == address)) {
+            return Err(Error::Refused("Cette adresse ne peut pas être bloquée.".into()));
+        }
+        let mut blocked = self.blocked();
+        let mut now = Blocked::clone(&blocked);
+        if on {
+            now.insert(address)
+        } else {
+            now.remove(&address)
+        };
+        if let Some(file) = &self.file {
+            let mut lines: Vec<&str> = now.iter().map(String::as_str).collect();
+            lines.sort_unstable();
+            // Whole or not at all: a cut leaves the previous file.
+            let partial = file.with_extension("partiel");
+            fs::write(&partial, lines.join("\n"))?;
+            fs::rename(&partial, file)?;
+        }
+        *blocked = Arc::new(now);
+        Ok(())
+    }
+}
+
+/// How much a mail written to someone counts, over one received.
+const WRITTEN_TO: usize = 5;
+
+/// Whether it says of itself that no one reads what it gets.
+fn is_unread(address: &str) -> bool {
+    let name: String = address.split('@').next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect();
+    ["noreply", "donotreply", "nepasrepondre"].iter().any(|word| name.contains(word))
+}
+
+/// The people of a « To » line: `Léa <lea@a.example>, jean@b.example`.
+fn addressees(line: &str) -> Vec<Person> {
+    let one = |part: &str| {
+        let (name, address) = match part.split_once('<') {
+            Some((name, rest)) => (name.trim().trim_matches('"'), rest.trim_end_matches('>').trim()),
+            None => ("", part.trim()),
+        };
+        Person { name: name.trim().to_owned(), address: address.to_owned() }
+    };
+    line.split([',', ';']).map(one).filter(|person| !person.address.is_empty()).collect()
+}
+
+/// Those a few letters may mean: the start of the name or of the address
+/// first, then that of any word in them, accents and case ignored.
+pub fn suggest<'a>(people: &'a [Person], typed: &str, most: usize) -> Vec<&'a Person> {
+    let typed = fold(typed.trim());
+    if typed.is_empty() {
+        return Vec::new();
+    }
+    let (mut first, mut then) = (Vec::new(), Vec::new());
+    for person in people {
+        let texts = [fold(&person.name), fold(&person.address)];
+        let in_word =
+            |text: &String| text.match_indices(&typed).any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric));
+        if texts.iter().any(|text| text.starts_with(&typed)) {
+            first.push(person);
+        } else if texts.iter().any(in_word) {
+            then.push(person);
+        }
+    }
+    first.into_iter().chain(then).take(most).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Place, demo::Demo};
+
+    fn accounts(file: Option<PathBuf>) -> Accounts {
+        let boxes = [1, 2].map(|number| Arc::new(Demo::new(number, || 1_798_100_000)) as Arc<dyn Mailbox>);
+        Accounts::new(boxes.into(), file).unwrap()
+    }
+
+    fn look(accounts: &Accounts, only: Option<u32>, place: Place) -> Look {
+        let query = Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() };
+        accounts.look(only, query)
+    }
+
+    fn unread(look: &Look, account: u32) -> usize {
+        let (_, folders) = look.folders.iter().find(|(number, _)| *number == account).unwrap();
+        folders.iter().find(|folder| folder.role == Role::Inbox).unwrap().unread
+    }
+
+    #[test]
+    fn the_mails_are_together_or_of_one_account() {
+        let accounts = accounts(None);
+        let inbox = Place::Folder(Role::Inbox);
+        let all = look(&accounts, None, inbox);
+        assert!(all.items.is_sorted_by(|a, b| a.date >= b.date));
+        assert!([1, 2].iter().all(|number| all.items[..10].iter().any(|mail| mail.id.account == *number)));
+        let [one, two] = [1, 2].map(|number| look(&accounts, Some(number), inbox));
+        assert!(two.items.iter().all(|mail| mail.id.account == 2));
+        assert_eq!(all.items.len(), one.items.len() + two.items.len());
+        // The counts are those of every account all the same.
+        assert_eq!(two.folders.len(), 2);
+    }
+
+    #[test]
+    fn the_people_written_to_are_suggested_first() {
+        let accounts = accounts(None);
+        let draft = Draft { to: "Zoé Martin <zoe@nord.example>, lea.b@sud.example".into(), ..Draft::default() };
+        for _ in 0..200 {
+            accounts.send(None, 1, draft.clone()).unwrap();
+        }
+        let people = accounts.people();
+        assert!(people.iter().all(|person| person.address != "moi@boite.example"));
+        let find = |typed: &str| suggest(&people, typed, 3).into_iter().map(|one| &*one.address).collect::<Vec<_>>();
+        assert_eq!(find("zoe")[0], "zoe@nord.example");
+        assert_eq!(find("MARTIN Z").len(), 0);
+        assert_eq!(find("lea")[0], "lea.b@sud.example");
+        assert!(find("lea").len() > 1);
+        assert!(is_unread("no-reply@shop.example") && is_unread("ne_pas_repondre@shop.example"));
+        assert!(!is_unread("reply@shop.example"));
+        // Not in the middle of a word, and nothing typed suggests no one.
+        assert!(!find("artin").contains(&"zoe@nord.example"));
+        assert!(find(" ").is_empty());
+    }
+
+    #[test]
+    fn a_change_goes_to_the_account_of_the_mail() {
+        let accounts = accounts(None);
+        let mail = look(&accounts, Some(2), Place::Folder(Role::Inbox)).items[0].clone();
+        accounts.change(&mail.id, Change::Move(Role::Trash)).unwrap();
+        let trash = Place::Folder(Role::Trash);
+        assert!(look(&accounts, Some(2), trash).items.iter().any(|one| one.id == mail.id));
+        assert!(!look(&accounts, Some(1), trash).items.iter().any(|one| one.subject == mail.subject));
+    }
+
+    #[test]
+    fn a_draft_can_change_account() {
+        let accounts = accounts(None);
+        let draft = Draft { to: "lea@atelier.example".into(), subject: "Essai".into(), ..Draft::default() };
+        let count = |number| look(&accounts, Some(number), Place::Folder(Role::Drafts)).items.len();
+        let before = [count(1), count(2)];
+        let first = accounts.save_draft(None, 1, draft.clone()).unwrap();
+        let second = accounts.save_draft(Some(&first), 2, draft.clone()).unwrap();
+        assert_eq!((second.account, [count(1), count(2)]), (2, [before[0], before[1] + 1]));
+        accounts.send(Some(&second), 1, draft).unwrap();
+        assert_eq!([count(1), count(2)], before);
+        assert_eq!(look(&accounts, Some(1), Place::Folder(Role::Sent)).items[0].subject, "Essai");
+    }
+
+    #[test]
+    fn a_blocked_sender_is_out_of_the_inbox_until_unblocked() {
+        let file = std::env::temp_dir().join(format!("mail-bloques-{}.txt", std::process::id()));
+        let first = accounts(Some(file.clone()));
+        let inbox = Place::Folder(Role::Inbox);
+        let before = look(&first, None, inbox);
+        let mail = before.items.iter().find(|mail| !mail.seen).unwrap().clone();
+        first.block(&mail.from.address.to_uppercase(), true).unwrap();
+        // After a restart too.
+        let again = accounts(Some(file.clone()));
+        for accounts in [&first, &again] {
+            let now = look(accounts, None, inbox);
+            assert!(!now.items.iter().any(|one| one.from == mail.from));
+            assert!(unread(&now, mail.id.account) < unread(&before, mail.id.account));
+            assert!(!look(accounts, None, Place::Everywhere).items.iter().any(|one| one.id == mail.id));
+            assert!(look(accounts, None, Place::Blocked).items.iter().any(|one| one.id == mail.id));
+        }
+        again.block(&mail.from.address, false).unwrap();
+        assert_eq!(look(&again, None, inbox).items.len(), before.items.len());
+        assert!(matches!(again.block("moi@boite.example", true), Err(Error::Refused(_))));
+        fs::remove_file(file).unwrap();
+    }
+}

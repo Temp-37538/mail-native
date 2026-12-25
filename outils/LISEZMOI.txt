@@ -1,0 +1,19 @@
+ESSAI DE LA BASE MAIL (étape 1, sans fenêtre d'appli)
+
+Il faut une adresse Gmail d'essai, pas ta boîte principale, avec au moins un
+mail récent dans la boîte de réception.
+
+1. Garde tous les fichiers dans le même dossier.
+2. Double-clique sur essai.exe. Si Windows affiche un avertissement :
+   « Informations complémentaires », puis « Exécuter quand même ».
+3. Tape l'adresse, puis suis les questions. Google affiche un avertissement
+   « application non validée » au nom de Pimalaya : c'est normal.
+4. L'essai te demande de couper puis de remettre internet.
+5. À la fin, il donne l'emplacement de rapport.txt, à envoyer dans le projet.
+   Il ne contient ni ton adresse, ni tes mails.
+
+Ce que l'essai fait dans la boîte : il ajoute un brouillon et envoie un mail de
+la boîte à elle-même. Il ne supprime rien.
+
+Pour tout retirer du PC ensuite, ouvre un terminal dans ce dossier et lance :
+   .\essai.exe effacer

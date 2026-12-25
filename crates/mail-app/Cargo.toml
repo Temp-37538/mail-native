@@ -1,0 +1,33 @@
+[package]
+name = "mail-app"
+version = "0.1.0"
+edition = "2024"
+description = "Client mail pour Windows"
+publish = false
+
+[[bin]]
+name = "mail-native"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flate2 = "1"
+mail-data = { path = "../mail-data" }
+mail-store = { path = "../mail-store" }
+zgx = { workspace = true }
+# Ouvrir une pièce jointe sans passer par l'invite de commandes.
+open = { version = "5", features = ["shellexecute-on-windows"] }
+zgx-desktop = { workspace = true }
+zgx-gpu = { workspace = true }
+
+# La page des mails : WebView2, celui de Windows.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+zgx-desktop = { workspace = true, features = ["webview2"] }
+
+# Pour essayer sous Linux : WebKitGTK, s'il est là.
+[target.'cfg(target_os = "linux")'.dependencies]
+zgx-desktop = { workspace = true, features = ["webkitgtk"] }
+
+[build-dependencies]
+winresource = "0.1"

@@ -1,0 +1,53 @@
+# Reprise du travail
+
+État au 24 décembre 2026. À tenir à jour.
+
+## Étape 1 : prouver la base
+
+- Répétition sur un faux serveur mail (IMAP et SMTP) : réussie sous Linux, et avec les exe Windows sous Wine, coffre compris. Réussie aussi sur un vrai Windows, celui de GitHub Actions.
+- Le workflow `Base` la refait sous Linux et Windows. Une étiquette `essai-*` publie en plus le dossier d'essai en préversion sur GitHub.
+- Décidé par le propriétaire le 24 décembre : un seul exe, pas de zip. L'essai Gmail avec `essai.exe` est abandonné : Gmail et Outlook se connectent dans l'appli.
+- Outlook se connecte par IMAP et SMTP : voir `crates/mail-app/README.md`.
+- Gmail se connecte par IMAP et SMTP, avec un mot de passe d'application : Google bloque l'application de Pimalaya (24 décembre).
+- La répétition ne couvre ni l'API de Gmail, ni la connexion Google : seule une vraie connexion dans l'appli les prouve.
+
+- Essai réel réussi le 24 décembre, par internet, sur l'adresse AgentMail réservée à Claude (`essai imap`, depuis un vrai Windows) : synchro, lecture et recherche serveurs coupés, envoi mis en file, parti une seule fois et reçu. Le workflow le refait à chaque changement du code, avec le secret `AGENTMAIL_CLE`.
+- AgentMail ne garde pas les brouillons par IMAP : ils n'y sont pas essayés. Il refuse aussi la recherche par date (`SENTSINCE`) : pas de `mail.filter.since` avec lui.
+- AgentMail montre parfois un mail reçu avec des minutes de retard par IMAP (3 sur 10 après 30 s, le 24 décembre), alors qu'il est déjà arrivé : son propre compte de mails ne bouge pas et une réception neuve ne le voit pas non plus. Si `Boite` échoue sur « un mail n'arrive pas », lire les lignes « ici » et « réception neuve » : absent des deux, c'est AgentMail, pas l'appli.
+
+## Plusieurs comptes
+
+- L'appli en connecte plusieurs, avec une boîte commune et la barre de gauche de Spark. Essayé sur le faux Gmail et le faux Outlook ensemble, et en repartant d'un compte Outlook connecté avec la version d'avant : à confirmer par le propriétaire. Voir `crates/mail-app/README.md`.
+
+## Dossiers de chaque adresse
+
+- Dossiers Outlook et libellés Gmail, sous chaque adresse dans la barre de gauche. Essayé sur les faux Gmail et Outlook : à confirmer par le propriétaire sur ses vraies boîtes. Y ranger un mail reste à faire. Voir `crates/mail-app/README.md`.
+
+## Mails mis en page et pièces jointes
+
+- Affichés dans WebView2, verrouillés, images d'internet sur demande. Pièces jointes à voir, ouvrir et enregistrer. À confirmer par le propriétaire sur ses vrais mails. Voir `crates/mail-app/README.md`.
+
+## Agents IA
+
+- `Mail.exe agents` (commandes et skill, ou MCP) donne les mails de tous les comptes à un agent, fenêtre ouverte ou fermée. Essayé sur les faux Gmail et Outlook. Voir `crates/mail-app/README.md`.
+- L'agent lit seulement, sauf ce que le propriétaire permet, adresse par adresse. L'écran est dans les réglages, « IA ».
+- Essayé par le propriétaire avec Claude Code (25/12/2026). Corrigé ensuite : jusqu'à 25 s d'attente pendant une synchro, l'ancien dossier montré après un rangement, pas de commande pour supprimer un brouillon d'agent.
+- Un envoi mis en file par un autre programme que la fenêtre devient un brouillon.
+
+## Le code
+
+- `crates/coffre` : lit et enregistre les jetons dans le coffre de Windows. Ortie l'appelle (`coffre lire <nom>`, `coffre ecrire <nom>`). Une entrée du coffre est limitée à 2560 octets : les secrets y sont découpés.
+- `crates/essai` : le parcours de l'étape 1, le même en répétition et sur Gmail. À retirer quand la base sera acquise.
+- `outils/telecharger.sh` : les programmes de Pimalaya, versions et empreintes figées. Neverest 1.0.0 et Himalaya 3.0.0 partagent `io-pimdir` 1.0.0 : les changer ensemble.
+
+Répéter sous Linux : `outils/telecharger.sh linux paquet`, `cargo build -p essai`, copier `target/debug/essai` dans `paquet/`, puis `paquet/essai repetition paquet/greenmail.jar` (il faut Java).
+
+Construire les exe Windows sous Linux : `gcc-mingw-w64-x86-64`, puis `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc cargo build --release --locked --target x86_64-pc-windows-gnu`.
+
+## Appris
+
+- Himalaya, sur le stockage local, n'ouvre aucun réseau et n'a besoin d'aucun secret. Son serveur MCP est en lecture seule sans `--allow-write` ni `--allow-send`.
+- Un brouillon mis en file n'est listé qu'après `neverest sync --queue-only`, qui marche sans réseau. Un envoi attend un vrai `neverest sync`, ou `--intents-only`.
+- Une synchro sans réseau sort avec le code 4 et garde la file intacte.
+- `himalaya message compose --save` marque le brouillon comme lu, sans le drapeau `\Draft` d'IMAP. À poser soi-même depuis l'appli, sauf sur Gmail où le libellé suffit.
+- Pour qu'un essai ne supprime rien sur le serveur : `item.delete = false`. `item.create` doit alors être écrit aussi, sinon Neverest refuse la configuration.

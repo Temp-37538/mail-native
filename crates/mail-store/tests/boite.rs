@@ -1,0 +1,767 @@
+//! The whole way over a mailbox: a fake one of this computer, or a real one
+//! kept for tests. It writes to that address alone, and moves only the mails
+//! it sent. Nothing printed names the address: the logs are public.
+//!
+//! Asked for by name, with these variables: `MAIL_OUTILS` (the folder of the
+//! programs), `MAIL_ESSAI_ADRESSE`, `MAIL_ESSAI_CLE`, and `MAIL_SERVEURS` for
+//! servers other than those the address is known for. `MAIL_GOOGLE`, the folder
+//! of `outils/faux-google`, stands for the last two, and so does
+//! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
+use mail_data::{Accounts, Change, Draft, Error, Mailbox, Place, Query, Role, Summary};
+use mail_store::{
+    Account, Home, Homes, Right, Rights, Store, Tools,
+    asks::{self, Ask, Named, Sorting, Written},
+};
+use serde_json::{Value, json};
+use std::{
+    env::{consts::EXE_SUFFIX, temp_dir, var},
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::AtomicBool,
+    sync::{Arc, LazyLock},
+    thread::{sleep, spawn},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// Its folder and its key leave with it.
+struct Trial {
+    home: Home,
+    store: Store,
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        let _ = Account::forget(&self.home);
+        let _ = fs::remove_dir_all(&self.home.data);
+    }
+}
+
+fn home(name: &str) -> Home {
+    let tools = PathBuf::from(var("MAIL_OUTILS").expect("MAIL_OUTILS"));
+    let program = |name: &str| tools.join(format!("{name}{EXE_SUFFIX}"));
+    #[cfg(windows)]
+    let vault = vec![program("coffre").to_string_lossy().into_owned()];
+    #[cfg(not(windows))]
+    let vault = mail_store::vault::command();
+    let tools = Tools {
+        neverest: program("neverest"),
+        himalaya: program("himalaya"),
+        ortie: program("ortie"),
+        microsoft: tools.join("microsoft.toml"),
+        vault,
+    };
+    // Not the number of the process: Windows soon gives it again, and a folder
+    // left behind would then be found with its mails.
+    static RUN: LazyLock<u128> = LazyLock::new(|| UNIX_EPOCH.elapsed().unwrap().as_nanos());
+    Home { data: temp_dir().join(format!("mail-store-{name}-{}", *RUN)), tools, number: 1 }
+}
+
+/// The app password of the fake Gmail, as Google shows them.
+const GMAIL: &str = "abcd efgh ijkl mnop";
+
+/// The fake Microsoft accepts at once: a browser would only follow it.
+fn accept(page: &str) {
+    let page = page.to_owned();
+    spawn(move || {
+        // Ortie may not listen yet.
+        let follow = ["-s", "-L", "--retry", "20", "--retry-connrefused", "--retry-delay", "1", &page];
+        Command::new("curl").args(follow).output().unwrap();
+    });
+}
+
+fn open(name: &str) -> Trial {
+    open_in(home(name))
+}
+
+fn open_in(home: Home) -> Trial {
+    let account = connect(&home);
+    Trial { store: Store::open(home.clone(), account).expect("opened"), home }
+}
+
+fn connect(home: &Home) -> Account {
+    let given_up = AtomicBool::new(false);
+    let account = if var("MAIL_GOOGLE").is_ok() {
+        Account::connect_google(home, &var("MAIL_ESSAI_ADRESSE").unwrap(), GMAIL)
+    } else if var("MAIL_MICROSOFT").is_ok() {
+        Account::connect_outlook(home, &var("MAIL_ESSAI_ADRESSE").unwrap(), accept, &given_up)
+    } else {
+        Account::connect(home, &var("MAIL_ESSAI_ADRESSE").unwrap(), &var("MAIL_ESSAI_CLE").unwrap())
+    };
+    let account = account.expect("connected");
+    assert_eq!(Account::saved(home).as_ref(), Some(&account));
+    account
+}
+
+impl Trial {
+    fn list(&self, place: Place, text: &str) -> Vec<Arc<Summary>> {
+        self.store
+            .list(&Query { place, text: text.into(), unread_only: false, keep: None, blocked: Arc::default() })
+            .expect("listed")
+    }
+
+    fn find(&self, role: Role, subject: &str) -> Option<Arc<Summary>> {
+        self.list(Place::Folder(role), "").into_iter().find(|mail| mail.subject == subject)
+    }
+
+    /// Exchanges until the mail is there.
+    fn wait_for(&self, role: Role, subject: &str) -> Arc<Summary> {
+        let start = Instant::now();
+        loop {
+            self.store.exchange(true).expect("exchanged");
+            if let Some(mail) = self.find(role, subject) {
+                return mail;
+            }
+            if start.elapsed() > Duration::from_secs(180) {
+                self.tell_missing(role, subject);
+                panic!("un mail n'arrive pas dans {role:?}");
+            }
+            sleep(Duration::from_secs(3));
+        }
+    }
+
+    /// Whose fault it is. AgentMail lists some mails minutes late over IMAP:
+    /// a new reception does not have them either.
+    fn tell_missing(&self, role: Role, subject: &str) {
+        // Its key leaves with it, not the one of this mailbox.
+        let there = open_in(Home { number: 9, ..home("temoin") });
+        there.store.exchange(true).expect("exchanged");
+        for (name, trial) in [("ici", self), ("réception neuve", &there)] {
+            let count = trial.list(Place::Folder(role), "").len();
+            let held = fs::read_to_string(trial.home.data.join("journal-reste.txt")).unwrap_or_default();
+            println!("{name} : {count} mails, le mail y est : {}, reste : {held}", trial.find(role, subject).is_some());
+        }
+    }
+
+    fn send(&self, draft: Draft) {
+        self.store.send(None, draft).expect("queued");
+        assert!(self.list(Place::Folder(Role::Drafts), "").is_empty(), "un mail qui part n'est plus un brouillon");
+        let exchange = self.store.exchange(false).expect("sent");
+        assert_eq!((exchange.sent, exchange.waiting, exchange.refused), (1, 0, Vec::new()));
+    }
+}
+
+/// GreenMail starts with an inbox alone.
+#[test]
+#[ignore = "il faut le faux serveur"]
+fn creates_folders_on_the_fake_server() {
+    let (address, key) = (var("MAIL_ESSAI_ADRESSE").unwrap(), var("MAIL_ESSAI_CLE").unwrap());
+    let servers = var("MAIL_SERVEURS").expect("jamais sur une vraie boîte");
+    let home = home("dossiers");
+    fs::create_dir_all(&home.data).unwrap();
+    let config = home.data.join("serveur.toml");
+    let imap = servers.split(' ').next().unwrap();
+    let text = format!(
+        "[accounts.a]\ndefault = true\nimap.server = \"{imap}\"\n\
+         imap.sasl.login.username = \"{address}\"\nimap.sasl.login.password.raw = \"{key}\"\n"
+    );
+    fs::write(&config, text).unwrap();
+    for folder in ["Sent", "Archive", "Trash", "Spam"] {
+        let made = Command::new(&home.tools.himalaya).args(["mailbox", "create", folder, "-c"]).arg(&config).status();
+        assert!(made.unwrap().success());
+    }
+    fs::remove_dir_all(home.data).unwrap();
+}
+
+#[test]
+#[ignore = "il faut une boîte mail"]
+fn a_mailbox_from_end_to_end() {
+    let address = var("MAIL_ESSAI_ADRESSE").unwrap();
+    if var("MAIL_SERVEURS").is_ok() {
+        let home = home("refus");
+        assert_eq!(Account::connect(&home, &address, "fausse"), Err(Error::SignIn));
+        assert_eq!(Account::saved(&home), None);
+        fs::remove_dir_all(home.data).unwrap();
+    }
+    let here = open("ici");
+    assert!(here.list(Place::Everywhere, "").is_empty(), "rien avant la première réception");
+    let start = Instant::now();
+    here.store.exchange(true).expect("received");
+    println!("Première réception : {:.1} s", start.elapsed().as_secs_f32());
+    let folders = here.store.folders(&Default::default()).unwrap();
+    println!("Dossiers : {:?}", folders.iter().map(|folder| folder.role).collect::<Vec<_>>());
+
+    // Written, sent, received, found, read.
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let subject = format!("Essai de la fenêtre {stamp}");
+    let word = format!("mot{stamp}");
+    let body = format!("Bonjour,\n\nVoilà un « essai » avec {word} dedans.");
+    here.send(Draft { to: address.clone(), subject: subject.clone(), body: body.clone(), answers: None });
+    let start = Instant::now();
+    let mail = here.wait_for(Role::Inbox, &subject);
+    println!("Mail reçu {:.0} s après l'envoi", start.elapsed().as_secs_f32());
+    println!("Arrivé déjà lu : {}", mail.seen);
+    assert!(mail.from.address == address, "un autre expéditeur");
+    assert!(mail.preview.starts_with("Bonjour, Voilà un « essai »"), "aperçu : {}", mail.preview);
+    // AgentMail signs what it sends.
+    assert!(here.store.read(&mail.id.local).unwrap().body.starts_with(&body));
+    let found = |text: &str| here.list(Place::Everywhere, text).iter().filter(|found| found.subject == subject).count();
+    assert_eq!((found(&word), found(&word[..8]), found("fenetre essai"), found("zzzz")), (1, 1, 1, 0));
+
+    // Answered.
+    let answer = format!("Re: {subject}");
+    let draft =
+        Draft { to: address, subject: answer.clone(), body: "Bien reçu.".into(), answers: Some(mail.id.clone()) };
+    here.send(draft);
+    here.wait_for(Role::Inbox, &answer);
+    println!("Copie dans les envoyés : {}", here.find(Role::Sent, &subject).is_some());
+
+    // Changed here, and so on the server: another computer sees it.
+    here.store.change(&mail.id.local, Change::Seen(true)).unwrap();
+    here.store.change(&mail.id.local, Change::Starred(true)).unwrap();
+    let before = here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    assert!(here.find(Role::Inbox, &subject).is_none() && here.find(Role::Trash, &subject).is_some());
+    here.store.undo(before).unwrap();
+    let back = here.find(Role::Inbox, &subject).expect("revenu");
+    assert_eq!((&back.id, back.seen, back.starred), (&mail.id, true, true));
+    here.store.exchange(true).unwrap();
+    let there = open("ailleurs");
+    let seen = there.wait_for(Role::Inbox, &subject);
+    assert!(seen.seen && seen.starred, "lu et suivi sur le serveur");
+
+    // Taken back once the server knows, too.
+    let before = here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    here.store.exchange(true).unwrap();
+    here.store.undo(before).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(Role::Inbox, &subject).is_some_and(|mail| mail.seen && mail.starred));
+
+    for subject in [&subject, &answer] {
+        let mail = here.find(Role::Inbox, subject).unwrap();
+        here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    }
+    here.store.exchange(true).unwrap();
+    let held = fs::read_to_string(here.home.data.join("journal-reste.txt")).unwrap();
+    if held.contains("SEARCH criterion not supported: HEADER") {
+        // AgentMail: Neverest finds there what it moves by its Message-ID.
+        assert!(here.store.exchange(true).unwrap().held > 0, "le refus se dit");
+        println!("Ce serveur ne sait pas chercher un mail à déplacer : la corbeille n'y est pas essayée");
+        return;
+    }
+    assert_eq!(held, "");
+    there.wait_for(Role::Trash, &subject);
+    // It may take one more exchange, never the mail staying for good.
+    for exchanges in 0.. {
+        let left = [&subject, &answer].map(|subject| there.find(Role::Inbox, subject).is_some());
+        if left == [false; 2] {
+            println!("Partis de la réception après {exchanges} échange(s) de plus");
+            break;
+        }
+        assert!(exchanges < 3, "encore dans la réception (le mail, sa réponse) : {left:?}");
+        there.store.exchange(true).unwrap();
+    }
+    println!("Lu, suivi, mis à la corbeille : vu aussi depuis un autre ordinateur");
+}
+
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_is_connected_refused_and_left() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let address = var("MAIL_ESSAI_ADRESSE").unwrap();
+    let nobody = home("refus-gmail");
+    for (password, why) in [("MonMotDePasse1", "16 lettres"), ("abcd efgh ijkl mnoz", "Google refuse")] {
+        let refused = Account::connect_google(&nobody, &address, password);
+        assert!(matches!(&refused, Err(Error::Refused(said)) if said.contains(why)), "{refused:?}");
+        assert_eq!(Account::saved(&nobody), None);
+        assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
+    }
+    fs::remove_dir_all(nobody.data).unwrap();
+
+    let here = open("gmail");
+    here.store.exchange(true).expect("received");
+    let roles: Vec<_> = here.store.folders(&Default::default()).unwrap().iter().map(|folder| folder.role).collect();
+    for role in [Role::Inbox, Role::Sent, Role::Archive, Role::Spam, Role::Trash] {
+        assert!(roles.contains(&role), "{role:?} manque");
+    }
+    let mail = here.find(Role::Inbox, "Votre relevé de décembre est disponible").expect("reçu");
+    let body = here.store.read(&mail.id.local).unwrap().body;
+    assert!(here.find(Role::Inbox, "Bien trop ancien").is_none(), "plus de 90 jours");
+    assert!(body.contains("Votre relevé du mois de décembre est disponible."), "{body}");
+    let before = here.store.change(&mail.id.local, Change::Move(Role::Archive)).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(Role::Archive, &mail.subject).is_some() && here.find(Role::Inbox, &mail.subject).is_none());
+    here.store.undo(before).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(Role::Inbox, &mail.subject).is_some());
+
+    here.store.forget().unwrap();
+    assert_eq!(Account::saved(&here.home), None);
+    assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
+}
+
+/// The labels are folders too, those made or removed later as well, and an
+/// account connected before they were received finds them by itself.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_labels_are_folders_of_their_own() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let home = home("libelles");
+    let account = connect(&home);
+    let file = home.data.join("compte.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let left_out = saved["access"]["gmail"].as_object_mut().unwrap().remove("left_out").unwrap();
+    assert_eq!(left_out.as_array().unwrap().len(), 4, "{left_out}");
+    fs::write(&file, saved.to_string()).unwrap();
+    let before = Account::saved(&home).expect("un compte d'avant se lit");
+    assert!(before.lacks_labels() && !account.lacks_labels());
+    let here = Trial { store: Store::open(home.clone(), before).unwrap(), home };
+    here.store.exchange(true).expect("received");
+    let own = || {
+        let folders = here.store.folders(&Default::default()).unwrap().into_iter();
+        let mut own: Vec<_> = folders
+            .filter_map(|folder| if let Role::Own(name) = folder.role { Some((name, folder.unread)) } else { None })
+            .collect();
+        own.sort_unstable();
+        own
+    };
+    let first = [("Famille", 0), ("Maison", 0), ("Maison/Reçus", 1), ("Projets/2026", 0)];
+    assert_eq!(own(), first, "ni « Tous les messages », ni « Suivis », ni « Important »");
+    assert!(Account::saved(&here.home).is_some_and(|account| !account.lacks_labels()), "retenu");
+    assert!(here.find(Role::own("Maison/Reçus"), "Votre facture de novembre").is_some());
+
+    // In a label and in the inbox: listed once, deleted from both, back in both.
+    let subject = "Cours d'arabe : leçon 4";
+    let count = |place| here.list(place, "").iter().filter(|mail| mail.subject == subject).count();
+    let places = [Role::own("Famille"), Role::Inbox, Role::Trash].map(Place::Folder);
+    let counts = || places.map(count);
+    assert_eq!((counts(), count(Place::Everywhere), count(Place::Starred)), ([1, 1, 0], 1, 1));
+    let mail = here.find(Role::own("Famille"), subject).unwrap();
+    for role in [Role::Inbox, Role::Archive] {
+        let refused = here.store.change(&mail.id.local, Change::Move(role));
+        assert!(matches!(refused, Err(Error::Refused(_))), "le libellé serait perdu");
+    }
+    let taken_back = here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    assert_eq!(counts(), [0, 0, 1], "aussitôt");
+    assert_eq!(here.store.exchange(true).unwrap().held, 0);
+    assert_eq!(counts(), [0, 0, 1], "et après l'échange");
+    here.store.undo(taken_back).unwrap();
+    here.store.exchange(true).unwrap();
+    assert_eq!(counts(), [1, 1, 0]);
+
+    // Out of a label alone.
+    let mail = here.find(Role::own("Maison"), "Devis de la cuisine").unwrap();
+    let taken_back = here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(Role::own("Maison"), &mail.subject).is_none() && here.find(Role::Trash, &mail.subject).is_some());
+    here.store.undo(taken_back).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(Role::own("Maison"), &mail.subject).is_some() && here.find(Role::Trash, &mail.subject).is_none());
+
+    // Made and removed in Gmail.
+    let network = fs::read_to_string(PathBuf::from(var("MAIL_GOOGLE").unwrap()).join("reseau.toml")).unwrap();
+    let imap: String =
+        network.lines().filter(|line| line.starts_with("imap.")).map(|line| format!("{line}\n")).collect();
+    let config = here.home.data.join("essai.toml");
+    let key = GMAIL.replace(' ', "");
+    let address = &account.address;
+    let text = format!(
+        "[accounts.a]\ndefault = true\n{imap}imap.sasl.plain.username = \"{address}\"\n\
+         imap.sasl.plain.password.raw = \"{key}\"\n"
+    );
+    fs::write(&config, text).unwrap();
+    let ask = |what: &str| {
+        let told =
+            Command::new(&here.home.tools.himalaya).args(["mailbox", what, "Voyages", "-c"]).arg(&config).status();
+        assert!(told.unwrap().success());
+        here.store.exchange(true).unwrap();
+        own().iter().any(|(name, _)| *name == "Voyages")
+    };
+    assert!(ask("create"));
+    assert!(!ask("delete"));
+    assert_eq!(own(), first);
+}
+
+/// The folders of Gmail change names with its language: « Tous les messages »
+/// arrives under a name not known yet, and is left out from then on.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_changes_language() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let home = home("langue");
+    connect(&home);
+    let file = home.data.join("compte.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+    let left_out = || read()["access"]["gmail"]["left_out"].clone();
+    let (now, before) = (left_out(), json!(["[Gmail]/All Mail"]));
+    let mut saved = read();
+    saved["access"]["gmail"]["left_out"] = before.clone();
+    fs::write(&file, saved.to_string()).unwrap();
+    let account = Account::saved(&home).unwrap();
+    let here = Trial { store: Store::open(home.clone(), account).unwrap(), home };
+    for known in [&before, &now, &now] {
+        here.store.exchange(true).unwrap();
+        assert_eq!(left_out(), *known);
+        let folders = here.store.folders(&Default::default()).unwrap();
+        let own = folders.iter().filter(|folder| matches!(folder.role, Role::Own(_))).count();
+        assert_eq!(own, 4, "aucun de ceux de Gmail ne se montre");
+    }
+}
+
+/// Gmail keeps one copy of a mail: what leaves its trash must stay the same.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_gives_back_what_was_deleted() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("corbeille");
+    here.store.exchange(true).expect("received");
+    let sent = "Envoyé puis repris";
+    here.send(Draft { to: "ami@bien.example".into(), subject: sent.into(), body: "x".into(), answers: None });
+    here.wait_for(Role::Sent, sent);
+    let there = open("corbeille-ailleurs");
+    let check = |role: Role, subject: &str| {
+        for _ in 0..2 {
+            here.store.exchange(true).unwrap();
+            there.store.exchange(true).unwrap();
+        }
+        for trial in [&here, &there] {
+            assert!(trial.find(role, subject).is_some(), "{subject} n'est pas dans {role:?}");
+            assert!(trial.find(Role::Trash, subject).is_none(), "{subject} est encore dans la corbeille");
+        }
+    };
+    let trash = |role: Role, subject: &str| {
+        let mail = here.find(role, subject).expect("là");
+        let before = here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+        here.store.exchange(true).unwrap();
+        before
+    };
+    let received = "Clés du local";
+    // Taken back, from each folder it can be deleted from.
+    here.store.undo(trash(Role::Inbox, received)).unwrap();
+    check(Role::Inbox, received);
+    here.store.undo(trash(Role::Sent, sent)).unwrap();
+    check(Role::Sent, sent);
+    let mail = here.find(Role::Inbox, received).unwrap();
+    here.store.change(&mail.id.local, Change::Move(Role::Archive)).unwrap();
+    here.store.exchange(true).unwrap();
+    here.store.undo(trash(Role::Archive, received)).unwrap();
+    check(Role::Archive, received);
+
+    // Brought back from the trash itself, and that taken back too.
+    trash(Role::Archive, received);
+    let mail = here.find(Role::Trash, received).unwrap();
+    let before = here.store.change(&mail.id.local, Change::Move(Role::Inbox)).unwrap();
+    assert!(here.find(Role::Inbox, received).is_some(), "se voit aussitôt");
+    here.store.undo(before).unwrap();
+    here.store.exchange(true).unwrap();
+    let mail = here.find(Role::Trash, received).expect("de nouveau supprimé");
+    here.store.change(&mail.id.local, Change::Move(Role::Inbox)).unwrap();
+    check(Role::Inbox, received);
+
+    // Without internet: deleted, tried, taken back.
+    let network = PathBuf::from(var("MAIL_GOOGLE").unwrap()).join("reseau.toml");
+    let online = fs::read_to_string(&network).unwrap();
+    let offline: Vec<_> = online
+        .lines()
+        .map(|l| if l.starts_with("imap.server") { "imap.server = \"imaps://localhost:9\"" } else { l })
+        .collect();
+    let mail = here.find(Role::Inbox, received).unwrap();
+    let before = here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    fs::write(&network, offline.join("\n")).unwrap();
+    assert!(here.store.exchange(true).is_err(), "hors ligne");
+    here.store.undo(before).unwrap();
+    fs::write(&network, online).unwrap();
+    check(Role::Inbox, received);
+}
+
+#[test]
+#[ignore = "il faut le faux Microsoft"]
+fn outlook_says_when_it_may_not_be_read_or_sent_from() {
+    var("MAIL_MICROSOFT").expect("jamais sur un vrai compte");
+    let connect = |home: &Home, address: &str| Account::connect_outlook(home, address, accept, &AtomicBool::new(false));
+    let nobody = home("ferme");
+    assert!(matches!(connect(&nobody, "moi"), Err(Error::Refused(why)) if why.contains("complète")));
+    let closed = connect(&nobody, "ferme@boite.example");
+    assert!(matches!(&closed, Err(Error::Refused(why)) if why.contains("IMAP")), "{closed:?}");
+    assert_eq!(Account::saved(&nobody), None);
+    fs::remove_dir_all(nobody.data).unwrap();
+
+    // It is read, and what it cannot send is a draft again.
+    let home = home("neuf");
+    let account = connect(&home, "neuf@boite.example").expect("connected");
+    assert!(account.blocked);
+    let here = Trial { store: Store::open(home.clone(), account).expect("opened"), home };
+    assert!(here.store.exchange(true).expect("received").blocked);
+    let mail = here.find(Role::Inbox, "Compte rendu de lundi").expect("reçu");
+    here.store.change(&mail.id.local, Change::Move(Role::Archive)).unwrap();
+    let draft = |subject: &str| Draft {
+        to: "a@b.example".into(),
+        subject: subject.into(),
+        body: "Bonjour".into(),
+        answers: None,
+    };
+    for (whole, subject) in [(false, "Un"), (true, "Deux")] {
+        here.store.send(None, draft(subject)).expect("queued");
+        let exchange = here.store.exchange(whole).expect("exchanged");
+        assert_eq!((exchange.sent, exchange.waiting, exchange.refused), (0, 0, vec![subject.to_owned()]));
+        assert!(exchange.blocked && here.find(Role::Drafts, subject).is_some());
+    }
+    let after = here.store.exchange(true).expect("nothing left to send");
+    assert_eq!((after.sent, after.waiting, after.held, after.refused), (0, 0, 0, Vec::new()));
+    assert!(here.find(Role::Archive, "Compte rendu de lundi").is_some());
+
+    here.store.forget().unwrap();
+    assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
+}
+
+#[test]
+#[ignore = "il faut le faux Microsoft"]
+fn outlook_folders_are_there_too() {
+    var("MAIL_MICROSOFT").expect("jamais sur un vrai compte");
+    let here = open("dossiers-outlook");
+    here.store.exchange(true).expect("received");
+    let folders = here.store.folders(&Default::default()).unwrap().into_iter();
+    let mut own: Vec<_> =
+        folders.filter_map(|folder| if let Role::Own(name) = folder.role { Some(name) } else { None }).collect();
+    own.sort_unstable();
+    assert_eq!(own, ["Factures", "Projets", "Projets/Atelier"], "sans ceux d'Outlook, vides");
+    let (folder, subject) = (Role::own("Projets/Atelier"), "Planches de chêne : livraison");
+    let mail = here.find(folder, subject).expect("reçu");
+    assert!(here.store.read(&mail.id.local).unwrap().body.contains("Vos planches partent lundi."));
+    let before = here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(folder, subject).is_none() && here.find(Role::Trash, subject).is_some());
+    here.store.undo(before).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(folder, subject).is_some() && here.find(Role::Trash, subject).is_none());
+}
+
+/// Both at once, each with its access, its mails and what it sends.
+#[test]
+#[ignore = "il faut le faux Gmail et le faux Microsoft"]
+fn two_accounts_live_side_by_side() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    var("MAIL_MICROSOFT").expect("jamais sur un vrai compte");
+    let Home { data, tools, .. } = home("deux");
+    let homes = Homes { data: data.clone(), tools };
+    let (gmail, outlook) = ("moi@boite.example", "pro@boite.example");
+    let goes_on = AtomicBool::new(false);
+    let first = homes.free();
+    let account = Account::connect_outlook(&first, outlook, accept, &goes_on).expect("connected");
+    let one = Arc::new(Store::open(first, account).expect("opened"));
+    let second = homes.free();
+    assert!(Account::connect_google(&second, gmail, "abcd efgh ijkl mnoz").is_err());
+    assert_eq!((homes.saved().len(), homes.free().number), (1, 2), "un refus ne laisse rien");
+    let account = Account::connect_google(&second, gmail, GMAIL).expect("connected");
+    let two = Arc::new(Store::open(second, account).expect("opened"));
+    let boxes = [&one, &two].map(|store| store.clone() as Arc<dyn Mailbox>);
+    let accounts = Accounts::new(boxes.into(), None).unwrap();
+    let exchange = || {
+        std::thread::scope(|scope| {
+            let all = [1, 2].map(|number| {
+                scope.spawn({
+                    let accounts = &accounts;
+                    move || accounts.of(number).unwrap().exchange(true).expect("exchanged")
+                })
+            });
+            all.map(|one| one.join().unwrap())
+        })
+    };
+    exchange();
+    let list = |only: Option<u32>, role: Role| {
+        let place = Place::Folder(role);
+        let query = Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() };
+        let look = accounts.look(only, query);
+        assert_eq!(look.problem, None);
+        look.items
+    };
+    let inbox = list(None, Role::Inbox);
+    assert!([1, 2].iter().all(|number| inbox.iter().any(|mail| mail.id.account == *number)));
+    assert_eq!(inbox.len(), list(Some(1), Role::Inbox).len() + list(Some(2), Role::Inbox).len());
+
+    // An answer leaves from the address that has the mail.
+    for (number, address) in [(1, outlook), (2, gmail)] {
+        let mail = list(Some(number), Role::Inbox)[0].clone();
+        let subject = format!("Re: {}", mail.subject);
+        let (to, body) = ("a@b.example".to_owned(), "Merci".to_owned());
+        let draft = Draft { to, subject: subject.clone(), body, answers: Some(mail.id.clone()) };
+        accounts.send(None, mail.id.account, draft).unwrap();
+        assert_eq!(accounts.of(number).unwrap().exchange(false).unwrap().sent, 1);
+        exchange();
+        let sent = list(None, Role::Sent).into_iter().filter(|mail| mail.subject == subject).collect::<Vec<_>>();
+        assert_eq!(
+            sent.iter().map(|mail| (mail.id.account, &*mail.from.address)).collect::<Vec<_>>(),
+            [(number, address)]
+        );
+    }
+
+    // A password mistyped later breaks nothing.
+    let wrong = two.renew(|home| Account::connect_google(home, gmail, "abcd efgh ijkl mnoz"));
+    assert!(matches!(wrong, Err(Error::Refused(_))));
+    two.exchange(true).expect("l'accès d'avant marche encore");
+    two.renew(|home| Account::connect_google(home, gmail, GMAIL)).unwrap();
+
+    // Agents read both, by their addresses, with the window closed.
+    homes.write_agents().unwrap();
+    for address in [outlook, gmail] {
+        let read = Command::new(&homes.tools.himalaya)
+            .args(["envelope", "list", "-m", "inbox", "-a", address, "-c"])
+            .arg(data.join("himalaya-comptes.toml"))
+            .output()
+            .unwrap();
+        assert!(read.status.success() && !read.stdout.is_empty(), "{}", String::from_utf8_lossy(&read.stderr));
+    }
+
+    // And through the app, all at once.
+    let ask = |name: &str, arguments: Value| {
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}});
+        let mut output = Vec::new();
+        mail_store::agents::serve(|| Ok(homes.clone()), format!("{call}\n").as_bytes(), &mut output).unwrap();
+        let answer: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        serde_json::from_str::<Value>(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let found = ask("mail_search", json!({"query": "bonjour"}));
+    for (at, address) in [outlook, gmail].into_iter().enumerate() {
+        let account = &found["accounts"][at];
+        assert_eq!(account["account"], address);
+        let hit = &account["hits"][0];
+        let wanted = json!({"account": address, "mailbox": hit["mailboxes"][0], "message-id": hit["id"]});
+        assert_eq!(ask("message_read", wanted)["subject"], hit["subject"]);
+    }
+
+    // A mail that another program sends waits for the person, as a draft.
+    let queued = Command::new(&homes.tools.himalaya)
+        .args(["message", "compose", "--to", "a@b.example", "--subject", "Sans accord", "--body", "Voici", "--send"])
+        .args(["--save", "sent", "-a", gmail, "-c"])
+        .arg(homes.agents_config())
+        .status()
+        .unwrap();
+    assert!(queued.success());
+    exchange();
+    assert!(list(Some(2), Role::Sent).iter().all(|mail| mail.subject != "Sans accord"));
+    let draft = list(Some(2), Role::Drafts).into_iter().find(|mail| mail.subject == "Sans accord").expect("a draft");
+    assert_eq!((&*draft.to, &*draft.preview), ("a@b.example", "Voici"));
+
+    // One leaves, the other keeps all it had.
+    let kept = list(Some(2), Role::Inbox).len();
+    accounts.save_draft(None, 2, Draft { subject: "Gardé".into(), ..Draft::default() }).unwrap();
+    one.forget().unwrap();
+    assert_eq!(homes.saved().iter().map(|(home, _)| home.number).collect::<Vec<_>>(), [2]);
+    let account = homes.saved().remove(0);
+    drop((accounts, two));
+    let again = Store::open(account.0, account.1).unwrap();
+    again.exchange(true).expect("exchanged");
+    let query = |role| Query {
+        place: Place::Folder(role),
+        text: String::new(),
+        unread_only: false,
+        keep: None,
+        blocked: Arc::default(),
+    };
+    assert_eq!(again.list(&query(Role::Inbox)).unwrap().len(), kept);
+    assert!(again.list(&query(Role::Drafts)).unwrap().iter().any(|draft| draft.subject == "Gardé"));
+    again.forget().unwrap();
+    drop(again);
+    fs::remove_dir_all(data).unwrap();
+}
+
+/// An agent changes what the person allowed and nothing else, window open or
+/// closed.
+#[test]
+#[ignore = "il faut le faux Gmail ou le faux Microsoft"]
+fn agents_change_only_what_is_allowed() {
+    let home = home("droits");
+    let account = connect(&home);
+    let store = Arc::new(Store::open(home.clone(), account.clone()).unwrap());
+    store.exchange(true).expect("exchanged");
+    asks::watch(&store);
+    let list = |place| store.list(&everywhere(place)).unwrap();
+    let address = account.address.clone();
+    let allow = |right, on| Rights::open(&home.data).set(&address, right, on).unwrap();
+    let written =
+        |subject: &str| Written { to: address.clone(), subject: subject.into(), body: "Voici".into(), answers: None };
+    let mail = list(Place::Folder(Role::Inbox))[0].clone();
+    let (seq, mailbox) = mail.id.local.split_once('@').unwrap();
+    let named = || Named { mailbox: mailbox.into(), message_id: seq.into() };
+    let star = |action| Ask::Sort { mail: named(), action };
+    let asks = |name: &str| [Ask::Draft(written(name)), Ask::Send(written(name)), star(Sorting::Star)];
+
+    // The window open: nothing is allowed at first.
+    let count = || (list(Place::Folder(Role::Drafts)).len(), list(Place::Starred).len());
+    let before = count();
+    for ask in asks("Interdit") {
+        assert!(asks::ask(&home, &account, ask).unwrap_err().contains("does not allow"));
+    }
+    assert_eq!(count(), before);
+    for right in [Right::Draft, Right::Sort, Right::Send] {
+        allow(right, true);
+    }
+    for ask in asks("Permis fenêtre ouverte") {
+        asks::ask(&home, &account, ask).unwrap();
+    }
+    assert_eq!(count(), (before.0 + 1, before.1 + 1));
+
+    // It deletes the draft it wrote, not the one the person did.
+    let kept = store.save_draft(None, Draft { subject: "À moi".into(), ..Draft::default() }).unwrap();
+    let homes = Homes { data: home.data.clone(), tools: home.tools.clone() };
+    homes.write_agents().unwrap();
+    let call = |name: &str, arguments: Value| {
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}});
+        let mut output = Vec::new();
+        mail_store::agents::serve(|| Ok(homes.clone()), format!("{call}\n").as_bytes(), &mut output).unwrap();
+        let answer: Value = serde_json::from_slice(&output).unwrap();
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str::<Value>(text).unwrap_or_else(|_| text.into())
+    };
+    let drafts = call("draft_list", json!({}))["accounts"][0]["drafts"].clone();
+    assert_eq!((drafts.as_array().unwrap().len(), &drafts[0]["subject"]), (1, &json!("Permis fenêtre ouverte")));
+    let delete = |id: &str| asks::ask(&home, &account, Ask::Discard { draft: id.into() });
+    assert!(delete(&kept).unwrap_err().contains("No draft of yours"));
+    delete(drafts[0]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(list(Place::Folder(Role::Drafts)).iter().map(|draft| &*draft.subject).collect::<Vec<_>>(), ["À moi"]);
+
+    // What it sorts is seen at once where it goes, before the server knows,
+    // and without waiting for a reception: the window does it.
+    asks::ask(&home, &account, star(Sorting::Archive)).unwrap();
+    let place = |pending: bool| {
+        let has = |list: &Value| list.as_array().unwrap().iter().find(|one| one["id"] == seq).cloned();
+        let found = call("mail_search", json!({"query": format!("\"{}\"", mail.subject)}));
+        let hit = has(&found["accounts"][0]["hits"]).expect("found");
+        let archive = hit["mailboxes"][0].as_str().unwrap().to_owned();
+        assert!(archive.ends_with("/Archive") && hit["flags"].to_string().contains("Flagged"), "{hit}");
+        assert_eq!(has(&call("envelope_list", json!({}))["envelopes"]), None);
+        let listed = has(&call("envelope_list", json!({"mailbox": "Archive"}))["envelopes"]).expect("listed");
+        assert_eq!([&hit, &listed].map(|one| one["pending"] == true), [pending; 2], "{hit} {listed}");
+        let read = call("message_read", json!({"mailbox": archive, "message-id": seq}));
+        assert_eq!(read["subject"], *mail.subject);
+        archive
+    };
+    fs::remove_file(home.data.join("recu.txt")).unwrap();
+    let start = Instant::now();
+    let archive = place(true);
+    println!("Trouvé, listé et lu en {:.1} s", start.elapsed().as_secs_f32());
+    assert!(!home.data.join("reception.txt").exists());
+    assert_eq!(store.exchange(true).unwrap().sent, 1);
+
+    place(false);
+    let back = Ask::Sort { mail: Named { mailbox: archive, message_id: seq.into() }, action: Sorting::Inbox };
+    assert!(asks::ask(&home, &account, back).unwrap().contains("INBOX"));
+    store.exchange(true).unwrap();
+
+    // The window closed.
+    drop(store);
+    // It then receives by itself, once the last reception is old. Not while
+    // something waits: the move above was taken by the server.
+    fs::remove_file(home.data.join("recu.txt")).unwrap();
+    let base = rusqlite::Connection::open(home.data.join("mails").join("pimdir.db")).unwrap();
+    base.execute("UPDATE sources SET covered_at = '2020-01-01T00:00:00.000Z' WHERE covered_at IS NOT NULL", [])
+        .unwrap();
+    drop(base);
+    call("mail_search", json!({"query": "bonjour"}));
+    assert!(home.data.join("recu.txt").exists(), "l'agent reçoit quand la fenêtre ne le fait pas");
+    asks::ask(&home, &account, star(Sorting::Unstar)).unwrap();
+    assert_eq!(asks::ask(&home, &account, Ask::Send(written("Permis fenêtre fermée"))).unwrap(), "The mail was sent.");
+    allow(Right::Send, false);
+    assert!(asks::ask(&home, &account, Ask::Send(written("Interdit"))).unwrap_err().contains("does not allow"));
+    let trial = Trial { store: Store::open(home.clone(), account).unwrap(), home };
+    trial.wait_for(Role::Inbox, "Permis fenêtre ouverte");
+    trial.wait_for(Role::Inbox, "Permis fenêtre fermée");
+    assert!(trial.find(Role::Sent, "Interdit").is_none());
+    assert_eq!(trial.list(Place::Starred, "").len(), before.1);
+}
+
+fn everywhere(place: Place) -> Query {
+    Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() }
+}

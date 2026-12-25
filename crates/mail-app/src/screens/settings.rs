@@ -1,0 +1,325 @@
+//! The settings, in a large window: their parts on the left, what each holds on
+//! the right.
+use super::{
+    agents,
+    connect::{SERVICES, choice},
+    help,
+    sidebar::state_name,
+};
+use crate::{
+    app::{App, Line, Link, Settings},
+    motion::follow,
+    native,
+    preferences::DELAYS,
+    ui::{self, *},
+    with,
+};
+use std::{rc::Rc, time::Duration};
+use zgx::{compose::prelude::*, reactive::Signal, scene::Insets};
+
+const WIDTH: f32 = 960.;
+const HEIGHT: f32 = 640.;
+const BLUR: f32 = 9.;
+const VEIL: Duration = Duration::from_millis(140);
+
+const ABOUT_LEAVING: &str = "Te déconnecter retire de ce PC l'accès, les mails, les brouillons et ce qui attend de \
+                             partir de cette adresse. Les mails reçus et envoyés restent dans ta boîte, sur internet.";
+
+/// The mails, blurred while the settings are over them.
+pub fn behind(app: &App, mails: View) -> View {
+    let app = app.clone();
+    component(move |cx| {
+        let part = follow(cx, 0., VEIL, move || if app.settings.get().is_some() { 1. } else { 0. });
+        mails.reactive_style(move || match part.get() {
+            0. => Styles::new(),
+            part => Styles::new().filter_blur(BLUR * part),
+        })
+    })
+}
+
+pub fn dialog(app: &App) -> View {
+    let app = app.clone();
+    component(move |cx| {
+        // The account about to be left, once asked.
+        let leaving: Signal<Option<u32>> = cx.state(None);
+        // The part last shown stays while the window goes.
+        let part = cx.state(Settings::Accounts);
+        cx.retain(app.runtime.effect(with!([app, part, leaving] move || {
+            if let Some(now) = app.settings.get() {
+                part.set(now);
+                leaving.set(None);
+            }
+        })));
+        let close = with!([app] move || {
+            app.settings.set(None);
+        });
+        let entry = |now: Settings, symbol: Icon, label: &str| {
+            let chosen = with!([part] move || part.get() == now);
+            plain(label)
+                .h(34.)
+                .px(10.)
+                .gap(10.)
+                .shrink_0()
+                .rounded(8.)
+                .items_center()
+                .justify_start()
+                .hover(|s| s.bg(RAISED))
+                .reactive_style(with!([chosen] move || match chosen() {
+                    true => Styles::new().bg(RAISED).text_color(TEXT),
+                    false => Styles::new().text_color(MUTED),
+                }))
+                .selected_when(chosen)
+                .child(icon_plain(symbol, 16.))
+                .child(text(label.to_owned()).text_size(13.5))
+                .on_click(with!([app] move || { app.settings.set(Some(now)); }))
+        };
+        let side = column()
+            .w(212.)
+            .h_full()
+            .shrink_0()
+            .px(12.)
+            .pt(20.)
+            .gap(2.)
+            .items_stretch()
+            .border_edges(Insets { right: 1., ..Default::default() })
+            .border_color(BORDER)
+            .child(text("Réglages").px(10.).mb(14.).text_size(17.).font_weight(600).letter_spacing(-0.3))
+            .child(entry(Settings::Accounts, Icon::Mail, name(Settings::Accounts)))
+            .child(entry(Settings::Agents, Icon::Agents, name(Settings::Agents)))
+            .child(entry(Settings::General, Icon::Settings, name(Settings::General)))
+            .child(entry(Settings::Keys, Icon::Keyboard, name(Settings::Keys)));
+        let head = row()
+            .w_full()
+            .h(56.)
+            .pl(32.)
+            .pr(14.)
+            .shrink_0()
+            .items_center()
+            .child(filling(
+                text_signal(with!([part] move || name(part.get()).to_owned())).text_size(17.).font_weight(600),
+            ))
+            .child(icon_button(icon(Icon::X, 16., MUTED), "Fermer", "Fermer (Échap)", close.clone()));
+        let content = switch(
+            with!([part, leaving] move || (part.get(), leaving.get())),
+            with!([app, leaving] move |(part, number), cx| {
+                let content = match (part, app.lines.iter().find(|line| Some(line.number) == number)) {
+                    (Settings::Keys, _) => help::shortcuts(),
+                    (Settings::General, _) => general(&app),
+                    (Settings::Agents, _) => agents::agents(&app, cx),
+                    (Settings::Accounts, Some(line)) => confirm(&app, line, &leaving),
+                    (Settings::Accounts, None) => accounts(&app, &leaving),
+                };
+                scroll(cx.state(0.))
+                    .scrollbar_style(edge_bar())
+                    .w_full()
+                    .flex_grow(1.)
+                    .flex_basis(0.)
+                    .min_h(0.)
+                    .child(column().w_full().px(32.).pt(4.).pb(28.).items_stretch().child(content))
+            }),
+        );
+        let content = row().w_full().h_full().items_stretch().child(side).child(filling(
+            column()
+                .h_full()
+                .items_stretch()
+                .child(head)
+                .child(content.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.)),
+        ));
+        let shown = with!([app] move || app.settings.with(Option::is_some));
+        ui::dialog("Réglages", WIDTH, cx, shown, close, content.h_full())
+            .h(HEIGHT)
+            .max_w_percent(90.)
+            .max_h_percent(88.)
+    })
+}
+
+fn name(part: Settings) -> &'static str {
+    match part {
+        Settings::Accounts => "Comptes",
+        Settings::Agents => "IA",
+        Settings::General => "Général",
+        Settings::Keys => "Raccourcis clavier",
+    }
+}
+
+/// Over a group of settings.
+pub fn heading(words: &str) -> View {
+    muted(words, 12.5).mb(8.)
+}
+
+/// The icon of a setting.
+pub fn symbol(of: Icon) -> View {
+    icon(of, 17., MUTED)
+}
+
+/// A setting: what it is, what it does, and what changes it.
+pub fn setting(symbol: View, name: &str, about: &str, control: View) -> View {
+    row()
+        .w_full()
+        .py(13.)
+        .gap(24.)
+        .items_center()
+        .border_edges(Insets { bottom: 1., ..Default::default() })
+        .border_color(LINE)
+        // As wide for all, so that the words line up.
+        .child(row().w(20.).mr(-10.).shrink_0().justify_center().child(symbol))
+        .child(filling(
+            column()
+                .gap(3.)
+                .items_stretch()
+                .child(text(name.to_owned()).text_size(13.5).font_weight(500))
+                .child(muted(about, 12.5).text_color(FAINT).line_height(18.).text_wrap(true)),
+        ))
+        .child(control.shrink_0())
+}
+
+fn general(app: &App) -> View {
+    let preferences = &app.preferences;
+    let default = match native::is_mail_client() {
+        true => muted("C'est fait", 13.),
+        false => quiet(None, "Choisir dans Windows")
+            .mr(-14.)
+            .on_click(with!([app] move || app.kept(app.preferences.become_mail_client()))),
+    };
+    let delay = |seconds: u32| {
+        let chosen = with!([preferences] move || preferences.send_delay.get() == seconds);
+        let label = if seconds == 0 { "Aucun".to_owned() } else { format!("{seconds} s") };
+        plain(label.clone())
+            .h(28.)
+            .px(10.)
+            .rounded(7.)
+            .items_center()
+            .hover(|s| s.bg(RAISED))
+            .reactive_style(with!([chosen] move || match chosen() {
+                true => Styles::new().bg(RAISED_MORE).text_color(TEXT),
+                false => Styles::new().text_color(MUTED),
+            }))
+            .selected_when(chosen)
+            .child(text(label).text_size(13.))
+            .on_click(with!([app] move || app.kept(app.preferences.wait_before_sending(seconds))))
+    };
+    let delays = row().gap(2.).mr(-10.).children(DELAYS.map(delay));
+    let images = toggle(
+        "Toujours afficher les images d'internet",
+        with!([preferences] move || Some(preferences.always_images.get())),
+        || true,
+        with!([app] move || {
+            let on = app.preferences.always_images.with_untracked(|on| !on);
+            app.kept(app.preferences.show_images(on));
+        }),
+    );
+    let background = toggle(
+        "Garder Mail en arrière-plan",
+        with!([preferences] move || Some(preferences.background.get())),
+        || true,
+        with!([app] move || {
+            let on = app.preferences.background.with_untracked(|on| !on);
+            app.kept(app.preferences.stay_in_background(on));
+        }),
+    );
+    let quit = switch_or_none(
+        with!([preferences] move || preferences.background.get()),
+        with!([app] move |on, _| {
+            on.then(|| {
+                let quit = quiet(None, "Quitter").mr(-14.).on_click(with!([app] move || {
+                    let quit = app.preferences.quit.borrow().clone();
+                    if let Some(quit) = quit {
+                        quit();
+                    }
+                }));
+                setting(symbol(Icon::Power), "Quitter Mail", "Ferme l'appli pour de bon, jusqu'à ce que tu la rouvres.", quit)
+            })
+        }),
+    );
+    column()
+        .items_stretch()
+        .child(div().h(1.).bg(LINE))
+        .child(setting(
+            symbol(Icon::Mail),
+            "Client mail par défaut",
+            "Un clic sur une adresse, dans ton navigateur, ouvre un nouveau mail ici. Windows te demande de choisir Mail.",
+            default,
+        ))
+        .child(setting(symbol(Icon::Undo), "Annuler un envoi", "Le temps que tu as pour reprendre un mail après l'avoir envoyé.", delays))
+        .child(setting(
+            symbol(Icon::Image),
+            "Toujours afficher les images d'internet",
+            "L'expéditeur peut alors savoir que tu as ouvert son mail.",
+            images,
+        ))
+        .child(setting(
+            symbol(Icon::Window),
+            "Garder Mail en arrière-plan",
+            "Mail démarre avec Windows sans montrer sa fenêtre. La fermer ne l'arrête plus : elle revient aussitôt.",
+            background,
+        ))
+        .child(quit.flex_col().items_stretch())
+}
+
+fn accounts(app: &App, leaving: &Signal<Option<u32>>) -> View {
+    let add =
+        SERVICES.map(|(label, service)| choice(label, service).on_click(with!([app] move || app.add_account(service))));
+    column()
+        .items_stretch()
+        .child(heading("Tes comptes"))
+        .child(div().h(1.).bg(BORDER))
+        .children(app.lines.iter().map(|line| account(app, line, leaving)).collect::<Vec<_>>())
+        .child(heading("Ajouter un compte").mt(32.))
+        .children(add)
+        .child(div().h(1.).bg(BORDER))
+}
+
+fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<u32>>) -> View {
+    let number = line.number;
+    let state = with!([line] move || state_name(&line.link.get(), line.waiting.get()));
+    // Only when the mailbox refuses: Google takes a password back when the
+    // one of the account changes, for one.
+    let again = switch_or_none(
+        with!([line] move || matches!(line.link.get(), Link::Failed(_))),
+        with!([app] move |refused, _| {
+            refused.then(|| primary(None, "Se reconnecter").on_click(with!([app] move || app.sign_in(number))))
+        }),
+    );
+    let leave = quiet(None, "Se déconnecter").on_click(with!([leaving] move || {
+        leaving.set(Some(number));
+    }));
+    let symbol = line.service.map_or_else(|| mark(&line.mark, 21.), |service| service_mark(service, 21.));
+    let words = column()
+        .gap(2.)
+        .items_stretch()
+        .child(text(line.owner.address.clone()).text_size(13.5).font_weight(500).truncate())
+        .child(text_signal(state).text_size(12.).text_color(FAINT));
+    row()
+        .w_full()
+        .h(64.)
+        .gap(12.)
+        .items_center()
+        .border_edges(Insets { bottom: 1., ..Default::default() })
+        .border_color(BORDER)
+        .child(symbol)
+        .child(filling(words))
+        .child(again.shrink_0())
+        .child(leave)
+}
+
+fn confirm(app: &App, line: &Line, leaving: &Signal<Option<u32>>) -> View {
+    let number = line.number;
+    let leave = with!([app, leaving] move || {
+        leaving.set(None);
+        app.leave(number);
+    });
+    let stay = with!([leaving] move || {
+        leaving.set(None);
+    });
+    column()
+        .gap(16.)
+        .items_stretch()
+        .child(text(format!("Déconnecter {} ?", line.owner.address)).font_weight(500).text_wrap(true))
+        .child(muted(ABOUT_LEAVING, 13.).line_height(20.).text_wrap(true))
+        .child(
+            row()
+                .gap(8.)
+                .child(primary(None, "Se déconnecter").on_click(leave))
+                .child(quiet(None, "Annuler").on_click(stay)),
+        )
+}

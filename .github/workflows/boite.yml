@@ -1,0 +1,91 @@
+name: Boite
+
+# La vraie boite mail de la fenetre (crates/mail-store), sous Windows : sur un
+# faux serveur, puis sur l'adresse AgentMail reservee aux essais.
+on:
+  push:
+    paths: ["crates/coffre/**", "crates/mail-data/**", "crates/mail-store/**", "outils/**", "Cargo.*", ".github/workflows/boite.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: boite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt -p mail-store --check
+      - run: cargo clippy --locked -p mail-store --all-targets -- -D warnings
+      - run: cargo test --locked -p mail-store
+      - run: outils/telecharger.sh windows paquet
+      - run: |
+          cargo build --locked -p coffre
+          cp target/debug/coffre.exe paquet/
+          echo "MAIL_OUTILS=$(cygpath -w "$PWD/paquet")" >> "$GITHUB_ENV"
+      - name: Over a fake mail server
+        env:
+          MAIL_ESSAI_ADRESSE: moi@boite.example
+          MAIL_ESSAI_CLE: cle
+          MAIL_SERVEURS: imap://127.0.0.1:3143 smtp://127.0.0.1:3025
+        run: |
+          java -Dgreenmail.setup.test.all -Dgreenmail.hostname=127.0.0.1 -Dgreenmail.users.login=email \
+            -Dgreenmail.users=moi:cle@boite.example -jar paquet/greenmail.jar > greenmail.log 2>&1 &
+          for _ in $(seq 60); do curl -s telnet://127.0.0.1:3143 -m 1 < /dev/null | grep -q OK && break; sleep 1; done
+          cargo test --locked -p mail-store --test boite creates_folders -- --ignored --nocapture
+          cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture
+      - name: Over a fake Gmail
+        env:
+          MAIL_ESSAI_ADRESSE: moi@boite.example
+        run: |
+          node outils/faux-google/serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
+          for _ in $(seq 60); do grep -q "Gmail pr" google.log && break; sleep 1; done
+          cat google.log
+          export MAIL_GOOGLE="$(cygpath -w "$RUNNER_TEMP/google")"
+          cargo test --locked -p mail-store --test boite gmail -- --ignored --nocapture --test-threads=1
+          cargo test --locked -p mail-store --test boite agents_change -- --ignored --nocapture
+          cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture
+      - name: Over a fake Outlook
+        env:
+          MAIL_ESSAI_ADRESSE: moi@boite.example
+        run: |
+          # GreenMail du premier essai occupe les memes ports.
+          taskkill //F //IM java.exe
+          node outils/faux-microsoft/serveur.mjs "$RUNNER_TEMP/microsoft" paquet/greenmail.jar > microsoft.log 2>&1 &
+          for _ in $(seq 60); do grep -q "Microsoft pr" microsoft.log && break; sleep 1; done
+          cat microsoft.log
+          export MAIL_MICROSOFT="$(cygpath -w "$RUNNER_TEMP/microsoft")"
+          cargo test --locked -p mail-store --test boite outlook -- --ignored --nocapture --test-threads=1
+          cargo test --locked -p mail-store --test boite agents_change -- --ignored --nocapture
+          cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture
+          # Le faux Gmail tourne encore : les deux comptes ensemble.
+          export MAIL_GOOGLE="$(cygpath -w "$RUNNER_TEMP/google")"
+          cargo test --locked -p mail-store --test boite two_accounts -- --ignored --nocapture
+      - name: Over a real mailbox
+        env:
+          CLE: ${{ secrets.AGENTMAIL_CLE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLE" ]; then
+            echo "::notice::Le secret AGENTMAIL_CLE manque, l'essai reel n'a pas eu lieu."
+            exit 0
+          fi
+          # L'adresse n'est pas dans le depot, qui est public. En-tete par
+          # l'entree standard : la cle n'est sur aucune ligne de commande.
+          boites=$(printf 'Authorization: Bearer %s' "$CLE" | curl -fsS -H @- https://api.agentmail.to/v0/inboxes)
+          [ "$(jq '.inboxes | length' <<< "$boites" | tr -d '\r')" = 1 ]
+          adresse=$(jq -r '.inboxes[0] | .email // .inbox_id' <<< "$boites" | tr -d '\r')
+          echo "::add-mask::$adresse"
+          MAIL_ESSAI_ADRESSE=$adresse MAIL_ESSAI_CLE=$CLE \
+            cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture

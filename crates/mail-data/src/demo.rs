@@ -1,0 +1,303 @@
+//! Des boîtes fictives, en mémoire : tout y est inventé, et rien ne survit à la
+//! fermeture. Assez de mails pour juger la vitesse.
+mod mails;
+
+use crate::{
+    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role,
+    Service, Summary,
+    text::{fold, preview, words},
+};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+const HOUR: i64 = 3_600;
+
+struct Mail {
+    summary: Arc<Summary>,
+    body: String,
+    attachments: Vec<Attachment>,
+    /// All of it that a search looks at, folded.
+    searched: String,
+}
+
+impl Mail {
+    fn new(summary: Summary, body: String, attachments: Vec<Attachment>) -> Self {
+        let Summary { from, to, subject, .. } = &summary;
+        let searched = fold(&format!("{}\n{}\n{to}\n{subject}\n{body}", from.name, from.address));
+        Self { summary: Arc::new(summary), body, attachments, searched }
+    }
+}
+
+struct State {
+    /// The latest first.
+    mails: Vec<Mail>,
+    /// Drafts made since the start.
+    made: usize,
+}
+
+impl State {
+    fn find(&mut self, id: &str) -> Result<&mut Mail, Error> {
+        self.mails.iter_mut().find(|mail| mail.summary.id.local == id).ok_or(Error::Missing)
+    }
+}
+
+/// How many mailboxes there are, numbered from 1.
+pub const ACCOUNTS: u32 = 3;
+
+pub struct Demo {
+    number: u32,
+    state: Mutex<State>,
+    clock: fn() -> i64,
+}
+
+impl Demo {
+    /// The mails are dated back from what `clock` says, in epoch seconds.
+    pub fn new(number: u32, clock: fn() -> i64) -> Self {
+        let mut mails = mails::all(number, clock());
+        mails.sort_by_key(|mail| std::cmp::Reverse(mail.summary.date));
+        Self { number, state: Mutex::new(State { mails, made: 0 }), clock }
+    }
+
+    fn id(&self, local: &str) -> MailId {
+        MailId { account: self.number, local: local.to_owned() }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Mailbox for Demo {
+    fn number(&self) -> u32 {
+        self.number
+    }
+
+    fn owner(&self) -> Person {
+        mails::owner(self.number)
+    }
+
+    /// Two of the same one, as anyone can have.
+    fn service(&self) -> Option<Service> {
+        Some(if self.number == 2 { Service::Microsoft } else { Service::Google })
+    }
+
+    fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error> {
+        let state = self.state();
+        let roles = [Role::Inbox, Role::Drafts, Role::Sent, Role::Archive, Role::Spam, Role::Trash];
+        let roles = roles.into_iter().chain(mails::own(self.number).iter().map(|(role, _)| *role));
+        let mut folders: Vec<Folder> = roles.map(|role| Folder { role, total: 0, unread: 0 }).collect();
+        for mail in state.mails.iter().filter(|mail| !mail.summary.is_blocked(blocked)) {
+            for folder in folders.iter_mut().filter(|folder| folder.role == mail.summary.folder) {
+                folder.total += 1;
+                folder.unread += usize::from(!mail.summary.seen);
+            }
+        }
+        Ok(folders)
+    }
+
+    fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error> {
+        let words = words(&query.text);
+        let wanted = |mail: &&Mail| {
+            let summary = &mail.summary;
+            summary.is_in(query.place, &query.blocked)
+                && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id))
+                && words.iter().all(|word| mail.searched.contains(word.as_str()))
+        };
+        Ok(self.state().mails.iter().filter(wanted).map(|mail| mail.summary.clone()).collect())
+    }
+
+    fn read(&self, id: &str) -> Result<Message, Error> {
+        let mut state = self.state();
+        let mail = state.find(id)?;
+        let Summary { id, folder, from, to, subject, date, .. } = (*mail.summary).clone();
+        Ok(Message {
+            id,
+            folder,
+            from,
+            to,
+            subject,
+            date,
+            body: mail.body.clone(),
+            page: None,
+            attachments: mail.attachments.clone(),
+        })
+    }
+
+    fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error> {
+        let mut state = self.state();
+        let file = state.find(id)?.attachments.get(at).ok_or(Error::Missing)?;
+        Ok(format!("{} : fichier fictif", file.name).into_bytes())
+    }
+
+    fn change(&self, id: &str, change: Change) -> Result<Before, Error> {
+        let mut state = self.state();
+        let summary = Arc::make_mut(&mut state.find(id)?.summary);
+        let before = Before {
+            id: self.id(id),
+            now: self.id(id),
+            folder: summary.folder,
+            seen: summary.seen,
+            starred: summary.starred,
+        };
+        match change {
+            Change::Seen(seen) => summary.seen = seen,
+            Change::Starred(starred) => summary.starred = starred,
+            Change::Move(folder) => summary.folder = folder,
+        }
+        Ok(before)
+    }
+
+    fn undo(&self, before: Before) -> Result<(), Error> {
+        let mut state = self.state();
+        let summary = Arc::make_mut(&mut state.find(&before.id.local)?.summary);
+        (summary.folder, summary.seen, summary.starred) = (before.folder, before.seen, before.starred);
+        Ok(())
+    }
+
+    fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error> {
+        let mut state = self.state();
+        let (id, starred) = match id {
+            Some(id) => {
+                let starred = state.find(id)?.summary.starred;
+                state.mails.retain(|mail| mail.summary.id.local != id);
+                (id.to_owned(), starred)
+            }
+            None => {
+                state.made += 1;
+                (format!("draft-{}", state.made), false)
+            }
+        };
+        let summary = Summary {
+            id: self.id(&id),
+            folder: Role::Drafts,
+            from: self.owner(),
+            to: draft.to,
+            subject: draft.subject,
+            preview: preview(&draft.body),
+            date: (self.clock)(),
+            seen: true,
+            starred,
+            attached: false,
+        };
+        let at = state.mails.partition_point(|mail| mail.summary.date > summary.date);
+        state.mails.insert(at, Mail::new(summary, draft.body, Vec::new()));
+        Ok(id)
+    }
+
+    fn check(&self, draft: &Draft) -> Result<(), Error> {
+        match draft.to.contains('@') {
+            true => Ok(()),
+            false => Err(Error::Refused("Il manque le destinataire.".into())),
+        }
+    }
+
+    fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
+        let id = self.save_draft(id, draft)?;
+        self.change(&id, Change::Move(Role::Sent)).map(drop)
+    }
+
+    fn exchange(&self, _: bool) -> Result<Exchange, Error> {
+        Ok(Exchange::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Place;
+
+    const NOW: i64 = 1_798_100_000;
+
+    fn demo() -> Demo {
+        Demo::new(1, || NOW)
+    }
+
+    fn query(place: Place) -> Query {
+        Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() }
+    }
+
+    fn count(demo: &Demo, role: Role) -> (usize, usize) {
+        let folder = demo.folders(&Blocked::new()).unwrap().into_iter().find(|folder| folder.role == role).unwrap();
+        (folder.total, folder.unread)
+    }
+
+    #[test]
+    fn mails_are_listed_from_the_latest_and_none_is_from_later() {
+        let all = demo().list(&query(Place::Everywhere)).unwrap();
+        assert!(all.len() > 10_000);
+        assert!(all.is_sorted_by(|a, b| a.date >= b.date));
+        assert!(all[0].date <= NOW);
+        let ids: std::collections::HashSet<_> = all.iter().map(|mail| &mail.id).collect();
+        assert_eq!(ids.len(), all.len());
+    }
+
+    /// Invented addresses only: these domains can belong to no one.
+    #[test]
+    fn no_address_can_be_a_real_one() {
+        for mail in demo().list(&query(Place::Everywhere)).unwrap() {
+            assert!(mail.from.address.ends_with(".example"), "{}", mail.from.address);
+        }
+    }
+
+    #[test]
+    fn a_search_wants_every_word_anywhere_in_the_mail() {
+        let demo = demo();
+        let find = |text: &str| demo.list(&Query { text: text.into(), ..query(Place::Everywhere) }).unwrap();
+        let found = find("DEVIS cuisine");
+        assert!(!found.is_empty() && found.len() < 20);
+        assert_eq!(found, find("cuisine devis"));
+        assert!(find("devis zzzz").is_empty());
+    }
+
+    #[test]
+    fn a_move_can_be_taken_back() {
+        let demo = demo();
+        let first = demo.list(&query(Place::Folder(Role::Inbox))).unwrap()[0].clone();
+        let (inbox, archive) = (count(&demo, Role::Inbox), count(&demo, Role::Archive));
+        let before = demo.change(&first.id.local, Change::Move(Role::Archive)).unwrap();
+        assert_eq!(count(&demo, Role::Inbox).0, inbox.0 - 1);
+        assert_eq!(count(&demo, Role::Archive).0, archive.0 + 1);
+        demo.undo(before).unwrap();
+        assert_eq!((count(&demo, Role::Inbox), count(&demo, Role::Archive)), (inbox, archive));
+        assert_eq!(demo.list(&query(Place::Folder(Role::Inbox))).unwrap()[0], first);
+    }
+
+    #[test]
+    fn the_trash_is_out_of_searches_and_stars() {
+        let demo = demo();
+        let starred = demo.list(&query(Place::Starred)).unwrap()[0].clone();
+        demo.change(&starred.id.local, Change::Move(Role::Trash)).unwrap();
+        for place in [Place::Starred, Place::Everywhere] {
+            assert!(!demo.list(&query(place)).unwrap().iter().any(|mail| mail.id == starred.id));
+        }
+    }
+
+    #[test]
+    fn the_open_mail_stays_among_the_unread_once_read() {
+        let demo = demo();
+        let unread = |keep: Option<MailId>| {
+            demo.list(&Query { unread_only: true, keep, ..query(Place::Folder(Role::Inbox)) }).unwrap()
+        };
+        let before = unread(None);
+        let id = before[0].id.clone();
+        demo.change(&id.local, Change::Seen(true)).unwrap();
+        assert_eq!(unread(None).len(), before.len() - 1);
+        assert_eq!(unread(Some(id)).len(), before.len());
+    }
+
+    #[test]
+    fn a_draft_is_saved_over_itself() {
+        let demo = demo();
+        let before = count(&demo, Role::Drafts).0;
+        let draft = |body: &str| Draft {
+            to: "lea@atelier.example".into(),
+            subject: "Essai".into(),
+            body: body.into(),
+            answers: None,
+        };
+        let id = demo.save_draft(None, draft("un")).unwrap();
+        assert_eq!(demo.save_draft(Some(&id), draft("deux")).unwrap(), id);
+        assert_eq!(count(&demo, Role::Drafts).0, before + 1);
+        assert_eq!(demo.read(&id).unwrap().body, "deux");
+        assert_eq!(demo.save_draft(Some("nowhere"), draft("")), Err(Error::Missing));
+    }
+}
