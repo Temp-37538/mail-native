@@ -946,7 +946,9 @@ impl App {
             files::Kind::Picture => self.ask(
                 move |accounts| {
                     let bytes = accounts.attachment(&id, at)?;
-                    let drawn = zgx_gpu::assets::decode_image_kept(bytes.into());
+                    // Whole at once: decoded later (`decode_image_kept`), zgx
+                    // never draws it again over a page of WebView2.
+                    let drawn = zgx_gpu::assets::decode_image(&bytes);
                     drawn.map_err(|_| Error::Refused("Cette image ne se lit pas. Tu peux l'enregistrer.".into()))
                 },
                 move |app, image| {
