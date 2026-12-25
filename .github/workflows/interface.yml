@@ -145,12 +145,16 @@ jobs:
           Save-Screen 7-archive
           # Un mail mis en page et piege : rien ne part avant qu'on demande les images.
           $visits = "$env:MAIL_GOOGLE/visites.txt"
-          Click-At $app 440 200 6
+          Click-At $app 440 200 1
+          # Le premier demarrage de WebView2 prend plus de 10 secondes ici.
+          foreach ($i in 1..60) { if (Test-Path $env:MAIL_MESURE) { break }; Start-Sleep -Seconds 1 }
+          Start-Sleep -Seconds 3
           Save-Screen 20-mail-html
+          Get-Content $env:MAIL_MESURE
           if ((Get-Item $visits).Length -ne 0) { Get-Content $visits; Write-Error "Le mail a appele son expediteur"; exit 1 }
           Click-At $app 925 306 5
           Save-Screen 21-images-affichees
-          if ((Get-Item $visits).Length -eq 0) { Write-Error "Les images n'ont pas ete demandees"; exit 1 }
+          if ((Get-Item $visits).Length -eq 0) { Get-Content $env:MAIL_MESURE; Write-Error "Les images n'ont pas ete demandees"; exit 1 }
           [Win.Mouse]::SetCursorPos(850, 600) | Out-Null
           1..6 | ForEach-Object { [Win.Mouse]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero); Start-Sleep -Milliseconds 150 }
           Start-Sleep -Seconds 1
