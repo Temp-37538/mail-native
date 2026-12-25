@@ -4,6 +4,7 @@
 mod app;
 mod carried;
 mod clock;
+mod erase;
 mod files;
 mod layout;
 mod mailto;
@@ -50,6 +51,8 @@ const FONTS: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/Geist-Medium.ttf"),
     include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
 ];
+/// By which Windows knows the app.
+const ID: &str = "fr.temp37538.mail-native";
 const THEME: &str = "mail-sombre";
 
 fn main() -> ExitCode {
@@ -62,6 +65,13 @@ fn main() -> ExitCode {
             Some(()) => ExitCode::SUCCESS,
             None => ExitCode::FAILURE,
         };
+    }
+    // Started by the window once it has erased everything, to end the work.
+    if arguments == [erase::LAST] {
+        if let Some(data) = data_folder() {
+            erase::finish(&data);
+        }
+        return ExitCode::SUCCESS;
     }
     // Started by the program of an AI agent, which talks to it: no window.
     if let Some(("agents", words)) = arguments.split_first().map(|(first, rest)| (&**first, rest)) {
@@ -111,7 +121,7 @@ fn serve_vault(verb: &str, name: &str) -> Option<()> {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut application = Application::new().application_id("fr.temp37538.mail-native")?;
+    let mut application = Application::new().application_id(ID)?;
     for font in FONTS {
         application = application.font(FontData::new(Arc::<[u8]>::from(font))?);
     }
@@ -218,7 +228,8 @@ fn start(preferences: &Rc<Preferences>, runtime: &Runtime, tasks: &TaskSpawner) 
     if std::env::var_os("MAIL_DEMO").is_some() {
         let boxes = (1..=ACCOUNTS).map(|number| Arc::new(Demo::new(number, clock::now)) as Arc<dyn Mailbox>);
         let accounts = Accounts::new(boxes.collect(), None).map_err(|error| error.to_string())?;
-        let exits = Exits { add: Rc::new(|_| {}), sign_in: Rc::new(|_| {}), leave: Rc::new(|_| {}) };
+        let exits =
+            Exits { add: Rc::new(|_| {}), sign_in: Rc::new(|_| {}), leave: Rc::new(|_| {}), erase: Rc::new(|| {}) };
         let app = App::new(accounts, Layout::open(None, runtime), preferences.clone(), runtime, tasks, exits)?;
         return Ok((screens::shell::shell(&app), Rc::new(move || Some(app.clone()))));
     }
@@ -239,6 +250,8 @@ fn start(preferences: &Rc<Preferences>, runtime: &Runtime, tasks: &TaskSpawner) 
         Stage::Connect => screens::connect::connect(&session),
         Stage::Mails(app) => screens::shell::shell(&app),
         Stage::Stopped(error) => stopped(&error),
+        Stage::Erasing => screens::erased::erasing(),
+        Stage::Erased(left) => screens::erased::erased(&session, left.as_deref()),
     });
     Ok((view.flex_col().items_stretch().w_full().h_full(), Rc::new(app)))
 }

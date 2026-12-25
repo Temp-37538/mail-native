@@ -142,6 +142,7 @@ mod registry {
             bytes: u32,
         ) -> i32;
         fn RegDeleteKeyValueW(key: isize, path: *const u16, name: *const u16) -> i32;
+        fn RegDeleteTreeW(key: isize, path: *const u16) -> i32;
         fn RegGetValueW(
             key: isize,
             path: *const u16,
@@ -201,6 +202,14 @@ mod registry {
         let gone = unsafe { RegDeleteKeyValueW(CURRENT_USER, wide_path.as_ptr(), wide_name.as_ptr()) == 0 };
         gone || get(path, name).is_none()
     }
+
+    /// Removes a key and all it holds. Whether it is gone, or never was.
+    pub fn remove_all(path: &str) -> bool {
+        const NOT_FOUND: i32 = 2;
+        let path = wide(path);
+        // SAFETY: the text ends with a zero and outlives the call.
+        matches!(unsafe { RegDeleteTreeW(CURRENT_USER, path.as_ptr()) }, 0 | NOT_FOUND)
+    }
 }
 
 #[cfg(windows)]
@@ -212,6 +221,7 @@ mod known {
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const KIND: &str = "MailNative.mailto";
     const CLASS: &str = r"Software\Classes\MailNative.mailto";
+    const CLIENT: &str = r"Software\Clients\Mail\Mail Native";
     const ABLE: &str = r"Software\Clients\Mail\Mail Native\Capabilities";
     const APPS: &str = r"Software\RegisteredApplications";
     const CHOSEN: &str = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\mailto\UserChoice";
@@ -263,6 +273,24 @@ mod known {
         get(CHOSEN, "ProgId").as_deref() == Some(KIND)
     }
 
+    /// Has Windows forget the app. It may start it no more, nor offer it.
+    pub fn forget() -> bool {
+        // All of them, even if one is refused.
+        let outcomes = [
+            start_with_windows(false),
+            remove(APPS, NAME),
+            remove_all(CLASS),
+            remove_all(CLIENT),
+            remove_all(&format!(r"Software\Classes\AppUserModelId\{}", crate::ID)),
+        ];
+        outcomes.iter().all(|done| *done)
+    }
+
+    /// Has Windows forget where the window of this program was.
+    pub fn forget_window(program: &str) {
+        remove_all(&format!(r"Software\zgx\{program}"));
+    }
+
     /// Follows the program where it is now.
     pub fn refresh(background: bool) {
         if background {
@@ -275,7 +303,7 @@ mod known {
 }
 
 #[cfg(windows)]
-pub use known::{is_mail_client, offer_as_mail_client, refresh, start_with_windows};
+pub use known::{forget, forget_window, is_mail_client, offer_as_mail_client, refresh, start_with_windows};
 
 #[cfg(not(windows))]
 mod known {
@@ -292,7 +320,13 @@ mod known {
     }
 
     pub fn refresh(_: bool) {}
+
+    pub fn forget() -> bool {
+        true
+    }
+
+    pub fn forget_window(_: &str) {}
 }
 
 #[cfg(not(windows))]
-pub use known::{is_mail_client, offer_as_mail_client, refresh, start_with_windows};
+pub use known::{forget, forget_window, is_mail_client, offer_as_mail_client, refresh, start_with_windows};

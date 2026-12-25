@@ -7,7 +7,7 @@ use super::{
     sidebar::state_name,
 };
 use crate::{
-    app::{App, Line, Link, Settings},
+    app::{App, Line, Link, OnlyHere, Settings},
     motion::follow,
     native,
     preferences::DELAYS,
@@ -25,6 +25,19 @@ const VEIL: Duration = Duration::from_millis(140);
 const ABOUT_LEAVING: &str = "Te déconnecter retire de ce PC l'accès, les mails, les brouillons et ce qui attend de \
                              partir de cette adresse. Les mails reçus et envoyés restent dans ta boîte, sur internet.";
 
+const ABOUT_ERASING: [&str; 2] = [
+    "Partent d'un coup : tes comptes et leurs accès, les mails gardés ici, tes réglages, ce que Claude Code a appris \
+     de Mail et ce que Windows sait de l'appli.",
+    "Rien ne change chez Gmail ou Outlook : tes mails reçus et envoyés y restent.",
+];
+
+/// What the person is asked about before it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+    Account(u32),
+    All,
+}
+
 /// The mails, blurred while the settings are over them.
 pub fn behind(app: &App, mails: View) -> View {
     let app = app.clone();
@@ -40,8 +53,8 @@ pub fn behind(app: &App, mails: View) -> View {
 pub fn dialog(app: &App) -> View {
     let app = app.clone();
     component(move |cx| {
-        // The account about to be left, once asked.
-        let leaving: Signal<Option<u32>> = cx.state(None);
+        // What is about to be taken off this computer, once asked.
+        let leaving: Signal<Option<Leaving>> = cx.state(None);
         // The part last shown stays while the window goes.
         let part = cx.state(Settings::Accounts);
         cx.retain(app.runtime.effect(with!([app, part, leaving] move || {
@@ -71,7 +84,10 @@ pub fn dialog(app: &App) -> View {
                 .selected_when(chosen)
                 .child(icon_plain(symbol, 16.))
                 .child(text(label.to_owned()).text_size(13.5))
-                .on_click(with!([app] move || { app.settings.set(Some(now)); }))
+                .on_click(with!([app, leaving] move || {
+                    leaving.set(None);
+                    app.settings.set(Some(now));
+                }))
         };
         let side = column()
             .w(212.)
@@ -101,12 +117,13 @@ pub fn dialog(app: &App) -> View {
             .child(icon_button(icon(Icon::X, 16., MUTED), "Fermer", "Fermer (Échap)", close.clone()));
         let content = switch(
             with!([part, leaving] move || (part.get(), leaving.get())),
-            with!([app, leaving] move |(part, number), cx| {
-                let content = match (part, app.lines.iter().find(|line| Some(line.number) == number)) {
-                    (Settings::Keys, _) => help::shortcuts(),
-                    (Settings::General, _) => general(&app),
-                    (Settings::Agents, _) => agents::agents(&app, cx),
-                    (Settings::Accounts, Some(line)) => confirm(&app, line, &leaving),
+            with!([app, leaving] move |(part, asked), cx| {
+                let content = match (part, asked) {
+                    (_, Some(Leaving::All)) => confirm_erasing(&app, &leaving),
+                    (_, Some(Leaving::Account(number))) => confirm(&app, number, &leaving),
+                    (Settings::Keys, None) => help::shortcuts(),
+                    (Settings::General, None) => general(&app, &leaving),
+                    (Settings::Agents, None) => agents::agents(&app, cx),
                     (Settings::Accounts, None) => accounts(&app, &leaving),
                 };
                 scroll(cx.state(0.))
@@ -173,7 +190,7 @@ pub fn setting(symbol: View, name: &str, about: &str, control: View) -> View {
         .child(control.shrink_0())
 }
 
-fn general(app: &App) -> View {
+fn general(app: &App, leaving: &Signal<Option<Leaving>>) -> View {
     let preferences = &app.preferences;
     let default = match native::is_mail_client() {
         true => muted("C'est fait", 13.),
@@ -254,9 +271,17 @@ fn general(app: &App) -> View {
             background,
         ))
         .child(quit.flex_col().items_stretch())
+        .child(setting(
+            symbol(Icon::Trash),
+            "Tout effacer de ce PC",
+            "Retire tous tes comptes et tout ce que Mail a gardé ici. À faire avant de supprimer l'appli.",
+            quiet(None, "Tout effacer").mr(-14.).on_click(with!([leaving] move || {
+                leaving.set(Some(Leaving::All));
+            })),
+        ))
 }
 
-fn accounts(app: &App, leaving: &Signal<Option<u32>>) -> View {
+fn accounts(app: &App, leaving: &Signal<Option<Leaving>>) -> View {
     let add =
         SERVICES.map(|(label, service)| choice(label, service).on_click(with!([app] move || app.add_account(service))));
     column()
@@ -269,7 +294,7 @@ fn accounts(app: &App, leaving: &Signal<Option<u32>>) -> View {
         .child(div().h(1.).bg(BORDER))
 }
 
-fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<u32>>) -> View {
+fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<Leaving>>) -> View {
     let number = line.number;
     let state = with!([line] move || state_name(&line.link.get(), line.waiting.get()));
     // Only when the mailbox refuses: Google takes a password back when the
@@ -281,7 +306,7 @@ fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<u32>>) -> View {
         }),
     );
     let leave = quiet(None, "Se déconnecter").on_click(with!([leaving] move || {
-        leaving.set(Some(number));
+        leaving.set(Some(Leaving::Account(number)));
     }));
     let symbol = line.service.map_or_else(|| mark(&line.mark, 21.), |service| service_mark(service, 21.));
     let words = column()
@@ -302,24 +327,78 @@ fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<u32>>) -> View {
         .child(leave)
 }
 
-fn confirm(app: &App, line: &Line, leaving: &Signal<Option<u32>>) -> View {
-    let number = line.number;
-    let leave = with!([app, leaving] move || {
-        leaving.set(None);
-        app.leave(number);
-    });
+fn confirm(app: &App, number: u32, leaving: &Signal<Option<Leaving>>) -> View {
+    let address = app.lines.iter().find(|line| line.number == number).map(|line| line.owner.address.clone());
+    let leave = with!([app] move || app.leave(number));
+    sure(
+        format!("Déconnecter {} ?", address.unwrap_or_default()),
+        muted(ABOUT_LEAVING, 13.).line_height(20.).text_wrap(true),
+        primary(None, "Se déconnecter").on_click(leave),
+        leaving,
+    )
+}
+
+fn confirm_erasing(app: &App, leaving: &Signal<Option<Leaving>>) -> View {
+    let lost = lost(app.only_here());
+    let about = column()
+        .gap(14.)
+        .items_stretch()
+        .when_some(lost, |view, lost| {
+            view.child(
+                row()
+                    .gap(10.)
+                    .child(icon(Icon::Alert, 16., TEXT).mt(2.))
+                    .child(filling(text(lost).text_size(13.5).font_weight(500).line_height(20.).text_wrap(true))),
+            )
+        })
+        .children(ABOUT_ERASING.map(|words| muted(words, 13.).line_height(20.).text_wrap(true)));
+    let erase = with!([app] move || app.erase());
+    sure("Tout effacer de ce PC ?".into(), about, primary(None, "Tout effacer").on_click(erase), leaving)
+}
+
+/// What exists nowhere else, in the words of the person.
+fn lost(only: OnlyHere) -> Option<String> {
+    let counted = |count: usize, one: &str, many: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        count => Some(format!("{} {many}", thousands(count))),
+    };
+    let lost = [
+        only.writing.then(|| "le mail que tu écris".to_owned()),
+        counted(only.unsent, "mail pas encore parti", "mails pas encore partis"),
+        counted(only.drafts, "brouillon", "brouillons"),
+    ];
+    let lost: Vec<String> = lost.into_iter().flatten().collect();
+    let (last, others) = lost.split_last()?;
+    let list = if others.is_empty() { last.clone() } else { format!("{} et {last}", others.join(", ")) };
+    Some(format!("Perdu pour de bon : {list}."))
+}
+
+/// Asks before something is taken off this computer.
+fn sure(question: String, about: View, go: View, leaving: &Signal<Option<Leaving>>) -> View {
     let stay = with!([leaving] move || {
         leaving.set(None);
     });
     column()
         .gap(16.)
         .items_stretch()
-        .child(text(format!("Déconnecter {} ?", line.owner.address)).font_weight(500).text_wrap(true))
-        .child(muted(ABOUT_LEAVING, 13.).line_height(20.).text_wrap(true))
-        .child(
-            row()
-                .gap(8.)
-                .child(primary(None, "Se déconnecter").on_click(leave))
-                .child(quiet(None, "Annuler").on_click(stay)),
-        )
+        .child(text(question).font_weight(500).text_wrap(true))
+        .child(about)
+        .child(row().mt(4.).gap(8.).child(go).child(quiet(None, "Annuler").on_click(stay)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_would_be_lost_is_named() {
+        let said = |drafts, unsent, writing| lost(OnlyHere { drafts, unsent, writing }).unwrap_or_default();
+        assert_eq!(said(0, 0, false), "");
+        assert_eq!(said(1, 0, false), "Perdu pour de bon : 1 brouillon.");
+        assert_eq!(
+            said(3, 1, true),
+            "Perdu pour de bon : le mail que tu écris, 1 mail pas encore parti et 3 brouillons."
+        );
+    }
 }

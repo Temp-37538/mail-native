@@ -49,6 +49,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Arrière-plan, coupé au départ : l'appli démarre avec Windows, cachée (`--arriere-plan`), et fermer la fenêtre la cache. La relancer la fait revenir, « Quitter » l'arrête.
 - Annuler un envoi, 5 secondes au départ : le mail reste un brouillon pendant ce temps (`App::hold`), donc rien ne se perd si l'appli s'arrête.
 - Le registre n'est touché que par `native.rs`, sous `HKCU`.
+- « Tout effacer de ce PC » (Général) retire les comptes et leurs accès (tout ce que l'appli a dans le coffre), le dossier de l'appli, le skill de Claude Code, le démarrage avec Windows et l'inscription comme client mail. Rien n'est envoyé aux serveurs : un mail qui attendait ne part pas, ce que la question dit avant. Ce que la fenêtre tient jusqu'à sa fermeture (pages de WebView2, sa place à l'écran) part ensuite, par un dernier processus `Mail.exe effacer` qui attend sa fin et ne touche à rien s'il reste un compte. Il reste l'exe, à supprimer à la main, et le cache de polices de zgx, sans rien de personnel. Le mot de passe d'application Google et l'autorisation Microsoft se retirent sur leurs sites. Essayé par `interface.yml` sur le faux Gmail.
 
 ## La barre de gauche
 
@@ -109,6 +110,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - `App::ask` fait le travail de la boîte sur un autre fil, dans l'ordre demandé. `App::exchange` attend le serveur sur un deuxième : chaque minute, après un changement, après un envoi et sur F5.
 - Un mail compte comme lu après 0,6 s : ceux que les flèches traversent restent non lus.
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
+- Échap et le bouton « retour » de la souris passent par `App::go_back` : dialogue, écriture, mail ouvert, puis recherche. La souris revient ensuite aux dossiers d'avant.
 - Un mail s'écrit dans la colonne de lecture (`screens/write.rs`). Ouvrir un autre mail pendant ce temps enregistre le brouillon.
 - Pas de cartes : le propriétaire ne les aime pas. Des lignes fines séparent, et les boutons `quiet` n'ont pas de bordure.
 - Un bouton de zgx se peint lui-même en gris au survol et à l'appui : `plain` l'en empêche.

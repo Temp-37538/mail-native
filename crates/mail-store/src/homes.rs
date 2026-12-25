@@ -7,12 +7,20 @@ use crate::{
     tools::quoted,
 };
 use mail_data::Error;
-use std::{fs, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 const FOLDER: &str = "comptes";
 /// What Himalaya reads for all the accounts at once, each named after its
 /// address: agents use it while the window is closed.
 const AGENTS: &str = "himalaya-comptes.toml";
+
+/// How long a folder is given to be free of the other programs.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub struct Homes {
@@ -46,6 +54,20 @@ impl Homes {
         homes.find(|home| !home.data.join(FILE).exists()).expect("numbers have no end")
     }
 
+    /// Whether an account is there, even one that does not open.
+    pub fn any(data: &Path) -> bool {
+        let others = fs::read_dir(data.join(FOLDER)).into_iter().flatten().flatten();
+        data.join(FILE).exists() || others.into_iter().any(|one| one.path().join(FILE).exists())
+    }
+
+    /// Takes everything off this computer: the accesses first, then the folder
+    /// of the app with all it holds. Nothing changes on the servers. The
+    /// stores must be forgotten before: Windows keeps what is open.
+    pub fn erase(&self) -> Result<(), Error> {
+        crate::vault::erase_all()?;
+        Ok(erase_folder(&self.data)?)
+    }
+
     /// What Himalaya reads for the agents.
     pub fn agents_config(&self) -> PathBuf {
         self.data.join(AGENTS)
@@ -63,6 +85,18 @@ impl Homes {
             );
         }
         Ok(fs::write(self.agents_config(), text)?)
+    }
+}
+
+/// An antivirus, or an agent that was reading, may hold a file for a moment.
+pub fn erase_folder(folder: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match fs::remove_dir_all(folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(250)),
+            outcome => return outcome,
+        }
     }
 }
 
@@ -92,7 +126,10 @@ mod tests {
         homes.write_agents().unwrap();
         let agents = fs::read_to_string(data.join(AGENTS)).unwrap();
         assert!(agents.starts_with("[accounts.\"b@x.example\"]\ndefault = true\n"), "{agents}");
+        assert!(Homes::any(&data));
         assert_eq!(add("d@x.example").0, 1);
-        fs::remove_dir_all(data).unwrap();
+        erase_folder(&data).unwrap();
+        assert!(!data.exists() && !Homes::any(&data));
+        erase_folder(&data).unwrap();
     }
 }

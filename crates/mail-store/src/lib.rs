@@ -23,7 +23,7 @@ pub mod vault;
 
 pub use account::Account;
 pub use dark::dark;
-pub use homes::Homes;
+pub use homes::{Homes, erase_folder};
 pub use rights::{Right, Rights};
 pub use store::Store;
 pub use tools::Tools;

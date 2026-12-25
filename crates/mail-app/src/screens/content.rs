@@ -50,7 +50,7 @@ pub fn page(app: &App, page: &Arc<Page>) -> View {
                     let taken = over.get();
                     if taken {
                         let app = app.clone();
-                        app.tasks.clone().spawn(async move { app.go_back() });
+                        app.tasks.clone().spawn(async move { app.go_further_back() });
                     }
                     taken
                 }));
