@@ -2,17 +2,22 @@
 use super::reader::SIDE;
 use crate::{
     app::{App, Peek},
-    files,
+    files, native,
     ui::{self, *},
     with,
 };
 use mail_data::{Message, Page};
-use std::{rc::Rc, sync::Arc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 use zgx::{
+    actions::{Action, KeyBinding, Keymap, Keystroke},
     compose::prelude::*,
+    input::{Key, Modifiers},
     platform::{FilePicker, PlatformService},
     style::ObjectFit,
 };
+
+/// Out of the page that has the keyboard.
+struct Leave;
 
 /// Between a page and the edges of the reader.
 const EDGE_OF_PAGE: f32 = 16.;
@@ -25,13 +30,39 @@ pub fn plain(body: &str) -> View {
 /// A mail as its sender laid it out, with what to do about its images.
 pub fn page(app: &App, page: &Arc<Page>) -> View {
     let hidden = with!([app, page] move || page.remote && !app.sheet.remote.get());
-    let banner = switch_or_none(hidden, with!([app, page] move |hidden, _| hidden.then(|| banner(&app, &page))));
+    let banner = switch_or_none(hidden, with!([app] move |hidden, _| hidden.then(|| banner(&app))));
     let pointed = with!([app] move || app.sheet.pointed());
     let pointed = switch_or_none(pointed, |address, _| address.map(|address| destination(&address)));
     let sheet = app.sheet.view().w_full().h_full().rounded(8.).overflow_hidden();
-    // Windows draws the page itself: the blur behind the settings leaves it sharp.
-    let cover = switch_or_none(with!([app] move || app.settings.with(Option::is_some)), |hidden, _| {
-        hidden.then(|| div().w_full().h_full().bg(BACKGROUND))
+    let app = app.clone();
+    let sheet = component(move |cx| {
+        cx.retain(app.runtime.effect(with!([app] move || {
+            match app.settings.with(Option::is_some) {
+                true => app.sheet.freeze(with!([app] move || app.settings.with_untracked(Option::is_some))),
+                false => app.sheet.thaw(),
+            }
+        })));
+        let over = Rc::new(Cell::new(false));
+        cx.retain(app.runtime.effect(with!([app, over] move || over.set(app.sheet.is_pointed()))));
+        cx.retain(app.runtime.effect(with!([app] move || {
+            if app.sheet.is_drawn() {
+                native::on_back(with!([app, over] move || {
+                    let taken = over.get();
+                    if taken {
+                        let app = app.clone();
+                        app.tasks.clone().spawn(async move { app.go_further_back() });
+                    }
+                    taken
+                }));
+            }
+        })));
+        // Clicked, the page has the keyboard and keeps this key too.
+        let escape = KeyBinding::new([Keystroke::new(Key::Escape, Modifiers::default())], Action::new(Leave));
+        let keys = escape.map_or_else(|_| Keymap::new(), |escape| Keymap::new().bind(escape.reserved()));
+        sheet.keymap(keys).on_action(with!([app] move |_: &Leave, event| {
+            event.stop_propagation();
+            app.go_back();
+        }))
     });
     column()
         .w_full()
@@ -48,15 +79,14 @@ pub fn page(app: &App, page: &Arc<Page>) -> View {
                 .flex_grow(1.)
                 .flex_basis(0.)
                 .min_h(0.)
-                .child(sheet)
-                .child(cover.pointer_events(false))
+                .child(sheet.w_full().h_full())
                 .child(div().absolute().left(8.).bottom(8.).max_w(560.).pointer_events(false).child(pointed)),
         )
 }
 
 /// The images would tell the sender that the mail is read: only when asked.
-fn banner(app: &App, page: &Arc<Page>) -> View {
-    let show = with!([app, page] move || app.sheet.show(&page, true));
+fn banner(app: &App) -> View {
+    let show = with!([app] move || app.sheet.show_images());
     row()
         .w_full()
         .h(34.)

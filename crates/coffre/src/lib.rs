@@ -113,6 +113,11 @@ pub fn erase(store: &impl Store, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Removes every secret, even those whose owner is no longer known.
+pub fn erase_all(store: &impl Store) -> Result<()> {
+    store.list("")?.iter().try_for_each(|entry| store.remove(entry))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +193,15 @@ mod tests {
         assert_eq!(read(&store, "compte").unwrap(), None);
         assert_eq!(read(&store, "compte-2").unwrap(), Some(b"autre".to_vec()));
         assert_eq!(store.entries.borrow().len(), 2);
+    }
+
+    #[test]
+    fn all_can_be_erased_at_once() {
+        let store = Memory::new();
+        write(&store, "compte-1", &secret(6000)).unwrap();
+        write(&store, "compte-2", b"autre").unwrap();
+        erase_all(&store).unwrap();
+        assert!(store.entries.borrow().is_empty());
     }
 
     #[test]

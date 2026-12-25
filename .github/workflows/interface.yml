@@ -69,68 +69,7 @@ jobs:
       - name: Open it, connect, read, write and take pictures
         shell: pwsh
         run: |
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          function Save-Screen($name) {
-            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
-            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
-            $picture.Save("$pwd/$name.png")
-          }
-          function Press($keys, $seconds) {
-            [System.Windows.Forms.SendKeys]::SendWait($keys)
-            Start-Sleep -Seconds $seconds
-          }
-          Add-Type -Namespace Win -Name Mouse -MemberDefinition @'
-          [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, int[] point);
-          [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
-          [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-          [DllImport("user32.dll")] public static extern void mouse_event(int what, int x, int y, int data, IntPtr extra);
-          '@
-          # Reste d'abord sur le bouton, comme une personne : l'info-bulle s'ouvre.
-          function Click-At($app, $x, $y, $seconds, $right) {
-            $point = [int[]]($x, $y)
-            [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
-            [Win.Mouse]::SetCursorPos($point[0] - 3, $point[1]) | Out-Null
-            Start-Sleep -Milliseconds 100
-            [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
-            Start-Sleep -Milliseconds 1200
-            [Win.Mouse]::mouse_event($(if ($right) { 8 } else { 2 }), 0, 0, 0, [IntPtr]::Zero)
-            Start-Sleep -Milliseconds 80
-            [Win.Mouse]::mouse_event($(if ($right) { 16 } else { 4 }), 0, 0, 0, [IntPtr]::Zero)
-            Start-Sleep -Seconds $seconds
-          }
-          # La couleur d'un point de la fenetre.
-          function Get-Color($x, $y) {
-            $point = [int[]]($x, $y)
-            [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
-            $picture = New-Object System.Drawing.Bitmap 1, 1
-            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($point[0], $point[1], 0, 0, $picture.Size)
-            $picture.GetPixel(0, 0)
-          }
-          function Test-Alive($app) {
-            $app.Refresh()
-            $reason = "$env:LOCALAPPDATA/mail-native/erreur.txt"
-            if (Test-Path $reason) { Get-Content $reason }
-            if ($app.HasExited) { Write-Error "Ferme avec le code $($app.ExitCode)"; exit 1 }
-          }
-          function Show-App($app) {
-            (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
-            Start-Sleep -Seconds 1
-          }
-          function Open-App {
-            $app = Start-Process "out/Mail-$env:VERSION.exe" -PassThru
-            Start-Sleep -Seconds 12
-            Test-Alive $app
-            # Gardee : cachee, Windows en donnerait une autre, interne.
-            $script:window = $app.MainWindowHandle
-            Show-App $app
-            $app
-          }
-          function Close-App($app) {
-            Test-Alive $app
-            $app.CloseMainWindow() | Out-Null
-            if (-not $app.WaitForExit(5000)) { Write-Error "Ne se ferme pas"; exit 1 }
-          }
+          . ./outils/fenetre.ps1
           $env:MAIL_MESURE = "$env:RUNNER_TEMP/mesure.txt"
           $app = Open-App
           Save-Screen 1-connexion
@@ -163,6 +102,7 @@ jobs:
           Click-At $app 925 306 5
           Save-Screen 21-images-affichees
           if ((Get-Item $visits).Length -eq 0) { Get-Content $env:MAIL_MESURE; Write-Error "Les images n'ont pas ete demandees"; exit 1 }
+          Measure-Wheel "mail mis en page" 760 560 1
           [Win.Mouse]::SetCursorPos(850, 600) | Out-Null
           1..6 | ForEach-Object { [Win.Mouse]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero); Start-Sleep -Milliseconds 150 }
           Start-Sleep -Seconds 1
@@ -177,6 +117,48 @@ jobs:
           Save-Screen 23-image-jointe
           if ((Get-Color 512 420).R -le 60) { Write-Error "L'image jointe reste noire"; exit 1 }
           Press "{ESC}" 1
+          # Le mail est sur fond sombre, puis dans ses couleurs, un beige clair.
+          function Test-Page($what, $ok) {
+            $color = Get-Color 680 560
+            "$what : $color"
+            if (-not (& $ok $color.R)) { Save-Screen echec; Write-Error $what; exit 1 }
+          }
+          Test-Page "Fond sombre" { $args[0] -lt 60 }
+          Click-At $app 920 53 3
+          Save-Screen 25-original
+          Test-Page "Couleurs d'origine" { $args[0] -gt 180 }
+          # Derriere les reglages, il se voit encore, sans ressortir.
+          # Flou, il deborde a droite de sa place, noire sinon. Sans carte
+          # graphique, il peut tarder.
+          Click-At $app 72 692 2
+          foreach ($i in 1..20) { if ((Get-Color 1010 560).R -gt 8) { break }; Start-Sleep -Seconds 1 }
+          "Mail flou : $i s"
+          Save-Screen 26-reglages-sur-un-mail
+          $color = Get-Color 1000 560
+          "Derriere les reglages : $color, a cote $(Get-Color 1010 560)"
+          if ($color.R -lt 50 -or $color.R -gt 200) { Write-Error "Le mail disparait derriere les reglages"; exit 1 }
+          if ((Get-Color 1010 560).R -le 8) { Write-Error "Le mail reste net derriere les reglages"; exit 1 }
+          Press "{ESC}" 2
+          Test-Page "De retour" { $args[0] -gt 180 }
+          # Echap et le bouton retour, quand la page a le clavier et la souris.
+          Click-At $app 680 560 1
+          Press "{ESC}" 2
+          Test-Page "Ferme par Echap" { $args[0] -lt 20 }
+          Click-At $app 440 200 3
+          Click-At $app 920 53 3
+          Test-Page "Rouvert" { $args[0] -gt 180 }
+          $point = [int[]](680, 560)
+          [Win.Mouse]::ClientToScreen($window, $point) | Out-Null
+          [Win.Mouse]::SetCursorPos($point[0] - 3, $point[1]) | Out-Null
+          Start-Sleep -Milliseconds 300
+          [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
+          Start-Sleep -Milliseconds 500
+          [Win.Mouse]::mouse_event(0x80, 0, 0, 1, [IntPtr]::Zero)
+          [Win.Mouse]::mouse_event(0x100, 0, 0, 1, [IntPtr]::Zero)
+          Start-Sleep -Seconds 2
+          Save-Screen 27-retour
+          Test-Page "Ferme par le bouton retour" { $args[0] -lt 20 }
+          Click-At $app 440 200 3
           # D'un mail mis en page a un autre, pour le temps.
           Press "{DOWN 3}" 3
           Save-Screen 24-autre-mail-html
@@ -191,15 +173,11 @@ jobs:
           $app = Open-App
           Save-Screen 8-reouverture
           # Garder en arriere-plan : fermer cache, un lien de mail fait revenir.
-          function Test-That($what, $ok) {
-            "$what : $ok"
-            if (-not $ok) { Save-Screen echec; Write-Error $what; exit 1 }
-          }
           function Test-Shown { [Win.Mouse]::IsWindowVisible($script:window) }
           $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
-          Click-At $app 72 666 1
+          Click-At $app 72 692 1
           Click-At $app 130 188 1
-          Click-At $app 942 348 1
+          Click-At $app 942 432 1
           Save-Screen 13-general
           Test-That "Demarre avec Windows" ((Get-ItemProperty $run)."Mail Native" -like "*--arriere-plan*")
           Press "{ESC}" 1
@@ -214,7 +192,7 @@ jobs:
           Show-App $app
           Save-Screen 14-lien
           Press "{ESC}" 1
-          Click-At $app 72 666 1
+          Click-At $app 72 692 1
           Click-At $app 130 188 1
           # Windows ouvre sa page de choix, par-dessus.
           Click-At $app 890 143 4
@@ -222,7 +200,7 @@ jobs:
           Test-That "Proposee comme client mail" ((Get-ItemProperty "HKCU:/Software/RegisteredApplications")."Mail Native")
           Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process
           Show-App $app
-          Click-At $app 942 414 1
+          Click-At $app 942 498 1
           Test-That "Quittee" ($app.WaitForExit(5000))
           Remove-ItemProperty $run "Mail Native"
           Remove-Item "$env:LOCALAPPDATA/mail-native/reglages.txt"
@@ -230,6 +208,11 @@ jobs:
           $env:MAIL_DEMO = "1"
           $app = Open-App
           Save-Screen 9-comptes
+          Measure-Wheel "liste" 420 450 1
+          Measure-Wheel "liste" 420 450 1
+          Measure-Wheel "liste" 420 450 20
+          [Win.Mouse]::mouse_event(0x800, 0, 0, 4800, [IntPtr]::Zero)
+          Start-Sleep -Seconds 1
           Click-At $app 120 170 1
           Click-At $app 440 200 2
           Save-Screen 10-un-compte
@@ -237,7 +220,7 @@ jobs:
           Click-At $app 440 280 1 $true
           Save-Screen 12-clic-droit
           Press "{ESC}" 1
-          Click-At $app 72 666 2
+          Click-At $app 72 692 2
           Save-Screen 11-reglages
           Press "{ESC}" 1
           Close-App $app
@@ -280,6 +263,51 @@ jobs:
           $found = & "out/Mail-$env:VERSION.exe" agents chercher "plans" | Out-String
           $found
           if (-not $found.Contains("Léa Fontanel")) { exit 1 }
+      # Le faux compte seulement : rien d'autre n'est sur cet ordinateur.
+      - name: Erase everything and look for what is left
+        shell: pwsh
+        run: |
+          . ./outils/fenetre.ps1
+          $data = "$env:LOCALAPPDATA/mail-native"
+          $skill = "$HOME/.claude/skills/mail-native/SKILL.md"
+          $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
+          function Get-Secrets { @(cmdkey /list | Select-String "mail-native/").Count }
+          function Get-Pages { @(Get-ChildItem "$env:LOCALAPPDATA/Mail*/WebView2*").Count }
+          $app = Open-App
+          Click-At $app 440 200 15
+          Press "c" 1
+          Press "lea@atelier.example" 1
+          Press "{ESC}" 3
+          Click-At $app 72 692 1
+          Click-At $app 130 153 1
+          Click-At $app 942 197 1
+          Click-At $app 130 188 1
+          Click-At $app 942 432 1
+          Test-That "Avant : dossier" (Test-Path "$data/compte.json")
+          Test-That "Avant : acces" ((Get-Secrets) -gt 0)
+          Test-That "Avant : skill" (Test-Path $skill)
+          Test-That "Avant : demarrage" ((Get-ItemProperty $run)."Mail Native")
+          Test-That "Avant : client mail" (Test-Path "HKCU:/Software/Clients/Mail/Mail Native")
+          Test-That "Avant : pages" ((Get-Pages) -gt 0)
+          Click-At $app 890 566 1
+          Save-Screen 30-tout-effacer
+          Click-At $app 331 280 15
+          Save-Screen 31-efface
+          Test-That "Dossier efface" (-not (Test-Path $data))
+          Test-That "Acces effaces" ((Get-Secrets) -eq 0)
+          Test-That "Skill efface" (-not (Test-Path $skill))
+          Test-That "Demarrage efface" (-not (Get-ItemProperty $run)."Mail Native")
+          Test-That "Client mail efface" (-not (Test-Path "HKCU:/Software/Clients/Mail/Mail Native"))
+          Test-That "Lien efface" (-not (Test-Path "HKCU:/Software/Classes/MailNative.mailto"))
+          Test-That "Liste effacee" (-not (Get-ItemProperty "HKCU:/Software/RegisteredApplications")."Mail Native")
+          Click-At $app 353 403 1
+          Test-That "Fermee" ($app.WaitForExit(5000))
+          foreach ($i in 1..30) { if (-not (Get-Process "Mail-*")) { break }; Start-Sleep -Seconds 1 }
+          "Fin du menage : $i s"
+          Test-That "Plus rien ne tourne" (-not (Get-Process "Mail-*"))
+          Test-That "Pages effacees" ((Get-Pages) -eq 0)
+          Test-That "Dossier non recree" (-not (Test-Path $data))
+          Test-That "Place de la fenetre effacee" (-not (Test-Path "HKCU:/Software/zgx/Mail-$env:VERSION"))
       # Un mail piege, pose tel quel sur la page : le verrou seul doit le tenir.
       - run: cargo run --release --locked -p mail-app --example verrou
         if: ${{ !cancelled() }}

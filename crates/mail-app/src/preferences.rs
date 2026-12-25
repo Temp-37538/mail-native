@@ -1,6 +1,6 @@
 //! What the person chose in the settings, kept from one start to the next.
 use crate::native;
-use mail_store::{Right, Rights, commands};
+use mail_store::{Period, Right, Rights, commands};
 use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc};
 use zgx::reactive::{Runtime, Signal};
 
@@ -56,6 +56,9 @@ pub struct Preferences {
     /// Whether the pictures of a mail are fetched without asking.
     pub always_images: Signal<bool>,
     pub send_delay: Signal<u32>,
+    /// How far back the mails are received, in a file of its own: the agents
+    /// read it too.
+    pub period: Signal<Period>,
     /// Whether the app starts with Windows, out of sight, and stays there once
     /// its window is closed.
     pub background: Signal<bool>,
@@ -76,6 +79,7 @@ impl Preferences {
             native::refresh(saved.background);
         }
         let rights = Rights::open(data.as_deref().unwrap_or(&env::temp_dir().join("mail-native-demo")));
+        let period = data.as_deref().map(Period::of).unwrap_or_default();
         let skill = data.is_some() && commands::has_skill();
         Rc::new(Self {
             data,
@@ -84,6 +88,7 @@ impl Preferences {
             rights_changed: r.signal(0),
             always_images: r.signal(saved.always_images),
             send_delay: r.signal(saved.send_delay),
+            period: r.signal(period),
             background: r.signal(saved.background),
             quit: RefCell::default(),
         })
@@ -107,6 +112,14 @@ impl Preferences {
     pub fn wait_before_sending(&self, seconds: u32) -> Result<(), String> {
         self.send_delay.set(seconds);
         self.keep()
+    }
+
+    pub fn receive_since(&self, period: Period) -> Result<(), String> {
+        if let Some(data) = &self.data {
+            period.keep(data).map_err(|error| error.to_string())?;
+        }
+        self.period.set(period);
+        Ok(())
     }
 
     pub fn stay_in_background(&self, on: bool) -> Result<(), String> {

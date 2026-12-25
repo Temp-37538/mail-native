@@ -1,11 +1,12 @@
 //! The accounts there are, and the passage from one state to the other.
 use crate::{
     app::{App, Exits, Peek},
+    erase,
     layout::Layout,
     preferences::Preferences,
 };
 use mail_data::{Accounts, Error, Mailbox, Service};
-use mail_store::{Account, Home, Homes, Store};
+use mail_store::{Account, Home, Homes, Store, commands};
 use std::{
     cell::RefCell,
     ops::Deref,
@@ -29,6 +30,9 @@ pub enum Stage {
     Mails(App),
     /// The app cannot start.
     Stopped(String),
+    Erasing,
+    /// With why, when something is left.
+    Erased(Option<String>),
 }
 
 impl PartialEq for Stage {
@@ -37,6 +41,8 @@ impl PartialEq for Stage {
             (Self::Connect, Self::Connect) => true,
             (Self::Mails(one), Self::Mails(other)) => std::ptr::eq(&**one, &**other),
             (Self::Stopped(one), Self::Stopped(other)) => one == other,
+            (Self::Erasing, Self::Erasing) => true,
+            (Self::Erased(one), Self::Erased(other)) => one == other,
             _ => false,
         }
     }
@@ -147,11 +153,12 @@ impl Session {
             self.stage.set(Stage::Connect);
             return;
         }
-        let [adding, again, leaving] = [self.clone(), self.clone(), self.clone()];
+        let [adding, again, leaving, erasing] = [self.clone(), self.clone(), self.clone(), self.clone()];
         let exits = Exits {
             add: Rc::new(move |service| adding.ask_for_another(service)),
             sign_in: Rc::new(move |number| again.sign_in(number)),
             leave: Rc::new(move |number| leaving.leave(number)),
+            erase: Rc::new(move || erasing.erase()),
         };
         let data = &self.homes.data;
         let layout = Layout::open(Some(data.join("barre.txt")), &self.runtime);
@@ -321,6 +328,37 @@ impl Session {
                 }
             },
         );
+    }
+
+    /// Takes everything off this computer, and can be asked again if something
+    /// was left. No mails come back after: the person closes the app.
+    pub fn erase(&self) {
+        // Its last window closed, the app ends.
+        self.preferences.background.set(false);
+        self.mails.take();
+        self.stage.set(Stage::Erasing);
+        let (stores, homes) = (self.stores.take(), self.homes.clone());
+        self.work(
+            move || {
+                // Frees their files. What they could not erase is seen below.
+                stores.iter().for_each(|store| drop(store.forget()));
+                drop(stores);
+                homes.erase()?;
+                commands::remove_skill()?;
+                erase::outside()
+            },
+            |session, outcome| {
+                session.stage.set(Stage::Erased(outcome.err().map(|error| error.to_string())));
+            },
+        );
+    }
+
+    /// Ends the app, once nothing is left to do.
+    pub fn quit(&self) {
+        let quit = self.preferences.quit.borrow().clone();
+        if let Some(quit) = quit {
+            quit();
+        }
     }
 
     fn work<T: Send + 'static>(

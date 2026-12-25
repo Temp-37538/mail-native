@@ -11,10 +11,12 @@ use std::{
 };
 use zgx::{
     compose::prelude::*,
+    image::ImageData,
     reactive::{Runtime, Signal},
+    style::ObjectFit,
     web_view::{
-        NavigationKind, NavigationRequest, SchemeHandler, SchemeRequest, SchemeResponse, WebProfile, WebView,
-        WebViewEvent, WebViewOptions, WebViewSubscription, web_view,
+        NavigationKind, NavigationRequest, SchemeHandler, SchemeRequest, SchemeResponse, SnapshotArea, WebProfile,
+        WebView, WebViewEvent, WebViewOptions, WebViewSubscription, web_view,
     },
 };
 use zgx_desktop::TaskSpawner;
@@ -25,13 +27,42 @@ const SCHEME: &str = "courrier";
 const PATIENCE: Duration = Duration::from_secs(8);
 
 /// Before the mail. Its own styles come after, and win.
-const HEAD: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mail</title>\
-<meta name=\"color-scheme\" content=\"light\"><style>\
-html { background: #fff; color: #111 }\
-body { margin: 0; padding: 20px 24px; font: 15px/1.6 \"Segoe UI\", sans-serif; overflow-wrap: break-word }\
-img { max-width: 100% }\
-blockquote { margin: 0 0 0 8px; padding-left: 12px; border-left: 2px solid #ddd }\
-</style></head><body>";
+fn head(original: bool, remote: bool) -> String {
+    let (scheme, back, text, link, rule, thumb) = match original {
+        true => ("light", "#fff", "#111", "#0b57d0", "#ddd", "#bbb"),
+        false => ("dark", "#000", "#e8e8e8", "#8ab4f8", "#444", "#2a2a2a"),
+    };
+    // Around what a picture has of see-through: a black logo is made out. A
+    // photo has none, nor the frame of a picture that is held back.
+    let glow = match (original, remote) {
+        (true, _) => String::new(),
+        (false, remote) => {
+            let held = if remote { "" } else { ":not([src^=http])" };
+            format!(
+                "img:not([src*=\".jp\" i]){held} {{ filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fffa) }}"
+            )
+        }
+    };
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mail</title>\
+         <meta name=\"color-scheme\" content=\"{scheme}\"><style>\
+         html {{ background: {back}; color: {text} }}\
+         body {{ margin: 0; padding: 20px; font: 15px/1.6 \"Segoe UI\", sans-serif; overflow-wrap: break-word }}\
+         a {{ color: {link} }}\
+         img {{ max-width: 100% }} {glow}\
+         ::-webkit-scrollbar {{ width: 10px !important; height: 10px !important; background: {back} !important }}\
+         ::-webkit-scrollbar-button {{ display: none !important }}\
+         ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner {{ background: {back} !important }}\
+         ::-webkit-scrollbar-thumb {{ background: {thumb} !important; border: 2px solid {back} !important;\
+         border-radius: 5px !important }}\
+         ::-webkit-scrollbar-thumb:hover {{ background-color: #7d7d7d !important }}\
+         blockquote {{ margin: 0 0 0 8px; padding-left: 12px; border-left: 2px solid {rule} }}\
+         </style></head><body>"
+    )
+}
+
+/// How long Windows takes to show again a page that was out of sight.
+const BACK_IN: Duration = Duration::from_millis(100);
 
 /// What the page may do: no program, no form, no window, no other document,
 /// and no request but for its images, from the internet only when `remote`.
@@ -50,9 +81,17 @@ struct Served {
     number: u64,
     page: Option<Arc<Page>>,
     remote: bool,
+    /// As its sender wrote it, on white mostly, or else on black.
+    original: bool,
 }
 
 impl Served {
+    fn html(&self, page: &Page) -> String {
+        let dark = if self.original { None } else { mail_store::dark(&page.html) };
+        let head = head(dark.is_none(), self.remote);
+        format!("{head}{}</body></html>", dark.as_ref().unwrap_or(&page.html))
+    }
+
     fn address(&self) -> String {
         format!("{SCHEME}://m{}/", self.number)
     }
@@ -65,9 +104,7 @@ impl Served {
                 let picture = page.images.get(at.parse::<usize>().ok()?)?;
                 (picture.kind.clone(), picture.bytes.clone())
             }
-            None if path.is_empty() => {
-                ("text/html; charset=utf-8".into(), format!("{HEAD}{}</body></html>", page.html).into_bytes())
-            }
+            None if path.is_empty() => ("text/html; charset=utf-8".into(), self.html(page).into_bytes()),
             None => return None,
         };
         let headers = [
@@ -113,6 +150,26 @@ pub enum Target {
 
 type Follow = Rc<dyn Fn(Target)>;
 
+/// Whether the page itself shows, or its image. Windows draws the page over
+/// the blur of what is behind the settings: its image is blurred like the rest.
+#[derive(Clone, Default)]
+enum Still {
+    #[default]
+    Live,
+    Image(Arc<ImageData>),
+    /// No image could be made: better nothing than a mail that stands out.
+    Hidden,
+}
+
+impl PartialEq for Still {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Image(one), Self::Image(other)) => Arc::ptr_eq(one, other),
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+}
+
 pub struct Sheet {
     web: WebView,
     served: Rc<RefCell<Served>>,
@@ -124,8 +181,14 @@ pub struct Sheet {
     wanted: Signal<u64>,
     /// Whether the images of the internet were asked for, for this mail.
     pub remote: Signal<bool>,
+    /// Whether this mail shows in its own colours.
+    pub original: Signal<bool>,
     /// Nothing can be shown here: the text is.
     pub broken: Signal<bool>,
+    still: Signal<Still>,
+    /// Whether the page itself is out of sight, for its image to be blurred:
+    /// zgx draws what is over a page of WebView2 apart, and sharp.
+    aside: Signal<bool>,
     began: Rc<Cell<Option<std::time::Instant>>>,
     _heard: WebViewSubscription,
 }
@@ -187,7 +250,10 @@ impl Sheet {
             drawn,
             wanted: runtime.signal(0),
             remote: runtime.signal(false),
+            original: runtime.signal(false),
             broken,
+            still: runtime.signal(Still::Live),
+            aside: runtime.signal(false),
             began,
             _heard: heard,
         }
@@ -200,8 +266,29 @@ impl Sheet {
 
     /// Puts a mail on the page, in place of the one before.
     pub fn show(&self, page: &Arc<Page>, remote: bool) {
+        self.draw(page.clone(), remote, false);
+    }
+
+    /// The same mail, with its images from the internet.
+    pub fn show_images(&self) {
+        let (page, original) = (self.served.borrow().page.clone(), self.served.borrow().original);
+        if let Some(page) = page {
+            self.draw(page, true, original);
+        }
+    }
+
+    /// The same mail in its own colours, or back on black.
+    pub fn show_original(&self, original: bool) {
+        let (page, remote) = (self.served.borrow().page.clone(), self.served.borrow().remote);
+        if let Some(page) = page {
+            self.draw(page, remote, original);
+        }
+    }
+
+    fn draw(&self, page: Arc<Page>, remote: bool, original: bool) {
         let number = self.served.borrow().number + 1;
-        *self.served.borrow_mut() = Served { number, page: Some(page.clone()), remote };
+        *self.served.borrow_mut() = Served { number, page: Some(page), remote, original };
+        self.original.set(original);
         self.began.set(Some(std::time::Instant::now()));
         self.wanted.set(number);
         self.remote.set(remote);
@@ -215,10 +302,15 @@ impl Sheet {
         });
     }
 
-    /// Whether the mail asked for is on the page, for `examples/verrou.rs`.
-    #[allow(dead_code)]
+    /// Whether the mail asked for is on the page.
     pub fn is_drawn(&self) -> bool {
-        self.wanted.with_untracked(|wanted| self.drawn.with_untracked(|drawn| wanted == drawn))
+        self.wanted.get() == self.drawn.get()
+    }
+
+    /// Whether the mouse is over the page.
+    #[allow(dead_code)]
+    pub fn is_pointed(&self) -> bool {
+        self.web.pointer().is_some()
     }
 
     /// What the page says of itself, for the same.
@@ -227,6 +319,36 @@ impl Sheet {
         self.web.state().with_untracked(|state| {
             format!("{} loading {} progress {} error {:?}", state.url, state.loading, state.progress, state.error)
         })
+    }
+
+    /// Has the image of the page show in its place, while `needed` holds.
+    pub fn freeze(&self, needed: impl Fn() -> bool + 'static) {
+        let (still, aside) = (self.still.clone(), self.aside.clone());
+        self.web.snapshot(SnapshotArea::Visible, move |image| {
+            // It takes a moment: the settings may be closed already.
+            if needed() {
+                if let Err(error) = &image {
+                    measure(&format!("pas d'image de la page : {error}\n"));
+                }
+                still.set(image.map_or(Still::Hidden, Still::Image));
+                aside.set(true);
+            }
+        });
+    }
+
+    /// The page comes back under its image, which then goes.
+    pub fn thaw(&self) {
+        if !self.aside.set(false) {
+            self.still.set(Still::Live);
+            return;
+        }
+        let (still, aside) = (self.still.clone(), self.aside.clone());
+        self.tasks.spawn(async move {
+            zgx::timer::sleep(BACK_IN).await;
+            if !aside.with_untracked(|aside| *aside) {
+                still.set(Still::Live);
+            }
+        });
     }
 
     pub fn view(&self) -> View {
@@ -239,7 +361,22 @@ impl Sheet {
         );
         // Empty, it is still over the page: the pointer goes through it.
         let cover = cover.w_full().h_full().pointer_events(false);
-        overlay().child(web_view(&self.web).w_full().h_full()).child(cover)
+        let still = self.still.clone();
+        let still = switch_or_none(
+            move || still.get(),
+            |still, _| match still {
+                Still::Live => None,
+                Still::Image(page) => Some(image("Le mail", page).w_full().h_full().object_fit(ObjectFit::Fill)),
+                Still::Hidden => Some(div().w_full().h_full().bg(rgb(0))),
+            },
+        );
+        let still = still.w_full().h_full().pointer_events(false);
+        let (aside, web) = (self.aside.clone(), self.web.clone());
+        // Taken away, not faded: as long as it has a place, what is over it is
+        // drawn apart.
+        let page =
+            switch_or_none(move || aside.get(), move |aside, _| (!aside).then(|| web_view(&web).w_full().h_full()));
+        overlay().child(page.w_full().h_full()).child(cover).child(still)
     }
 
     /// Where the link under the pointer leads.
@@ -274,7 +411,7 @@ mod tests {
             remote: true,
             lying: vec!["https://p.example/".into()],
         };
-        Served { number: 3, page: Some(Arc::new(page)), remote }
+        Served { number: 3, page: Some(Arc::new(page)), remote, original: false }
     }
 
     fn get(url: &str) -> SchemeRequest {
@@ -294,6 +431,20 @@ mod tests {
         assert!(
             rule(&served(true).answer(&get("courrier://m3/")).unwrap()).contains("img-src courrier: data: https:;")
         );
+    }
+
+    #[test]
+    fn a_mail_is_on_black_or_in_its_own_colours() {
+        let body = |original| {
+            let html = "<p style=\"color:#000\">x</p>".into();
+            let page = Page { html, images: Vec::new(), remote: false, lying: Vec::new() };
+            let served = Served { page: Some(Arc::new(page)), original, ..served(false) };
+            let answer = served.answer(&get("courrier://m3/")).unwrap();
+            assert!(rule(&answer).starts_with("sandbox; default-src 'none';"));
+            String::from_utf8(answer.body).unwrap()
+        };
+        assert!(body(false).contains("background: #000;") && body(false).contains("color:#e8e8e8"));
+        assert!(body(true).contains("background: #fff;") && body(true).contains("color:#000"));
     }
 
     #[test]

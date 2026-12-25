@@ -25,7 +25,11 @@
 
 ## Mails mis en page et pièces jointes
 
-- Affichés dans WebView2, verrouillés, images d'internet sur demande. Pièces jointes à voir, ouvrir et enregistrer. À confirmer par le propriétaire sur ses vrais mails. Voir `crates/mail-app/README.md`.
+- Affichés dans WebView2, verrouillés, images d'internet sur demande. Pièces jointes à voir, ouvrir et enregistrer. Sur fond noir, avec un bouton pour revoir l'original. À confirmer par le propriétaire sur ses vrais mails. Voir `crates/mail-app/README.md`.
+
+## Période des mails
+
+- Un réglage remplace les 90 jours, jusqu'à « Toujours ». Essayé sur les faux Gmail et Outlook, et avec 50 000 mails sur dix ans : dix ans arrivent en 6 minutes environ et prennent 1 Go (mails légers, serveur sur la même machine), la liste et la lecture restent à 50 ms environ, 0,5 s au pire pendant une réception. Réduire ne supprime rien sur le serveur (vérifié dans le journal des faux serveurs). À confirmer par le propriétaire sur ses vraies boîtes, surtout la durée. Voir `crates/mail-app/README.md`.
 
 ## Agents IA
 
@@ -33,6 +37,10 @@
 - L'agent lit seulement, sauf ce que le propriétaire permet, adresse par adresse. L'écran est dans les réglages, « IA ».
 - Essayé par le propriétaire avec Claude Code (25/12/2026). Corrigé ensuite : jusqu'à 25 s d'attente pendant une synchro, l'ancien dossier montré après un rangement, pas de commande pour supprimer un brouillon d'agent.
 - Un envoi mis en file par un autre programme que la fenêtre devient un brouillon.
+
+## Sécurité
+
+- 25 décembre 2026 : destinataires, mails démesurés et téléchargements des agents revus. À essayer par le propriétaire. Voir `crates/mail-app/README.md`.
 
 ## Le code
 
