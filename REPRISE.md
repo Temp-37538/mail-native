@@ -19,6 +19,10 @@
 
 - L'appli en connecte plusieurs, avec une boîte commune et la barre de gauche de Spark. Essayé sur le faux Gmail et le faux Outlook ensemble, et en repartant d'un compte Outlook connecté avec la version d'avant : à confirmer par le propriétaire. Voir `crates/mail-app/README.md`.
 
+## Dossiers de chaque adresse
+
+- Dossiers Outlook et libellés Gmail, sous chaque adresse dans la barre de gauche. Essayé sur les faux Gmail et Outlook : à confirmer par le propriétaire sur ses vraies boîtes. Y ranger un mail reste à faire. Voir `crates/mail-app/README.md`.
+
 ## Mails mis en page et pièces jointes
 
 - Affichés dans WebView2, verrouillés, images d'internet sur demande. Pièces jointes à voir, ouvrir et enregistrer. À confirmer par le propriétaire sur ses vrais mails. Voir `crates/mail-app/README.md`.

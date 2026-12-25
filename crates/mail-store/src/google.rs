@@ -7,6 +7,7 @@ use crate::{
     tools::{self, command_line, quoted},
 };
 use mail_data::Error;
+use serde::{Deserialize, Serialize};
 use std::{env, fs, path::PathBuf};
 
 /// The label that stands for the archives. Gmail has none: archiving there
@@ -47,23 +48,46 @@ fn servers(home: &Home, address: &str) -> Result<String, Error> {
     ))
 }
 
-/// What Neverest is told of the account, after the place of its store. Only
-/// `folders` are brought here: « Tous les messages » repeats all the others.
-pub fn neverest_config(home: &Home, address: &str, folders: &[String]) -> Result<String, Error> {
+/// The folders of a mailbox, as Google names them in the language of the person.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folders {
+    /// Those everyone has, and the archives.
+    folders: Vec<String>,
+    /// Those that stay there: « Tous les messages » repeats all the others.
+    /// The rest is brought here, with the labels made later. Empty for an
+    /// account connected before labels were.
+    #[serde(default)]
+    left_out: Vec<String>,
+}
+
+impl Folders {
+    pub fn knows_labels(&self) -> bool {
+        !self.left_out.is_empty()
+    }
+
+    pub fn leaves_out(&self, name: &str) -> bool {
+        self.left_out.iter().any(|one| one == name)
+    }
+}
+
+/// What Neverest is told of the account, after the place of its store.
+pub fn neverest_config(home: &Home, address: &str, folders: &Folders) -> Result<String, Error> {
+    let filter = match folders.knows_labels() {
+        true => format!("exclude = {}", command_line(&folders.left_out)),
+        false => format!("include = {}", command_line(&folders.folders)),
+    };
     // Neither additions nor deletions: see `moves`.
     Ok(format!(
         "mail.filter.since = \"{SINCE}\"\n\
-         imap.collection.filter.include = {}\n\
+         imap.collection.filter.{filter}\n\
          imap.collection.create = false\nimap.collection.rename = false\nimap.collection.delete = false\n\
          imap.item.create = false\nimap.item.delete = false\n{}",
-        command_line(folders),
         servers(home, address)?
     ))
 }
 
-/// Tries the mailbox with the password of the vault. Answers the folders to
-/// bring here, whose names are in the language of the person.
-pub fn sign_in(home: &Home, address: &str) -> Result<Vec<String>, Error> {
+/// Tries the mailbox with the password of the vault. Answers its folders.
+pub fn sign_in(home: &Home, address: &str) -> Result<Folders, Error> {
     let config = home.data.join("serveur.toml");
     let outcome = (|| {
         let servers = servers(home, address)?;
@@ -81,7 +105,7 @@ pub fn sign_in(home: &Home, address: &str) -> Result<Vec<String>, Error> {
             home.log("acces", &answer.reason());
             return Err(Error::Offline);
         }
-        let mut folders = Vec::new();
+        let Folders { mut folders, mut left_out } = Folders::default();
         let mut archive = None;
         for folder in mailbox["collections"].as_array().into_iter().flatten() {
             let Some(id) = folder["id"].as_str() else { continue };
@@ -89,6 +113,8 @@ pub fn sign_in(home: &Home, address: &str) -> Result<Vec<String>, Error> {
                 folders.push(id.to_owned());
             } else if id.eq_ignore_ascii_case(ARCHIVE) {
                 archive = Some(id.to_owned());
+            } else if folder["role"].is_string() || id.starts_with("[Gmail]/") || id.starts_with("[Google Mail]/") {
+                left_out.push(id.to_owned());
             }
         }
         if archive.is_none() {
@@ -101,7 +127,7 @@ pub fn sign_in(home: &Home, address: &str) -> Result<Vec<String>, Error> {
             }
         }
         folders.extend(archive);
-        Ok(folders)
+        Ok(Folders { folders, left_out })
     })();
     let _ = fs::remove_file(config);
     outcome

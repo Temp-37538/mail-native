@@ -54,7 +54,7 @@ icons! {
     Agents = "sparkles",
     Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
     Done = "circle-check", Down = "chevron-down", Download = "download",
-    Draft = "file-pen-line", Failed = "octagon-x", Forward = "forward", Inbox = "inbox",
+    Draft = "file-pen-line", Failed = "octagon-x", Folder = "folder", Forward = "forward", Inbox = "inbox",
     Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Next = "chevron-right", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
     Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", More = "ellipsis", Unblock = "user-check", Write = "square-pen", X = "x",
 }

@@ -25,10 +25,8 @@ enum Mechanism {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Access {
-    /// By an app password, with the folders to bring here.
-    Gmail {
-        folders: Vec<String>,
-    },
+    /// By an app password.
+    Gmail(google::Folders),
     Outlook,
     /// By a password, for the trials: no screen asks for one.
     Servers {
@@ -107,7 +105,7 @@ impl Account {
         with_access(home, || {
             vault::keep(&home.secret(), password.as_bytes())?;
             let folders = google::sign_in(home, &address)?;
-            let account = Self { address, access: Access::Gmail { folders }, blocked: false };
+            let account = Self { address, access: Access::Gmail(folders), blocked: false };
             account.save(home).map(|()| account)
         })
     }
@@ -132,7 +130,27 @@ impl Account {
     }
 
     pub fn is_gmail(&self) -> bool {
-        matches!(self.access, Access::Gmail { .. })
+        matches!(self.access, Access::Gmail(_))
+    }
+
+    /// Whether this is a Gmail mailbox connected before labels were received.
+    pub fn lacks_labels(&self) -> bool {
+        matches!(&self.access, Access::Gmail(folders) if !folders.knows_labels())
+    }
+
+    /// Whether this folder of Gmail repeats the others under a name not known
+    /// yet: they change with the language of the account.
+    pub fn repeats(&self, name: &str) -> bool {
+        matches!(&self.access, Access::Gmail(folders) if !folders.leaves_out(name))
+    }
+
+    /// Asks Gmail for its folders again, and keeps them.
+    pub fn learn_folders(&self, home: &Home) -> Result<Self, Error> {
+        let access = Access::Gmail(google::sign_in(home, &self.address)?);
+        let account = Self { access, ..self.clone() };
+        account.save(home)?;
+        account.write_configs(home)?;
+        Ok(account)
     }
 
     pub fn is_outlook(&self) -> bool {
@@ -142,7 +160,7 @@ impl Account {
     /// None for those of the trials, on another server.
     pub fn service(&self) -> Option<Service> {
         match self.access {
-            Access::Gmail { .. } => Some(Service::Google),
+            Access::Gmail(_) => Some(Service::Google),
             Access::Outlook => Some(Service::Microsoft),
             Access::Servers { .. } => None,
         }
@@ -150,14 +168,14 @@ impl Account {
 
     /// Whether the server files what is sent by itself.
     pub fn files_sent(&self) -> bool {
-        matches!(self.access, Access::Gmail { .. } | Access::Outlook | Access::Servers { files_sent: true, .. })
+        matches!(self.access, Access::Gmail(_) | Access::Outlook | Access::Servers { files_sent: true, .. })
     }
 
     /// What a failed exchange means to the person.
     pub fn failure(&self, home: &Home, reason: &str) -> Error {
         match self.access {
-            Access::Gmail { .. } if google::is_refused(reason) => Error::SignIn,
-            Access::Gmail { .. } => Error::Offline,
+            Access::Gmail(_) if google::is_refused(reason) => Error::SignIn,
+            Access::Gmail(_) => Error::Offline,
             Access::Outlook if reason.contains("Resolve the credentials") => ortie::refusal(home),
             // It says so too when it is asked too much: it passes.
             Access::Outlook if reason.contains("not connected") => Error::Offline,
@@ -217,7 +235,7 @@ impl Account {
     pub fn write_configs(&self, home: &Home) -> Result<(), Error> {
         let store = quoted(home.store().to_string_lossy());
         let access = match &self.access {
-            Access::Gmail { folders } => google::neverest_config(home, &self.address, folders)?,
+            Access::Gmail(folders) => google::neverest_config(home, &self.address, folders)?,
             Access::Outlook => microsoft::neverest_config(home, &self.address)?,
             // Archiving is a move, which a server takes as an addition and a
             // deletion. The window asks for no other deletion.

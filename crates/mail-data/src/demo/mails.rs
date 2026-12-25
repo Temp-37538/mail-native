@@ -7,6 +7,21 @@ const DAY: i64 = 24 * HOUR;
 const COMPOSED: [(Role, usize); 5] =
     [(Role::Inbox, 280), (Role::Sent, 400), (Role::Archive, 9_600), (Role::Spam, 24), (Role::Trash, 24)];
 
+/// The folders of its own that a mailbox has, and how many mails are in each.
+pub fn own(number: u32) -> &'static [(Role, usize)] {
+    match number {
+        1 => &[
+            (Role::Own("Famille"), 31),
+            (Role::Own("Maison"), 12),
+            (Role::Own("Maison/Factures"), 48),
+            (Role::Own("Maison/Travaux"), 9),
+            (Role::Own("Voyages"), 17),
+        ],
+        2 => &[(Role::Own("Clients"), 64), (Role::Own("Comptabilité"), 26)],
+        _ => &[],
+    }
+}
+
 pub fn owner(number: u32) -> Person {
     person("Moi", ["moi@boite.example", "contact@mon-atelier.example", "perso@courrier.example"][number as usize - 1])
 }
@@ -258,6 +273,13 @@ pub fn all(number: u32, now: i64) -> Vec<Mail> {
         for at in 0..count {
             date -= 600 + draws.below(5 * HOUR as usize) as i64;
             mails.push(composed(number, role, at, date, &mut draws));
+        }
+    }
+    for (role, count) in own(number) {
+        let mut date = now - DAY;
+        for at in 0..*count {
+            date -= 600 + draws.below(4 * DAY as usize) as i64;
+            mails.push(composed(number, *role, at, date, &mut draws));
         }
     }
     mails

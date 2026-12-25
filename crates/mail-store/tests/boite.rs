@@ -286,6 +286,114 @@ fn gmail_is_connected_refused_and_left() {
     assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
 }
 
+/// The labels are folders too, those made or removed later as well, and an
+/// account connected before they were received finds them by itself.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_labels_are_folders_of_their_own() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let home = home("libelles");
+    let account = connect(&home);
+    let file = home.data.join("compte.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let left_out = saved["access"]["gmail"].as_object_mut().unwrap().remove("left_out").unwrap();
+    assert_eq!(left_out.as_array().unwrap().len(), 4, "{left_out}");
+    fs::write(&file, saved.to_string()).unwrap();
+    let before = Account::saved(&home).expect("un compte d'avant se lit");
+    assert!(before.lacks_labels() && !account.lacks_labels());
+    let here = Trial { store: Store::open(home.clone(), before).unwrap(), home };
+    here.store.exchange(true).expect("received");
+    let own = || {
+        let folders = here.store.folders(&Default::default()).unwrap().into_iter();
+        let mut own: Vec<_> = folders
+            .filter_map(|folder| if let Role::Own(name) = folder.role { Some((name, folder.unread)) } else { None })
+            .collect();
+        own.sort_unstable();
+        own
+    };
+    let first = [("Famille", 0), ("Maison", 0), ("Maison/Reçus", 1), ("Projets/2026", 0)];
+    assert_eq!(own(), first, "ni « Tous les messages », ni « Suivis », ni « Important »");
+    assert!(Account::saved(&here.home).is_some_and(|account| !account.lacks_labels()), "retenu");
+    assert!(here.find(Role::own("Maison/Reçus"), "Votre facture de novembre").is_some());
+
+    // In a label and in the inbox: listed once, deleted from both, back in both.
+    let subject = "Cours d'arabe : leçon 4";
+    let count = |place| here.list(place, "").iter().filter(|mail| mail.subject == subject).count();
+    let places = [Role::own("Famille"), Role::Inbox, Role::Trash].map(Place::Folder);
+    let counts = || places.map(count);
+    assert_eq!((counts(), count(Place::Everywhere), count(Place::Starred)), ([1, 1, 0], 1, 1));
+    let mail = here.find(Role::own("Famille"), subject).unwrap();
+    for role in [Role::Inbox, Role::Archive] {
+        let refused = here.store.change(&mail.id.local, Change::Move(role));
+        assert!(matches!(refused, Err(Error::Refused(_))), "le libellé serait perdu");
+    }
+    let taken_back = here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    assert_eq!(counts(), [0, 0, 1], "aussitôt");
+    assert_eq!(here.store.exchange(true).unwrap().held, 0);
+    assert_eq!(counts(), [0, 0, 1], "et après l'échange");
+    here.store.undo(taken_back).unwrap();
+    here.store.exchange(true).unwrap();
+    assert_eq!(counts(), [1, 1, 0]);
+
+    // Out of a label alone.
+    let mail = here.find(Role::own("Maison"), "Devis de la cuisine").unwrap();
+    let taken_back = here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(Role::own("Maison"), &mail.subject).is_none() && here.find(Role::Trash, &mail.subject).is_some());
+    here.store.undo(taken_back).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(Role::own("Maison"), &mail.subject).is_some() && here.find(Role::Trash, &mail.subject).is_none());
+
+    // Made and removed in Gmail.
+    let network = fs::read_to_string(PathBuf::from(var("MAIL_GOOGLE").unwrap()).join("reseau.toml")).unwrap();
+    let imap: String =
+        network.lines().filter(|line| line.starts_with("imap.")).map(|line| format!("{line}\n")).collect();
+    let config = here.home.data.join("essai.toml");
+    let key = GMAIL.replace(' ', "");
+    let address = &account.address;
+    let text = format!(
+        "[accounts.a]\ndefault = true\n{imap}imap.sasl.plain.username = \"{address}\"\n\
+         imap.sasl.plain.password.raw = \"{key}\"\n"
+    );
+    fs::write(&config, text).unwrap();
+    let ask = |what: &str| {
+        let told =
+            Command::new(&here.home.tools.himalaya).args(["mailbox", what, "Voyages", "-c"]).arg(&config).status();
+        assert!(told.unwrap().success());
+        here.store.exchange(true).unwrap();
+        own().iter().any(|(name, _)| *name == "Voyages")
+    };
+    assert!(ask("create"));
+    assert!(!ask("delete"));
+    assert_eq!(own(), first);
+}
+
+/// The folders of Gmail change names with its language: « Tous les messages »
+/// arrives under a name not known yet, and is left out from then on.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_changes_language() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let home = home("langue");
+    connect(&home);
+    let file = home.data.join("compte.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+    let left_out = || read()["access"]["gmail"]["left_out"].clone();
+    let (now, before) = (left_out(), json!(["[Gmail]/All Mail"]));
+    let mut saved = read();
+    saved["access"]["gmail"]["left_out"] = before.clone();
+    fs::write(&file, saved.to_string()).unwrap();
+    let account = Account::saved(&home).unwrap();
+    let here = Trial { store: Store::open(home.clone(), account).unwrap(), home };
+    for known in [&before, &now, &now] {
+        here.store.exchange(true).unwrap();
+        assert_eq!(left_out(), *known);
+        let folders = here.store.folders(&Default::default()).unwrap();
+        let own = folders.iter().filter(|folder| matches!(folder.role, Role::Own(_))).count();
+        assert_eq!(own, 4, "aucun de ceux de Gmail ne se montre");
+    }
+}
+
 /// Gmail keeps one copy of a mail: what leaves its trash must stay the same.
 #[test]
 #[ignore = "il faut le faux Gmail"]
@@ -390,6 +498,28 @@ fn outlook_says_when_it_may_not_be_read_or_sent_from() {
 
     here.store.forget().unwrap();
     assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
+}
+
+#[test]
+#[ignore = "il faut le faux Microsoft"]
+fn outlook_folders_are_there_too() {
+    var("MAIL_MICROSOFT").expect("jamais sur un vrai compte");
+    let here = open("dossiers-outlook");
+    here.store.exchange(true).expect("received");
+    let folders = here.store.folders(&Default::default()).unwrap().into_iter();
+    let mut own: Vec<_> =
+        folders.filter_map(|folder| if let Role::Own(name) = folder.role { Some(name) } else { None }).collect();
+    own.sort_unstable();
+    assert_eq!(own, ["Factures", "Projets", "Projets/Atelier"], "sans ceux d'Outlook, vides");
+    let (folder, subject) = (Role::own("Projets/Atelier"), "Planches de chêne : livraison");
+    let mail = here.find(folder, subject).expect("reçu");
+    assert!(here.store.read(&mail.id.local).unwrap().body.contains("Vos planches partent lundi."));
+    let before = here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(folder, subject).is_none() && here.find(Role::Trash, subject).is_some());
+    here.store.undo(before).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(folder, subject).is_some() && here.find(Role::Trash, subject).is_none());
 }
 
 /// Both at once, each with its access, its mails and what it sends.

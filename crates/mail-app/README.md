@@ -54,6 +54,14 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Archives et Suivis ne sont pas sur sa capture : ils sont dans « Plus ». Un dossier de « Plus » qu'on ouvre passe dans « Récents ». `barre.txt` retient ce qui est déplié et les récents.
 - « Bloqué » est propre à ce PC : les adresses bloquées sont dans `bloques.txt`, et leurs mails de la réception s'affichent à part. Rien ne bouge sur le serveur.
 
+## Les dossiers de chaque adresse
+
+- Les dossiers Outlook et les libellés Gmail de la personne sont sous son adresse, après « Plus ». Une adresse qui n'en a pas ne se montre pas là. `Role::Own` les désigne par leur nom entier (`Maison/Travaux`), et `sidebar::tree` les range les uns sous les autres.
+- Le nombre à côté est celui des non lus. Une adresse repliée le reste (`replies` dans `barre.txt`).
+- On peut y lire, répondre, suivre et supprimer. Pas encore y ranger un mail, ni l'en sortir : Gmail enlèverait le libellé, donc `Store::change` le refuse, aux agents aussi.
+- Supprimer un mail le retire de tous ses libellés, comme Gmail. S'il est aussi dans la réception, il part de là, pour qu'« Annuler » lui rende les deux.
+- Les dossiers qu'Outlook garde pour lui (« Outbox », « Notes »…) ne se montrent que s'ils ont un mail.
+
 ## Les mails mis en page
 
 - Un mail avec du HTML s'affiche dans WebView2, une seule page réutilisée (`sheet.rs`). Un mail en texte simple reste dessiné par zgx. Sans WebView2, ou sur un PC sans carte graphique (zgx n'y montre pas WebView2, sauf avec `ZGX_RENDERER=gpu`), le texte s'affiche au bout de 8 secondes.
@@ -72,7 +80,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Pas par l'application que Pimalaya a déclarée chez Google : elle n'est pas validée, et Google affiche « Cette appli est bloquée » (constaté le 24 décembre 2026). C'est ce qu'il montre quand une application non validée a atteint ses 100 personnes, limite qui ne se remet pas à zéro (<https://support.google.com/cloud/answer/7454865>). La remettre seulement si Google valide Pimalaya : le code est dans l'historique (`2c7492b`).
 - Google supprime les mots de passe d'application quand celui du compte change : il faut alors en créer un autre. Il n'en propose pas aux comptes en Protection Avancée, ni à ceux dont la validation en deux étapes n'a que des clés de sécurité (<https://support.google.com/accounts/answer/185833>).
 - Neverest n'a le droit ni d'ajouter ni de supprimer (`item.create` et `item.delete` à `false`). Un déplacement attend dans `deplacements.json`, puis Himalaya le demande à Gmail en une seule commande (`UID MOVE`) avant chaque réception : le mail reste le même. Ne pas revenir à la file de Neverest pour Gmail.
-- Les dossiers reçus sont choisis à la connexion d'après leur rôle, car leurs noms suivent la langue du compte. Si elle change, il faut se reconnecter. « Tous les messages » n'est pas reçu : il répète les autres.
+- Tout est reçu, libellés compris, sauf ce qui répète le reste (« Tous les messages », « Suivis », « Important ») et les brouillons. Ces exceptions (`left_out` dans `compte.json`) sont apprises à la connexion, car leurs noms suivent la langue du compte. Un compte connecté avant les libellés, ou dont la langue change, les réapprend tout seul à la réception suivante (`Store::learn_labels`).
 - Les mails des 90 derniers jours sont reçus (`SINCE`). Gmail n'a pas d'archives : l'appli crée un libellé « Archive » et y range.
 - Un mail envoyé ne quitte « Envoyés » que pour la corbeille.
 
@@ -88,7 +96,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 ## Reste à faire
 
 - joindre un fichier à un mail qu'on écrit, et garder les pièces jointes d'un mail qu'on transfère ;
-- les dossiers propres au compte : `Role` n'a que les six habituels ;
+- ranger un mail dans un dossier de la personne, ou l'en sortir ;
 - les brouillons restent sur le PC ;
 - les notifications.
 

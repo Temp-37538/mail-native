@@ -155,6 +155,7 @@ fn nothing(app: &App) -> View {
         _ if app.starting() => {
             empty(Icon::Inbox, "Réception des mails", "La première fois peut prendre quelques minutes.")
         }
+        (Place::Folder(Role::Own(_)), _) => empty(Icon::Folder, "Aucun mail", "Rien ici depuis 90 jours."),
         (place, false) => empty(place_icon(place), "Aucun mail", "Ce dossier est vide."),
     })
 }
