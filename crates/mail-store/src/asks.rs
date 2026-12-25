@@ -72,7 +72,8 @@ impl Ask {
 
 /// Takes the lock of a mailbox, if no other program has it.
 pub fn take(home: &Home) -> std::io::Result<Option<File>> {
-    let file = File::options().create(true).append(true).open(home.data.join(LOCK))?;
+    // Windows locks only what is open to be read or written, not to be added to.
+    let file = File::options().read(true).write(true).create(true).truncate(false).open(home.data.join(LOCK))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
