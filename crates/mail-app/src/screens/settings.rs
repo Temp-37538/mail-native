@@ -8,12 +8,14 @@ use super::{
 };
 use crate::{
     app::{App, Line, Link, Settings},
+    clock,
     motion::follow,
     native,
     preferences::DELAYS,
     ui::{self, *},
     with,
 };
+use mail_store::Period;
 use std::{rc::Rc, time::Duration};
 use zgx::{compose::prelude::*, reactive::Signal, scene::Insets};
 
@@ -173,6 +175,23 @@ pub fn setting(symbol: View, name: &str, about: &str, control: View) -> View {
         .child(control.shrink_0())
 }
 
+/// One of a few values, side by side.
+fn one_of(label: String, chosen: impl Fn() -> bool + Clone + 'static, click: impl Fn() + 'static) -> View {
+    plain(label.clone())
+        .h(28.)
+        .px(10.)
+        .rounded(7.)
+        .items_center()
+        .hover(|s| s.bg(RAISED))
+        .reactive_style(with!([chosen] move || match chosen() {
+            true => Styles::new().bg(RAISED_MORE).text_color(TEXT),
+            false => Styles::new().text_color(MUTED),
+        }))
+        .selected_when(chosen)
+        .child(text(label).text_size(13.))
+        .on_click(click)
+}
+
 fn general(app: &App) -> View {
     let preferences = &app.preferences;
     let default = match native::is_mail_client() {
@@ -182,22 +201,21 @@ fn general(app: &App) -> View {
             .on_click(with!([app] move || app.kept(app.preferences.become_mail_client()))),
     };
     let delay = |seconds: u32| {
-        let chosen = with!([preferences] move || preferences.send_delay.get() == seconds);
         let label = if seconds == 0 { "Aucun".to_owned() } else { format!("{seconds} s") };
-        plain(label.clone())
-            .h(28.)
-            .px(10.)
-            .rounded(7.)
-            .items_center()
-            .hover(|s| s.bg(RAISED))
-            .reactive_style(with!([chosen] move || match chosen() {
-                true => Styles::new().bg(RAISED_MORE).text_color(TEXT),
-                false => Styles::new().text_color(MUTED),
-            }))
-            .selected_when(chosen)
-            .child(text(label).text_size(13.))
-            .on_click(with!([app] move || app.kept(app.preferences.wait_before_sending(seconds))))
+        one_of(
+            label,
+            with!([preferences] move || preferences.send_delay.get() == seconds),
+            with!([app] move || app.kept(app.preferences.wait_before_sending(seconds))),
+        )
     };
+    let period = |period: Period| {
+        one_of(
+            period.name().to_owned(),
+            with!([preferences] move || preferences.period.get() == period),
+            with!([app] move || app.receive_since(period)),
+        )
+    };
+    let periods = row().gap(2.).mr(-10.).children(Period::ALL.map(period));
     let delays = row().gap(2.).mr(-10.).children(DELAYS.map(delay));
     let images = toggle(
         "Toujours afficher les images d'internet",
@@ -240,6 +258,12 @@ fn general(app: &App) -> View {
             "Un clic sur une adresse, dans ton navigateur, ouvre un nouveau mail ici. Windows te demande de choisir Mail.",
             default,
         ))
+        .child(setting(
+            symbol(Icon::History),
+            "Recevoir les mails depuis",
+            "Les récents arrivent d'abord. Réduire retire les anciens de ce PC, jamais de ta boîte mail.",
+            periods,
+        ))
         .child(setting(symbol(Icon::Undo), "Annuler un envoi", "Le temps que tu as pour reprendre un mail après l'avoir envoyé.", delays))
         .child(setting(
             symbol(Icon::Image),
@@ -271,7 +295,13 @@ fn accounts(app: &App, leaving: &Signal<Option<u32>>) -> View {
 
 fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<u32>>) -> View {
     let number = line.number;
-    let state = with!([line] move || state_name(&line.link.get(), line.waiting.get()));
+    let state = with!([line] move || {
+        let state = state_name(&line.link.get(), line.waiting.get());
+        match line.since.get() {
+            Some(since) => format!("{state}, mails reçus depuis {}, les plus anciens arrivent", clock::month(since)),
+            None => state,
+        }
+    });
     // Only when the mailbox refuses: Google takes a password back when the
     // one of the account changes, for one.
     let again = switch_or_none(

@@ -81,7 +81,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Google supprime les mots de passe d'application quand celui du compte change : il faut alors en créer un autre. Il n'en propose pas aux comptes en Protection Avancée, ni à ceux dont la validation en deux étapes n'a que des clés de sécurité (<https://support.google.com/accounts/answer/185833>).
 - Neverest n'a le droit ni d'ajouter ni de supprimer (`item.create` et `item.delete` à `false`). Un déplacement attend dans `deplacements.json`, puis Himalaya le demande à Gmail en une seule commande (`UID MOVE`) avant chaque réception : le mail reste le même. Ne pas revenir à la file de Neverest pour Gmail.
 - Tout est reçu, libellés compris, sauf ce qui répète le reste (« Tous les messages », « Suivis », « Important ») et les brouillons. Ces exceptions (`left_out` dans `compte.json`) sont apprises à la connexion, car leurs noms suivent la langue du compte. Un compte connecté avant les libellés, ou dont la langue change, les réapprend tout seul à la réception suivante (`Store::learn_labels`).
-- Les mails des 90 derniers jours sont reçus (`SINCE`). Gmail n'a pas d'archives : l'appli crée un libellé « Archive » et y range.
+- Gmail n'a pas d'archives : l'appli crée un libellé « Archive » et y range.
 - Un mail envoyé ne quitte « Envoyés » que pour la corbeille.
 
 ## Outlook
@@ -91,7 +91,16 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - IMAP peut être coupé dans les réglages d'outlook.com : le message d'erreur dit où l'activer.
 - L'adresse est demandée avant : Microsoft ne la donne pas avec cet accès.
 - Microsoft range lui-même une copie des envois (`files_sent`). Il n'a pas d'adresse pour rendre l'accès : se déconnecter efface le jeton du PC, et l'autorisation se retire dans le compte Microsoft.
-- Les mails des 90 derniers jours sont reçus, de tous les dossiers.
+- Les mails de tous les dossiers sont reçus, sur la période choisie.
+
+## La période des mails
+
+- Réglages, Général, « Recevoir les mails depuis » : 1 mois, 3 mois (au départ), 6 mois, 1 an, 3 ans ou Toujours. Un seul choix pour tous les comptes, dans `periode.txt` ; où en est chaque compte est dans son `periode.json`. Tout est dans `mail-store/src/period.rs`.
+- Les récents d'abord, puis les anciens par étapes, plus longues ou plus courtes selon le temps qu'elles prennent. Un envoi passe entre deux étapes. Si une étape échoue, les nouveaux mails repassent avant, puis une étape plus courte est essayée.
+- Chaque minute, seuls les 90 derniers jours sont regardés ; les plus anciens le sont toutes les heures : une lecture faite ailleurs sur un vieux mail se voit donc dans l'heure. Ce qui est fait ici part tout de suite, quel que soit l'âge du mail.
+- Gmail limite à 2 500 Mo par jour ce qu'une appli reçoit (<https://support.google.com/a/answer/1071518>) : l'appli prend au plus 1,1 Go d'anciens mails par jour et par compte, la suite le lendemain.
+- Réduire la période, ou un jour de plus, retire de ce PC les mails trop vieux (`PimdirStore::evict_before`). Rien n'est demandé au serveur, et rien n'est retiré tant qu'un changement attend de partir. L'allonger les fait revenir.
+- La recherche ne trouve que ce qui est sur ce PC. Les agents reçoivent `onlySince` quand tout n'y est pas.
 
 ## Reste à faire
 
@@ -102,7 +111,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 
 ## À savoir
 
-- `App::ask` fait le travail de la boîte sur un autre fil, dans l'ordre demandé. `App::exchange` attend le serveur sur un deuxième : chaque minute, après un changement, après un envoi et sur F5.
+- `App::ask` fait le travail de la boîte sur un autre fil, dans l'ordre demandé. `App::exchange` attend le serveur sur un deuxième : chaque minute (un peu moins souvent quand la réception est longue), après un changement, après un envoi et sur F5.
 - Un mail compte comme lu après 0,6 s : ceux que les flèches traversent restent non lus.
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
 - Un mail s'écrit dans la colonne de lecture (`screens/write.rs`). Ouvrir un autre mail pendant ce temps enregistre le brouillon.
@@ -122,7 +131,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 
 - `cargo test -p mail-app -p mail-data -p mail-store`, `cargo clippy -p mail-app -p mail-data -p mail-store --all-targets -- -D warnings`, `cargo fmt`.
 - Sous Linux sans écran : `libdbus-1-dev`, `xvfb`, `openbox`, `xdotool`, `libxkbcommon-x11-0`. Lancer dans `dbus-run-session` avec `ZGX_RENDERER=gpu`.
-- Sans vrai compte : `node outils/faux-google/serveur.mjs <dossier>` (adresse et mot de passe en tête du fichier), et ouvrir l'appli avec `MAIL_GOOGLE=<dossier>`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger).
+- Sans vrai compte : `node outils/faux-google/serveur.mjs <dossier>` (adresse et mot de passe en tête du fichier), et ouvrir l'appli avec `MAIL_GOOGLE=<dossier>`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger). `BEAUCOUP=50000` donne au faux Gmail dix ans de mails.
 - Les deux faux services peuvent tourner ensemble, pour essayer deux comptes. Leur `moi@boite.example` est la même adresse : prendre `pro@boite.example` pour Outlook.
 - Pour Outlook : `node outils/faux-microsoft/serveur.mjs <dossier> <greenmail.jar>`, puis `MAIL_MICROSOFT=<dossier>`. `moi@boite.example` et `pro@` marchent, `neuf@` ne peut pas envoyer, `ferme@` a IMAP coupé.
 - Workflow **Boite** : `mail-store` sous Windows, sur un faux serveur, sur les faux Gmail et Microsoft, puis sur l'adresse AgentMail d'essai.

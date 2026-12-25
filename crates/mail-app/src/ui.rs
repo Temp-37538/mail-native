@@ -51,7 +51,7 @@ macro_rules! icons {
 }
 
 icons! {
-    Agents = "sparkles", Image = "image", Power = "power", Window = "app-window",
+    Agents = "sparkles", History = "history", Image = "image", Power = "power", Window = "app-window",
     Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
     Done = "circle-check", Down = "chevron-down", Download = "download",
     Draft = "file-pen-line", Failed = "octagon-x", Folder = "folder", Forward = "forward", Inbox = "inbox",

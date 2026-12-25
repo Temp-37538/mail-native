@@ -13,6 +13,7 @@ mod moves;
 mod ortie;
 mod page;
 mod parts;
+pub mod period;
 mod previews;
 pub mod rights;
 mod store;
@@ -21,6 +22,7 @@ pub mod vault;
 
 pub use account::Account;
 pub use homes::Homes;
+pub use period::Period;
 pub use rights::{Right, Rights};
 pub use store::Store;
 pub use tools::Tools;
