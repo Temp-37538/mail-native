@@ -15,6 +15,16 @@ const PACKED: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/outils.rs")
 /// The programs, ready to run. An executable built without them, by a
 /// developer, looks for them in the folder `MAIL_OUTILS`.
 pub fn tools(data: &Path) -> Result<Tools, String> {
+    let tools = tools_beside(data)?;
+    if let ([_, ..], Some(home)) = (PACKED, tools.himalaya.parent()) {
+        remove_others(home);
+    }
+    Ok(tools)
+}
+
+/// The same for an agent, which may be on another version than the window: it
+/// leaves the programs of the window alone.
+pub fn tools_beside(data: &Path) -> Result<Tools, String> {
     let folder = match PACKED {
         [] => env::var_os("MAIL_OUTILS").map(PathBuf::from).ok_or("Cette version a été construite sans ses outils.")?,
         packed => unpack(packed, &data.join("outils"))
@@ -44,7 +54,7 @@ fn ending(packed: &[u8]) -> io::Result<(u32, u32)> {
 }
 
 /// Puts the files in a folder named after their checksums, unless they are
-/// already there, and removes the other versions.
+/// already there.
 fn unpack(packed: &[(&str, &[u8])], folder: &Path) -> io::Result<PathBuf> {
     let mut version = 0u64;
     for (_, bytes) in packed {
@@ -68,11 +78,16 @@ fn unpack(packed: &[(&str, &[u8])], folder: &Path) -> io::Result<PathBuf> {
             return Err(error);
         }
     }
-    for other in fs::read_dir(folder)?.flatten().filter(|other| *other.file_name() != *version) {
+    Ok(home)
+}
+
+/// Removes the versions beside this one.
+fn remove_others(home: &Path) {
+    let others = home.parent().and_then(|folder| fs::read_dir(folder).ok());
+    for other in others.into_iter().flatten().flatten().filter(|other| other.path() != home) {
         // Still in use by an older version left open: the next one removes it.
         let _ = fs::remove_dir_all(other.path());
     }
-    Ok(home)
 }
 
 fn write(packed: &[u8], file: &Path) -> io::Result<()> {
@@ -111,7 +126,9 @@ mod tests {
 
         let second = unpack(&[("a", &one), ("b", &other)], &folder).unwrap();
         assert_eq!(fs::read(second.join("b")).unwrap(), b"trois");
-        assert!(!first.exists());
+        assert!(first.exists());
+        remove_others(&second);
+        assert!(!first.exists() && second.exists());
 
         let mut damaged = pack(b"quatre");
         damaged[12] ^= 0xff;

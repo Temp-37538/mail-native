@@ -46,6 +46,11 @@ impl Homes {
         homes.find(|home| !home.data.join(FILE).exists()).expect("numbers have no end")
     }
 
+    /// What Himalaya reads for the agents.
+    pub fn agents_config(&self) -> PathBuf {
+        self.data.join(AGENTS)
+    }
+
     /// Tells agents of the accounts there are now. It names no secret.
     pub fn write_agents(&self) -> Result<(), Error> {
         let mut text = String::new();
@@ -57,7 +62,7 @@ impl Homes {
                 quoted(home.store().to_string_lossy()),
             );
         }
-        Ok(fs::write(self.data.join(AGENTS), text)?)
+        Ok(fs::write(self.agents_config(), text)?)
     }
 }
 

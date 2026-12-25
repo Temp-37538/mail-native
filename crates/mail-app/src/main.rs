@@ -55,6 +55,17 @@ fn main() -> ExitCode {
             None => ExitCode::FAILURE,
         };
     }
+    // Started by the program of an AI agent, which talks to it: no window.
+    if arguments == ["agents"] {
+        let homes = || {
+            let data = data_folder().ok_or("The folder of the app was not found.")?;
+            Ok(Homes { tools: carried::tools_beside(&data)?, data })
+        };
+        return match mail_store::agents::serve(homes, std::io::stdin().lock(), std::io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     // No console on Windows: an error at start is written to a file.
     if let Err(error) = run() {
         eprintln!("{error}");

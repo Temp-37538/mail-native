@@ -9,6 +9,7 @@
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
 use mail_data::{Accounts, Change, Draft, Error, Mailbox, Place, Query, Role, Summary};
 use mail_store::{Account, Home, Homes, Store, Tools};
+use serde_json::{Value, json};
 use std::{
     env::{consts::EXE_SUFFIX, temp_dir, var},
     fs,
@@ -459,6 +460,40 @@ fn two_accounts_live_side_by_side() {
         assert!(read.status.success() && !read.stdout.is_empty(), "{}", String::from_utf8_lossy(&read.stderr));
     }
 
+    // And through the app, all at once, receiving by themselves what is new.
+    fs::remove_file(data.join("recu.txt")).unwrap();
+    let ask = |name: &str, arguments: Value| {
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}});
+        let mut output = Vec::new();
+        mail_store::agents::serve(|| Ok(homes.clone()), format!("{call}\n").as_bytes(), &mut output).unwrap();
+        let answer: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        serde_json::from_str::<Value>(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let found = ask("mail_search", json!({"query": "bonjour"}));
+    for (at, address) in [outlook, gmail].into_iter().enumerate() {
+        let account = &found["accounts"][at];
+        assert_eq!(account["account"], address);
+        let hit = &account["hits"][0];
+        let wanted = json!({"account": address, "mailbox": hit["mailboxes"][0], "message-id": hit["id"]});
+        assert_eq!(ask("message_read", wanted)["subject"], hit["subject"]);
+    }
+    assert!(data.join("recu.txt").exists(), "l'agent reçoit quand la fenêtre ne le fait pas");
+
+    // A mail that another program sends waits for the person, as a draft.
+    let queued = Command::new(&homes.tools.himalaya)
+        .args(["message", "compose", "--to", "a@b.example", "--subject", "Sans accord", "--body", "Voici", "--send"])
+        .args(["--save", "sent", "-a", gmail, "-c"])
+        .arg(homes.agents_config())
+        .status()
+        .unwrap();
+    assert!(queued.success());
+    exchange();
+    assert!(list(Some(2), Role::Sent).iter().all(|mail| mail.subject != "Sans accord"));
+    let draft = list(Some(2), Role::Drafts).into_iter().find(|mail| mail.subject == "Sans accord").expect("a draft");
+    assert_eq!((&*draft.to, &*draft.preview), ("a@b.example", "Voici"));
+
     // One leaves, the other keeps all it had.
     let kept = list(Some(2), Role::Inbox).len();
     accounts.save_draft(None, 2, Draft { subject: "Gardé".into(), ..Draft::default() }).unwrap();
@@ -476,7 +511,7 @@ fn two_accounts_live_side_by_side() {
         blocked: Arc::default(),
     };
     assert_eq!(again.list(&query(Role::Inbox)).unwrap().len(), kept);
-    assert_eq!(again.list(&query(Role::Drafts)).unwrap()[0].subject, "Gardé");
+    assert!(again.list(&query(Role::Drafts)).unwrap().iter().any(|draft| draft.subject == "Gardé"));
     again.forget().unwrap();
     drop(again);
     fs::remove_dir_all(data).unwrap();

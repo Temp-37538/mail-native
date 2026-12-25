@@ -20,6 +20,24 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - Une réponse part toujours de l'adresse qui a le mail. Un nouveau mail, un transfert ou un brouillon peut changer d'adresse.
 - Agents : `himalaya-comptes.toml` donne tous les comptes, chacun sous son adresse (`-a adresse`). `himalaya.toml` ne donne que le premier.
 
+## Les agents IA
+
+`Mail.exe agents` est un serveur MCP, sans fenêtre, que le programme de l'agent lance lui-même. Pour Claude Code, une seule fois, dans PowerShell (avec le vrai chemin de l'exe) :
+
+```
+claude mcp add --scope user mail "$env:USERPROFILE\Downloads\Mail.exe" agents
+```
+
+Ensuite, demander à Claude Code : « Cherche dans mes mails quand arrive ma lampe. »
+
+- Le code est dans `mail-store/src/agents.rs`. Himalaya répond (`himalaya mcp`, lancé pour une seule question) ; l'appli ajoute tous les comptes à la fois et la recherche dans tous les dossiers (`mail_search`, sur `himalaya pimdir search`).
+- Lecture seule : sept outils, dans une liste fermée. Himalaya est lancé sans `--allow-write` ni `--allow-send`, et refuse donc aussi.
+- Fenêtre fermée depuis plus de 3 minutes, l'agent fait recevoir les nouveaux mails par Neverest avant de lister ou de chercher. Pas s'il reste des actions en attente : Neverest les ferait partir, et c'est à la fenêtre de le faire. `recu.txt` porte l'heure de la dernière réception.
+- Un agent peut aussi appeler Himalaya directement et mettre un envoi en file : avant, la fenêtre le faisait partir à la réception suivante. `Store::hold_others` retire de la file tout ce que la fenêtre n'y a pas mis, et fait d'un envoi un brouillon (texte seul, sans pièce jointe). Reste un instant possible entre ce tri et Neverest, et un programme malveillant sur le PC peut se faire passer pour la fenêtre : la barrière vise un agent qui se trompe, pas un virus.
+- Un mail peut contenir des ordres pour l'agent, même en blanc sur blanc. Le serveur le rappelle à l'agent après chaque contenu, ce qui réduit le risque sans l'annuler. Le vrai danger vient des autres outils de l'agent (envoyer, publier) : lui laisser demander l'accord pour ceux-là.
+- Les mails lus par l'agent partent chez le fournisseur de son modèle.
+- Remplacer `Mail.exe` demande de fermer d'abord le programme de l'agent, qui l'utilise.
+
 ## La barre de gauche
 
 - Le modèle est Spark, sur une capture du propriétaire. **N'ajouter aucune catégorie sans le lui dire avant.** Il a écarté « Activité de l'agent », « Agents IA » et « Liens partagés ».

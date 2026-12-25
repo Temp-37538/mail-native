@@ -2,6 +2,7 @@
 //! fenêtre la lit avec `io-pimdir` et y met ses actions en file, comme le font
 //! Himalaya et les agents. Rien ici ne parle à un serveur directement.
 mod account;
+pub mod agents;
 mod drafts;
 mod google;
 mod homes;
@@ -9,12 +10,14 @@ mod microsoft;
 mod moves;
 mod ortie;
 mod previews;
+pub mod rights;
 mod store;
 mod tools;
 pub mod vault;
 
 pub use account::Account;
 pub use homes::Homes;
+pub use rights::{Right, Rights};
 pub use store::Store;
 pub use tools::Tools;
 
