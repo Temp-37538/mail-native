@@ -55,6 +55,9 @@ fn head(original: bool, remote: bool) -> String {
     )
 }
 
+/// How long Windows takes to show again a page that was out of sight.
+const BACK_IN: Duration = Duration::from_millis(100);
+
 /// What the page may do: no program, no form, no window, no other document,
 /// and no request but for its images, from the internet only when `remote`.
 fn lock(remote: bool) -> String {
@@ -177,6 +180,9 @@ pub struct Sheet {
     /// Nothing can be shown here: the text is.
     pub broken: Signal<bool>,
     still: Signal<Still>,
+    /// Whether the page itself is out of sight, for its image to be blurred:
+    /// zgx draws what is over a page of WebView2 apart, and sharp.
+    aside: Signal<bool>,
     began: Rc<Cell<Option<std::time::Instant>>>,
     _heard: WebViewSubscription,
 }
@@ -241,6 +247,7 @@ impl Sheet {
             original: runtime.signal(false),
             broken,
             still: runtime.signal(Still::Live),
+            aside: runtime.signal(false),
             began,
             _heard: heard,
         }
@@ -310,17 +317,32 @@ impl Sheet {
 
     /// Has the image of the page show in its place, while `needed` holds.
     pub fn freeze(&self, needed: impl Fn() -> bool + 'static) {
-        let still = self.still.clone();
+        let (still, aside) = (self.still.clone(), self.aside.clone());
         self.web.snapshot(SnapshotArea::Visible, move |image| {
             // It takes a moment: the settings may be closed already.
             if needed() {
+                if let Err(error) = &image {
+                    eprintln!("{error}");
+                }
                 still.set(image.map_or(Still::Hidden, Still::Image));
+                aside.set(true);
             }
         });
     }
 
+    /// The page comes back under its image, which then goes.
     pub fn thaw(&self) {
-        self.still.set(Still::Live);
+        if !self.aside.set(false) {
+            self.still.set(Still::Live);
+            return;
+        }
+        let (still, aside) = (self.still.clone(), self.aside.clone());
+        self.tasks.spawn(async move {
+            zgx::timer::sleep(BACK_IN).await;
+            if !aside.with_untracked(|aside| *aside) {
+                still.set(Still::Live);
+            }
+        });
     }
 
     pub fn view(&self) -> View {
@@ -343,7 +365,12 @@ impl Sheet {
             },
         );
         let still = still.w_full().h_full().pointer_events(false);
-        overlay().child(web_view(&self.web).w_full().h_full()).child(cover).child(still)
+        let aside = self.aside.clone();
+        let page = web_view(&self.web)
+            .w_full()
+            .h_full()
+            .reactive_style(move || Styles::new().opacity(if aside.get() { 0. } else { 1. }));
+        overlay().child(page).child(cover).child(still)
     }
 
     /// Where the link under the pointer leads.
