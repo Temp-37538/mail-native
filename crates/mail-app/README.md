@@ -49,6 +49,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Arrière-plan, coupé au départ : l'appli démarre avec Windows, cachée (`--arriere-plan`), et fermer la fenêtre la cache. La relancer la fait revenir, « Quitter » l'arrête.
 - Annuler un envoi, 5 secondes au départ : le mail reste un brouillon pendant ce temps (`App::hold`), donc rien ne se perd si l'appli s'arrête.
 - Le registre n'est touché que par `native.rs`, sous `HKCU`.
+- « Tout effacer de ce PC » (Général) retire les comptes et leurs accès (tout ce que l'appli a dans le coffre), le dossier de l'appli, le skill de Claude Code, le démarrage avec Windows et l'inscription comme client mail. Rien n'est envoyé aux serveurs : un mail qui attendait ne part pas, ce que la question dit avant. Ce que la fenêtre tient jusqu'à sa fermeture (pages de WebView2, sa place à l'écran) part ensuite, par un dernier processus `Mail.exe effacer` qui attend sa fin et ne touche à rien s'il reste un compte. Il reste l'exe, à supprimer à la main, et le cache de polices de zgx, sans rien de personnel. Le mot de passe d'application Google et l'autorisation Microsoft se retirent sur leurs sites. Essayé par `interface.yml` sur le faux Gmail.
 
 ## La barre de gauche
 

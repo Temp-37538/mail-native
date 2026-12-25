@@ -101,6 +101,15 @@ pub struct Exits {
     /// These are about the account of a number.
     pub sign_in: Rc<dyn Fn(u32)>,
     pub leave: Rc<dyn Fn(u32)>,
+    /// Takes everything off this computer.
+    pub erase: Rc<dyn Fn()>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnlyHere {
+    pub drafts: usize,
+    pub unsent: usize,
+    pub writing: bool,
 }
 
 /// An account, and where it is with its server.
@@ -569,6 +578,25 @@ impl App {
     pub fn leave(&self, account: u32) {
         self.step_out();
         (self.exits.leave)(account);
+    }
+
+    /// What erasing everything would lose: nowhere but here.
+    pub fn only_here(&self) -> OnlyHere {
+        let drafts = self.folders.with(|all| {
+            let folders = all.iter().flat_map(|(_, folders)| folders);
+            folders.filter(|folder| folder.role == Role::Drafts).map(|folder| folder.total).sum()
+        });
+        let waiting: usize = self.lines.iter().map(|line| line.waiting.get()).sum();
+        OnlyHere { drafts, unsent: waiting + self.sending.borrow().len(), writing: self.writing.with(Option::is_some) }
+    }
+
+    /// Takes everything off this computer. What waits does not leave.
+    pub fn erase(&self) {
+        self.settings.set(None);
+        self.sending.take();
+        self.leave_writing();
+        self.closed.set(true);
+        (self.exits.erase)();
     }
 
     /// Asks nothing more: another one takes its place.

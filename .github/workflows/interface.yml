@@ -69,68 +69,7 @@ jobs:
       - name: Open it, connect, read, write and take pictures
         shell: pwsh
         run: |
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          function Save-Screen($name) {
-            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
-            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
-            $picture.Save("$pwd/$name.png")
-          }
-          function Press($keys, $seconds) {
-            [System.Windows.Forms.SendKeys]::SendWait($keys)
-            Start-Sleep -Seconds $seconds
-          }
-          Add-Type -Namespace Win -Name Mouse -MemberDefinition @'
-          [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, int[] point);
-          [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
-          [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-          [DllImport("user32.dll")] public static extern void mouse_event(int what, int x, int y, int data, IntPtr extra);
-          '@
-          # Reste d'abord sur le bouton, comme une personne : l'info-bulle s'ouvre.
-          function Click-At($app, $x, $y, $seconds, $right) {
-            $point = [int[]]($x, $y)
-            [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
-            [Win.Mouse]::SetCursorPos($point[0] - 3, $point[1]) | Out-Null
-            Start-Sleep -Milliseconds 100
-            [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
-            Start-Sleep -Milliseconds 1200
-            [Win.Mouse]::mouse_event($(if ($right) { 8 } else { 2 }), 0, 0, 0, [IntPtr]::Zero)
-            Start-Sleep -Milliseconds 80
-            [Win.Mouse]::mouse_event($(if ($right) { 16 } else { 4 }), 0, 0, 0, [IntPtr]::Zero)
-            Start-Sleep -Seconds $seconds
-          }
-          # La couleur d'un point de la fenetre.
-          function Get-Color($x, $y) {
-            $point = [int[]]($x, $y)
-            [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
-            $picture = New-Object System.Drawing.Bitmap 1, 1
-            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($point[0], $point[1], 0, 0, $picture.Size)
-            $picture.GetPixel(0, 0)
-          }
-          function Test-Alive($app) {
-            $app.Refresh()
-            $reason = "$env:LOCALAPPDATA/mail-native/erreur.txt"
-            if (Test-Path $reason) { Get-Content $reason }
-            if ($app.HasExited) { Write-Error "Ferme avec le code $($app.ExitCode)"; exit 1 }
-          }
-          function Show-App($app) {
-            (New-Object -ComObject WScript.Shell).AppActivate($app.Id) | Out-Null
-            Start-Sleep -Seconds 1
-          }
-          function Open-App {
-            $app = Start-Process "out/Mail-$env:VERSION.exe" -PassThru
-            Start-Sleep -Seconds 12
-            Test-Alive $app
-            # Gardee : cachee, Windows en donnerait une autre, interne.
-            $script:window = $app.MainWindowHandle
-            Show-App $app
-            $app
-          }
-          function Close-App($app) {
-            Test-Alive $app
-            $app.CloseMainWindow() | Out-Null
-            if (-not $app.WaitForExit(5000)) { Write-Error "Ne se ferme pas"; exit 1 }
-          }
+          . ./outils/fenetre.ps1
           $env:MAIL_MESURE = "$env:RUNNER_TEMP/mesure.txt"
           $app = Open-App
           Save-Screen 1-connexion
@@ -191,10 +130,6 @@ jobs:
           $app = Open-App
           Save-Screen 8-reouverture
           # Garder en arriere-plan : fermer cache, un lien de mail fait revenir.
-          function Test-That($what, $ok) {
-            "$what : $ok"
-            if (-not $ok) { Save-Screen echec; Write-Error $what; exit 1 }
-          }
           function Test-Shown { [Win.Mouse]::IsWindowVisible($script:window) }
           $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
           Click-At $app 72 692 1
@@ -280,6 +215,51 @@ jobs:
           $found = & "out/Mail-$env:VERSION.exe" agents chercher "plans" | Out-String
           $found
           if (-not $found.Contains("Léa Fontanel")) { exit 1 }
+      # Le faux compte seulement : rien d'autre n'est sur cet ordinateur.
+      - name: Erase everything and look for what is left
+        shell: pwsh
+        run: |
+          . ./outils/fenetre.ps1
+          $data = "$env:LOCALAPPDATA/mail-native"
+          $skill = "$HOME/.claude/skills/mail-native/SKILL.md"
+          $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
+          function Get-Secrets { @(cmdkey /list | Select-String "mail-native/").Count }
+          function Get-Pages { @(Get-ChildItem "$env:LOCALAPPDATA/Mail*/WebView2*").Count }
+          $app = Open-App
+          Click-At $app 440 200 15
+          Press "c" 1
+          Press "lea@atelier.example" 1
+          Press "{ESC}" 3
+          Click-At $app 72 692 1
+          Click-At $app 130 153 1
+          Click-At $app 942 197 1
+          Click-At $app 130 188 1
+          Click-At $app 942 348 1
+          Test-That "Avant : dossier" (Test-Path "$data/compte.json")
+          Test-That "Avant : acces" ((Get-Secrets) -gt 0)
+          Test-That "Avant : skill" (Test-Path $skill)
+          Test-That "Avant : demarrage" ((Get-ItemProperty $run)."Mail Native")
+          Test-That "Avant : client mail" (Test-Path "HKCU:/Software/Clients/Mail/Mail Native")
+          Test-That "Avant : pages" ((Get-Pages) -gt 0)
+          Click-At $app 890 482 1
+          Save-Screen 30-tout-effacer
+          Click-At $app 331 280 15
+          Save-Screen 31-efface
+          Test-That "Dossier efface" (-not (Test-Path $data))
+          Test-That "Acces effaces" ((Get-Secrets) -eq 0)
+          Test-That "Skill efface" (-not (Test-Path $skill))
+          Test-That "Demarrage efface" (-not (Get-ItemProperty $run)."Mail Native")
+          Test-That "Client mail efface" (-not (Test-Path "HKCU:/Software/Clients/Mail/Mail Native"))
+          Test-That "Lien efface" (-not (Test-Path "HKCU:/Software/Classes/MailNative.mailto"))
+          Test-That "Liste effacee" (-not (Get-ItemProperty "HKCU:/Software/RegisteredApplications")."Mail Native")
+          Click-At $app 353 403 1
+          Test-That "Fermee" ($app.WaitForExit(5000))
+          foreach ($i in 1..30) { if (-not (Get-Process "Mail-*")) { break }; Start-Sleep -Seconds 1 }
+          "Fin du menage : $i s"
+          Test-That "Plus rien ne tourne" (-not (Get-Process "Mail-*"))
+          Test-That "Pages effacees" ((Get-Pages) -eq 0)
+          Test-That "Dossier non recree" (-not (Test-Path $data))
+          Test-That "Place de la fenetre effacee" (-not (Test-Path "HKCU:/Software/zgx/Mail-$env:VERSION"))
       # Un mail piege, pose tel quel sur la page : le verrou seul doit le tenir.
       - run: cargo run --release --locked -p mail-app --example verrou
         if: ${{ !cancelled() }}
@@ -303,12 +283,16 @@ jobs:
       ZGX_RENDERER: gpu
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: recu
+          merge-multiple: true
       - shell: bash
         run: |
           choco install ffmpeg -y --no-progress | tail -2
           gh release download essai -p Mail-essai.exe
-          gh run download ${{ github.run_id }} -n Mail-0.1.${{ github.run_number }}.exe || true
-          mv Mail-0.1.*.exe Mail-neuf.exe || find . -name 'Mail-0.1*' 
+          find recu -name '*.exe' -exec cp {} Mail-neuf.exe \;
+          cp $(find recu -name '20-mail-html.png' -o -name 'echec.png' -o -name '31-efface.png' -o -name '30-tout-effacer.png') . || true
           ls -la *.exe
           node outils/faux-google/serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
           for _ in $(seq 60); do grep -q "Gmail pr" google.log && break; sleep 1; done
@@ -342,18 +326,20 @@ jobs:
           Click 440 280 20000
           $film = Start-Process ffmpeg -PassThru -NoNewWindow -ArgumentList "-loglevel error -y -f gdigrab -framerate 30 -offset_x 484 -offset_y 120 -video_size 540x600 -i desktop -t 18 -c:v libx264 -preset ultrafast -qp 0 $exe.mkv"
           Start-Sleep 2
-          Click 800 154 1200; Click 800 154 1000; Click 800 154 1500
+          $x = if ($exe -eq 'neuf') { 838 } else { 800 }; Click $x 154 1200; Click $x 154 1000; Click $x 154 1500
           Move-To 850 660; Start-Sleep 1; Move-To 500 400; Start-Sleep 1
           Press "e" 1500
           $film.WaitForExit()
           $app.Kill(); Start-Sleep 2
           }
       - shell: bash
+        if: always()
         run: |
           for e in essai neuf; do
             ffmpeg -loglevel error -i $e.mkv -vf "mpdecimate=hi=128:lo=64:frac=0.003,crop=400:330:140:270,scale=240:-1,tile=8x9:padding=2:color=blue" -fps_mode vfr -frames:v 3 -q:v 6 $e%d.jpg || true
             ffmpeg -loglevel error -ss 5 -i $e.mkv -frames:v 1 -q:v 6 $e-tout.jpg || true
           done
+          for p in *.png; do ffmpeg -loglevel error -i $p -q:v 5 ${p%.png}.jpg; done
           ls -la *.jpg
           for f in *.jpg; do base64 -w 3000 $f | sed "s/^/IMG:${f%.jpg}:/"; done
 
