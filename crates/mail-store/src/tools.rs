@@ -55,6 +55,13 @@ impl Answer {
         accounts.flat_map(|account| account["report"]["absences"].as_array().cloned().unwrap_or_default()).collect()
     }
 
+    /// The bytes of the mails that came.
+    pub fn downloaded(&self) -> u64 {
+        let accounts = self.json["accounts"].as_array().into_iter().flatten();
+        let sources = accounts.flat_map(|account| account["report"]["downloaded"].as_array().into_iter().flatten());
+        sources.filter_map(|source| source["bytes"].as_u64()).sum()
+    }
+
     /// What an exchange that went well could not bring to the server, without
     /// the names of the messages. Empty when all of it got there.
     pub fn held(&self) -> Vec<String> {

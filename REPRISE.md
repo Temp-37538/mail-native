@@ -27,6 +27,10 @@
 
 - Affichés dans WebView2, verrouillés, images d'internet sur demande. Pièces jointes à voir, ouvrir et enregistrer. Sur fond noir, avec un bouton pour revoir l'original. À confirmer par le propriétaire sur ses vrais mails. Voir `crates/mail-app/README.md`.
 
+## Période des mails
+
+- Un réglage remplace les 90 jours, jusqu'à « Toujours ». Essayé sur les faux Gmail et Outlook, et avec 50 000 mails sur dix ans : dix ans arrivent en 6 minutes environ et prennent 1 Go (mails légers, serveur sur la même machine), la liste et la lecture restent à 50 ms environ, 0,5 s au pire pendant une réception. Réduire ne supprime rien sur le serveur (vérifié dans le journal des faux serveurs). À confirmer par le propriétaire sur ses vraies boîtes, surtout la durée. Voir `crates/mail-app/README.md`.
+
 ## Agents IA
 
 - `Mail.exe agents` (commandes et skill, ou MCP) donne les mails de tous les comptes à un agent, fenêtre ouverte ou fermée. Essayé sur les faux Gmail et Outlook. Voir `crates/mail-app/README.md`.

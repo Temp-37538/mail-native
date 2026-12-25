@@ -255,7 +255,7 @@ La fin de la réponse dit de quand date la dernière réception. Si de nouveaux 
 
 Une requête : des mots, tous exigés ; `"une phrase"` ; `debut*` ; `from:`, `to:`, `subject:`, `is:unread`, `has:attachment`, `date:2026-01..2026-03`, `or`, `not`. Si elle commence par un tiret, mettre `--` devant.
 
-Seuls les mails récents sont sur le PC, environ 90 jours : le dire quand rien n'est trouvé.
+Seuls les mails d'une période que l'utilisateur a choisie sont sur le PC. `onlySince` dit depuis quand (`null` : tous) : le dire quand rien n'est trouvé. Il peut l'allonger dans les réglages de l'appli, « Recevoir les mails depuis ».
 
 ## Les règles
 

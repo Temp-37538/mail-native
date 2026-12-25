@@ -8,7 +8,8 @@
 //
 // Usage : node serveur.mjs <dossier>, puis MAIL_GOOGLE=<dossier> pour l'appli.
 // Adresse moi@boite.example, mot de passe « abcd efgh ijkl mnop ». Il faut
-// openssl. BAVARD=1 montre les commandes reçues.
+// openssl. BAVARD=1 montre les commandes reçues. BEAUCOUP=50000 ajoute autant
+// de vieux mails, un toutes les 105 minutes (50 000 font dix ans).
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -38,6 +39,7 @@ const uses = new Map([
 /// { raw, id, date, labels: Set, flags: Set, uids: Map(dossier -> uid) }
 let mails = [];
 const next = new Map(); // dossier -> prochain uid
+const lists = new Map(); // dossier -> ses mails dans l'ordre, et la place de chacun
 
 /// Les dossiers où un mail se voit.
 const places = ({ labels, flags }) => {
@@ -47,22 +49,33 @@ const places = ({ labels, flags }) => {
 };
 const settle = (mail) => {
   const now = new Set(places(mail));
-  for (const name of mail.uids.keys()) if (!now.has(name)) mail.uids.delete(name);
+  for (const name of mail.uids.keys()) if (!now.has(name)) (mail.uids.delete(name), lists.delete(name));
   for (const name of now) {
     if (mail.uids.has(name)) continue;
     const uid = next.get(name) ?? 1;
     mail.uids.set(name, uid);
+    lists.delete(name);
     next.set(name, uid + 1);
   }
 };
 const header = (raw, name) =>
-  new RegExp(`^${name}:[ \\t]*((?:.*(?:\\r\\n[ \\t])?)*)`, "im").exec(raw.toString("latin1").split("\r\n\r\n")[0])?.[1].trim();
+  new RegExp(`^${name}:[ \\t]*((?:.*(?:\\r\\n[ \\t])?)*)`, "im").exec(raw.toString("latin1", 0, (raw.indexOf("\r\n\r\n") + 1 || raw.length + 1) - 1))?.[1].trim();
+const ordered = (name) => {
+  if (!lists.has(name)) {
+    const all = mails.filter((mail) => mail.uids.has(name)).sort((a, b) => a.uids.get(name) - b.uids.get(name));
+    lists.set(name, { all, at: new Map(all.map((mail, at) => [mail, at + 1])) });
+  }
+  return lists.get(name);
+};
+const ids = new Map(); // Message-ID -> mail
 /// Range un mail. Celui que Gmail a déjà reste le même, corbeille comprise.
 const store = (raw, labels, flags) => {
   const id = header(raw, "Message-ID");
-  let mail = mails.find((known) => id && known.id === id);
+  let mail = id && ids.get(id);
+  if (mail && !mails.includes(mail)) mail = undefined;
   if (mail) for (const label of labels) mail.labels.add(label);
   else mails.push((mail = { raw, id, date: new Date(header(raw, "Date")), labels: new Set(labels), flags: new Set(flags), uids: new Map() }));
+  if (id) ids.set(id, mail);
   settle(mail);
   return mail;
 };
@@ -76,6 +89,7 @@ const erase = (mail, from) => {
     mails = mails.filter((other) => other !== mail);
     console.log(`Perdu pour de bon : ${mail.id}`);
     mail.labels.clear();
+    for (const name of mail.uids.keys()) lists.delete(name);
     return mail.uids.clear();
   }
   // Rien n'enlève un mail des envoyés ni de « Tous les messages ».
@@ -151,16 +165,32 @@ const quoted = (name) => `"${name.replace(/["\\]/g, "\\$&")}"`;
 const imap = (socket) => {
   let [entered, selected, waiting] = [false, undefined, undefined];
   const say = (text) => socket.write(`${text}\r\n`);
-  const listed = () =>
-    mails.filter((mail) => mail.uids.has(selected)).sort((a, b) => a.uids.get(selected) - b.uids.get(selected));
+  const listed = () => ordered(selected).all;
   const among = (set) => {
     const all = listed();
-    const top = all.at(-1)?.uids.get(selected) ?? 0;
-    const ranges = set.split(",").map((range) => range.split(":").map((end) => (end === "*" ? top : Number(end))));
-    return all.filter((mail) => {
-      const uid = mail.uids.get(selected);
-      return ranges.some(([one, other = one]) => uid >= Math.min(one, other) && uid <= Math.max(one, other));
-    });
+    const uid = (mail) => mail.uids.get(selected);
+    const top = all.length ? uid(all.at(-1)) : 0;
+    // Le premier mail à partir de ce numéro : ils sont dans l'ordre.
+    const from = (wanted) => {
+      let [low, high] = [0, all.length];
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (uid(all[middle]) < wanted) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    const chosen = new Set();
+    for (const range of set.split(",")) {
+      const [one, other = one] = range.split(":").map((end) => (end === "*" ? top : Number(end)));
+      for (let at = from(Math.min(one, other)); at < all.length && uid(all[at]) <= Math.max(one, other); at++) chosen.add(all[at]);
+    }
+    return [...chosen].sort((a, b) => uid(a) - uid(b));
+  };
+  let asked = {}; // la dernière recherche par numéros, la même pour chaque mail
+  const isAmong = (set, mail) => {
+    if (asked.set !== set || asked.all !== listed()) asked = { set, all: listed(), mails: new Set(among(set)) };
+    return asked.mails.has(mail);
   };
   const matches = (mail, keys) => {
     const text = (value) => value.toString().toLowerCase();
@@ -172,7 +202,7 @@ const imap = (socket) => {
         case "ALL": return true;
         case "NOT": return !one();
         case "OR": { const [a, b] = [one(), one()]; return a || b; }
-        case "UID": return among(keys.shift()).includes(mail);
+        case "UID": return isAmong(keys.shift(), mail);
         case "SENTSINCE": case "SINCE": return mail.date >= day(keys.shift());
         case "SENTBEFORE": case "BEFORE": return mail.date < day(keys.shift());
         case "HEADER": {
@@ -200,12 +230,12 @@ const imap = (socket) => {
         parts.push(Buffer.concat([Buffer.from(`BODY[${body[2]}] {${text.length}}\r\n`), text]));
       } else throw new Error(`FETCH ${item}`);
     }
-    const number = listed().indexOf(mail) + 1;
+    const number = (ordered(selected).at.get(mail) ?? 0);
     socket.write(Buffer.concat([Buffer.from(`* ${number} FETCH (`), ...parts.flatMap((part, at) => (at ? [Buffer.from(" "), part] : [part])), Buffer.from(")\r\n")]));
   };
   const gone = (chosen, act) => {
     for (const mail of chosen) {
-      const number = listed().indexOf(mail) + 1;
+      const number = (ordered(selected).at.get(mail) ?? 0);
       act(mail);
       if (!mail.uids.has(selected)) say(`* ${number} EXPUNGE`);
     }
@@ -217,7 +247,7 @@ const imap = (socket) => {
     const from = selected;
     const lines = [];
     for (const mail of chosen) {
-      const number = listed().indexOf(mail) + 1;
+      const number = (ordered(selected).at.get(mail) ?? 0);
       act(mail);
       if (!mail.uids.has(from)) lines.push(`* ${number} EXPUNGE`);
     }
@@ -381,6 +411,26 @@ const fill = (id, name, address, subject, ago, labels, flags, body) =>
     `Message-ID: <${id}@boite.example>`, "MIME-Version: 1.0", body,
   ].join("\r\n")), labels, flags);
 const DAY = 24 * 60;
+
+// Beaucoup de vieux mails, les plus anciens d'abord, comme leurs numéros.
+const WORDS = Array.from({ length: 4000 }, (_, at) => {
+  let [word, rest] = ["", at * 7919 + 13];
+  for (; rest > 0; rest = Math.floor(rest / 90)) word += "bcdfglmnprstvz"[rest % 14] + "aeiou"[rest % 5];
+  return word;
+});
+let seed = 1;
+const draw = (most) => ((seed = (seed * 48271) % 2147483647), seed % most);
+const phrase = (count) => Array.from({ length: count }, () => WORDS[Math.floor((draw(4000) * draw(4000)) / 4000)]).join(" ");
+for (let left = Number(process.env.BEAUCOUP ?? 0); left > 0; left--) {
+  const who = draw(900);
+  const words = `${phrase(40 + draw(250))} repère${left}`;
+  const style = `<td style="padding:${draw(40)}px;font-family:Arial,sans-serif;color:#${draw(16777216).toString(16)}">`;
+  const body = draw(3)
+    ? part("text/html", `<html><body><table>${words.split(" ").map((word) => `<tr>${style}${word}</td></tr>`).join("\n")}</table></body></html>`)
+    : text(words);
+  const labels = [draw(5) ? "INBOX" : SENT, ...(draw(8) ? [] : ["Maison"])];
+  fill(`v${left}`, `${WORDS[who]} ${WORDS[who + 900]}`, `${WORDS[who]}${who}@vieux.example`, phrase(3 + draw(6)), 5000 + left * 105, labels, draw(12) ? ["\\Seen"] : [], body);
+}
 fill("m0", "Vieux Club", "club@ancien.example", "Bien trop ancien", 200 * DAY, ["INBOX"], ["\\Seen"], text("Plus de 90 jours."));
 fill("m1", "Nora Petit", "nora@voisins.example", "Clés du local", 4300, ["INBOX"], [], text("Bonsoir,\n\nJ'ai laissé les clés du local chez le gardien. Tu peux passer les prendre avant 20 h.\n\nNora"));
 // En noir sur blanc, comme beaucoup de mails automatiques.

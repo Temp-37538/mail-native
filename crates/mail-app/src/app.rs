@@ -11,13 +11,14 @@ use mail_data::{
     Accounts, Before, Change, Draft, Error, Exchange, Folder, MailId, Message, Person, Place, Query, Role, Service,
     Summary, accounts::Look,
 };
+use mail_store::Period;
 use std::{
     cell::{Cell, RefCell},
     ops::Deref,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zgx::{
     background::BackgroundPool,
@@ -41,6 +42,10 @@ const READ_AFTER: Duration = Duration::from_millis(600);
 const TELL_AFTER: Duration = Duration::from_millis(1500);
 /// How often new mails are asked for.
 const ASK_EVERY: Duration = Duration::from_secs(60);
+/// An exchange that is long, over many mails, is not done again before this many
+/// times what it took, nor so late that agents would think the window closed.
+const REST: u32 = 9;
+const REST_MOST: Duration = Duration::from_secs(100);
 /// Why Microsoft takes no mail from here, for a recent account mostly.
 const BLOCKED: &str =
     "Microsoft n'autorise pas cette boîte à envoyer depuis une autre appli que la sienne. Envoie depuis outlook.com.";
@@ -136,6 +141,12 @@ pub struct Line {
     next: Cell<Option<bool>>,
     /// A change waits to be told to the server.
     telling: Cell<bool>,
+    /// Older mails are still to come: another exchange follows.
+    goes_on: Cell<bool>,
+    /// Since when the mails are here, while older ones are to come.
+    pub since: Signal<Option<i64>>,
+    /// When new mails are next asked for.
+    rests: Cell<Option<Instant>>,
 }
 
 /// The first letter of each address, else the next one no other has.
@@ -297,6 +308,9 @@ impl App {
                 blocked: Cell::new(false),
                 next: Cell::new(None),
                 telling: Cell::new(false),
+                goes_on: Cell::new(false),
+                since: r.signal(None),
+                rests: Cell::new(None),
             }))
         };
         let lines: std::io::Result<Vec<_>> = owners.into_iter().zip(marks).map(line).collect();
@@ -434,7 +448,11 @@ impl App {
         let app = self.clone();
         self.tasks.spawn(async move {
             while !app.closed.get() {
-                app.exchange(true);
+                for line in &app.lines {
+                    if line.rests.get().is_none_or(|end| end <= Instant::now()) {
+                        app.exchange_of(line, true);
+                    }
+                }
                 zgx::timer::sleep(ASK_EVERY).await;
             }
         });
@@ -457,15 +475,21 @@ impl App {
         if line.link.get_untracked() == Link::Starting {
             self.show_arrivals(line);
         }
-        let (number, line) = (line.number, line.clone());
+        let (number, line, start) = (line.number, line.clone(), Instant::now());
         self.ask_on(
             &line.clone().courier,
             move |accounts| accounts.of(number)?.exchange(whole),
             move |app, answer| {
                 line.exchanging.set(false);
+                let took = start.elapsed();
+                let long = answer.is_ok() && took * REST > ASK_EVERY;
+                line.rests.set(long.then(|| Instant::now() + (took * REST).min(REST_MOST)));
+                if whole {
+                    line.goes_on.set(answer.as_ref().is_ok_and(|exchange| exchange.goes_on));
+                }
                 app.exchanged(&line, answer, whole);
                 app.refresh();
-                if let Some(whole) = line.next.take() {
+                if let Some(whole) = line.next.take().or_else(|| line.goes_on.get().then_some(true)) {
                     app.exchange_of(&line, whole);
                 }
             },
@@ -501,9 +525,10 @@ impl App {
             true => Some(format!("{} : {about}", line.owner.address)),
             false => Some(about),
         };
-        let Exchange { sent, waiting, refused, held, blocked } = match answer {
+        let Exchange { sent, waiting, refused, held, blocked, .. } = match answer {
             Ok(exchange) => {
                 if whole {
+                    line.since.set(exchange.since);
                     line.link.set(Link::UpToDate(clock::now()));
                 }
                 exchange
@@ -709,6 +734,12 @@ impl App {
     /// Lists the mails of an address, those sent to it too.
     pub fn search_for(&self, address: &str) {
         self.query.set(address.to_owned());
+    }
+
+    /// Receives the mails of this period, and no older one.
+    pub fn receive_since(&self, period: Period) {
+        self.kept(self.preferences.receive_since(period));
+        self.exchange(true);
     }
 
     /// Says that a setting could not be kept.

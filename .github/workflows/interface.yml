@@ -127,7 +127,7 @@ jobs:
           Save-Screen 25-original
           Test-Page "Couleurs d'origine" { $args[0] -gt 180 }
           # Derriere les reglages, il se voit encore, sans ressortir.
-          Click-At $app 72 666 2
+          Click-At $app 72 692 2
           Save-Screen 26-reglages-sur-un-mail
           $color = Get-Color 1000 560
           "Derriere les reglages : $color"
@@ -178,7 +178,7 @@ jobs:
           $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
           Click-At $app 72 692 1
           Click-At $app 130 188 1
-          Click-At $app 942 348 1
+          Click-At $app 942 432 1
           Save-Screen 13-general
           Test-That "Demarre avec Windows" ((Get-ItemProperty $run)."Mail Native" -like "*--arriere-plan*")
           Press "{ESC}" 1
@@ -201,7 +201,7 @@ jobs:
           Test-That "Proposee comme client mail" ((Get-ItemProperty "HKCU:/Software/RegisteredApplications")."Mail Native")
           Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process
           Show-App $app
-          Click-At $app 942 414 1
+          Click-At $app 942 498 1
           Test-That "Quittee" ($app.WaitForExit(5000))
           Remove-ItemProperty $run "Mail Native"
           Remove-Item "$env:LOCALAPPDATA/mail-native/reglages.txt"
@@ -278,14 +278,14 @@ jobs:
           Click-At $app 130 153 1
           Click-At $app 942 197 1
           Click-At $app 130 188 1
-          Click-At $app 942 348 1
+          Click-At $app 942 432 1
           Test-That "Avant : dossier" (Test-Path "$data/compte.json")
           Test-That "Avant : acces" ((Get-Secrets) -gt 0)
           Test-That "Avant : skill" (Test-Path $skill)
           Test-That "Avant : demarrage" ((Get-ItemProperty $run)."Mail Native")
           Test-That "Avant : client mail" (Test-Path "HKCU:/Software/Clients/Mail/Mail Native")
           Test-That "Avant : pages" ((Get-Pages) -gt 0)
-          Click-At $app 890 482 1
+          Click-At $app 890 566 1
           Save-Screen 30-tout-effacer
           Click-At $app 331 280 15
           Save-Screen 31-efface

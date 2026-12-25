@@ -9,7 +9,7 @@
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
 use mail_data::{Accounts, Change, Draft, Error, Mailbox, Place, Query, Role, Summary};
 use mail_store::{
-    Account, Home, Homes, Right, Rights, Store, Tools,
+    Account, Home, Homes, Period, Right, Rights, Store, Tools,
     asks::{self, Ask, Named, Sorting, Written},
 };
 use serde_json::{Value, json};
@@ -764,4 +764,54 @@ fn agents_change_only_what_is_allowed() {
 
 fn everywhere(place: Place) -> Query {
     Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() }
+}
+
+/// Older mails come by steps, change like the others, and leave this computer
+/// alone when the period is made shorter.
+#[test]
+#[ignore = "il faut le faux Gmail ou le faux Outlook"]
+fn the_period_goes_back_and_comes_forward() {
+    assert!(var("MAIL_GOOGLE").is_ok() || var("MAIL_MICROSOFT").is_ok(), "jamais sur un vrai compte");
+    let subject = "Bien trop ancien";
+    let choose = |trial: &Trial, name: &str| {
+        let period = Period::ALL.into_iter().find(|period| period.name() == name).unwrap();
+        period.keep(&trial.home.data).unwrap();
+        for _ in 0..20 {
+            let exchange = trial.store.exchange(true).expect("exchanged");
+            assert_eq!((exchange.held, exchange.since.is_some()), (0, exchange.goes_on));
+            if !exchange.goes_on {
+                return;
+            }
+        }
+        panic!("les vieux mails n'en finissent pas");
+    };
+    let here = open("periode");
+    choose(&here, "3 mois");
+    assert!(here.find(Role::Inbox, subject).is_none(), "plus de trois mois");
+    let recent = here.list(Place::Everywhere, "").len();
+    choose(&here, "1 an");
+    let old = here.find(Role::Inbox, subject).expect("reçu");
+    assert!(here.store.read(&old.id.local).unwrap().body.contains("Plus de 90 jours"));
+
+    // Changed here, and so on the server, in one ordinary exchange.
+    here.store.change(&old.id.local, Change::Starred(true)).unwrap();
+    let before = here.store.change(&old.id.local, Change::Move(Role::Trash)).unwrap();
+    assert_eq!(here.store.exchange(true).unwrap().held, 0);
+    here.store.undo(before).unwrap();
+    assert_eq!(here.store.exchange(true).unwrap().held, 0);
+    let old = here.find(Role::Inbox, subject).expect("revenu");
+    assert!(old.starred);
+
+    // It leaves this computer alone, with its body, and is still there.
+    choose(&here, "1 mois");
+    assert!(here.list(Place::Everywhere, "").iter().all(|mail| mail.subject != subject));
+    assert!(here.store.read(&old.id.local).is_err());
+    assert!(here.list(Place::Everywhere, "").len() <= recent);
+    choose(&here, "Toujours");
+    let back = here.find(Role::Inbox, subject).expect("la boîte mail l'a gardé");
+    assert!(back.starred && here.store.read(&back.id.local).is_ok());
+    let copies = here.list(Place::Everywhere, "").iter().filter(|mail| mail.subject == subject).count();
+    assert_eq!(copies, 1);
+    here.store.change(&back.id.local, Change::Starred(false)).unwrap();
+    here.store.exchange(true).unwrap();
 }
