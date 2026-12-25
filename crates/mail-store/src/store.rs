@@ -119,7 +119,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The folder a mailbox is, as its server says, else by its usual names.
-fn role(collection: &PimdirCollection) -> Option<Role> {
+pub(crate) fn role(collection: &PimdirCollection) -> Option<Role> {
     match collection.role.as_deref() {
         Some("inbox") => return Some(Role::Inbox),
         Some("sent") => return Some(Role::Sent),
@@ -339,6 +339,15 @@ impl Store {
         let local = id(seq, &folder.ok_or(Error::Missing)?.collection);
         state.find(&local)?;
         Ok(self.id(&local))
+    }
+
+    /// Puts what an agent wrote among the drafts.
+    pub(crate) fn save_of_agent(&self, draft: Draft) -> Result<String, Error> {
+        lock(&self.state).drafts.save_of_agent(draft, Timestamp::now().as_second())
+    }
+
+    pub(crate) fn drop_of_agent(&self, id: &str) -> Result<(), Error> {
+        lock(&self.state).drafts.drop_of_agent(id)
     }
 
     pub fn account(&self) -> RwLockReadGuard<'_, Account> {
@@ -614,7 +623,7 @@ impl Store {
                 return Err(Error::Storage("Une action d'un autre programme n'a pas pu être retenue.".into()));
             }
             if let Some(draft) = draft {
-                state.drafts.save(None, draft, Timestamp::now().as_second())?;
+                state.drafts.save_of_agent(draft, Timestamp::now().as_second())?;
             }
         }
         Ok(())

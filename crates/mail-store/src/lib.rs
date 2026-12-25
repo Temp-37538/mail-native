@@ -11,6 +11,7 @@ mod homes;
 mod microsoft;
 mod moves;
 mod ortie;
+mod pending;
 mod previews;
 pub mod rights;
 mod store;

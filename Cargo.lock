@@ -1901,6 +1901,7 @@ dependencies = [
  "io-pimdir",
  "jiff",
  "mail-data",
+ "rusqlite",
  "serde",
  "serde_json",
 ]

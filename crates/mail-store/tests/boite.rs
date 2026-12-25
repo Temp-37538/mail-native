@@ -468,8 +468,7 @@ fn two_accounts_live_side_by_side() {
         assert!(read.status.success() && !read.stdout.is_empty(), "{}", String::from_utf8_lossy(&read.stderr));
     }
 
-    // And through the app, all at once, receiving by themselves what is new.
-    fs::remove_file(data.join("recu.txt")).unwrap();
+    // And through the app, all at once.
     let ask = |name: &str, arguments: Value| {
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": name, "arguments": arguments}});
@@ -487,7 +486,6 @@ fn two_accounts_live_side_by_side() {
         let wanted = json!({"account": address, "mailbox": hit["mailboxes"][0], "message-id": hit["id"]});
         assert_eq!(ask("message_read", wanted)["subject"], hit["subject"]);
     }
-    assert!(data.join("recu.txt").exists(), "l'agent reçoit quand la fenêtre ne le fait pas");
 
     // A mail that another program sends waits for the person, as a draft.
     let queued = Command::new(&homes.tools.himalaya)
@@ -560,10 +558,66 @@ fn agents_change_only_what_is_allowed() {
         asks::ask(&home, &account, ask).unwrap();
     }
     assert_eq!(count(), (before.0 + 1, before.1 + 1));
+
+    // It deletes the draft it wrote, not the one the person did.
+    let kept = store.save_draft(None, Draft { subject: "À moi".into(), ..Draft::default() }).unwrap();
+    let homes = Homes { data: home.data.clone(), tools: home.tools.clone() };
+    homes.write_agents().unwrap();
+    let call = |name: &str, arguments: Value| {
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}});
+        let mut output = Vec::new();
+        mail_store::agents::serve(|| Ok(homes.clone()), format!("{call}\n").as_bytes(), &mut output).unwrap();
+        let answer: Value = serde_json::from_slice(&output).unwrap();
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str::<Value>(text).unwrap_or_else(|_| text.into())
+    };
+    let drafts = call("draft_list", json!({}))["accounts"][0]["drafts"].clone();
+    assert_eq!((drafts.as_array().unwrap().len(), &drafts[0]["subject"]), (1, &json!("Permis fenêtre ouverte")));
+    let delete = |id: &str| asks::ask(&home, &account, Ask::Discard { draft: id.into() });
+    assert!(delete(&kept).unwrap_err().contains("No draft of yours"));
+    delete(drafts[0]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(list(Place::Folder(Role::Drafts)).iter().map(|draft| &*draft.subject).collect::<Vec<_>>(), ["À moi"]);
+
+    // What it sorts is seen at once where it goes, before the server knows,
+    // and without waiting for a reception: the window does it.
+    asks::ask(&home, &account, star(Sorting::Archive)).unwrap();
+    let place = |pending: bool| {
+        let has = |list: &Value| list.as_array().unwrap().iter().find(|one| one["id"] == seq).cloned();
+        let found = call("mail_search", json!({"query": format!("\"{}\"", mail.subject)}));
+        let hit = has(&found["accounts"][0]["hits"]).expect("found");
+        let archive = hit["mailboxes"][0].as_str().unwrap().to_owned();
+        assert!(archive.ends_with("/Archive") && hit["flags"].to_string().contains("Flagged"), "{hit}");
+        assert_eq!(has(&call("envelope_list", json!({}))["envelopes"]), None);
+        let listed = has(&call("envelope_list", json!({"mailbox": "Archive"}))["envelopes"]).expect("listed");
+        assert_eq!([&hit, &listed].map(|one| one["pending"] == true), [pending; 2], "{hit} {listed}");
+        let read = call("message_read", json!({"mailbox": archive, "message-id": seq}));
+        assert_eq!(read["subject"], *mail.subject);
+        archive
+    };
+    fs::remove_file(home.data.join("recu.txt")).unwrap();
+    let start = Instant::now();
+    let archive = place(true);
+    println!("Trouvé, listé et lu en {:.1} s", start.elapsed().as_secs_f32());
+    assert!(!home.data.join("reception.txt").exists());
     assert_eq!(store.exchange(true).unwrap().sent, 1);
+
+    place(false);
+    let back = Ask::Sort { mail: Named { mailbox: archive, message_id: seq.into() }, action: Sorting::Inbox };
+    assert!(asks::ask(&home, &account, back).unwrap().contains("INBOX"));
+    store.exchange(true).unwrap();
 
     // The window closed.
     drop(store);
+    // It then receives by itself, once the last reception is old. Not while
+    // something waits: the move above was taken by the server.
+    fs::remove_file(home.data.join("recu.txt")).unwrap();
+    let base = rusqlite::Connection::open(home.data.join("mails").join("pimdir.db")).unwrap();
+    base.execute("UPDATE sources SET covered_at = '2020-01-01T00:00:00.000Z' WHERE covered_at IS NOT NULL", [])
+        .unwrap();
+    drop(base);
+    call("mail_search", json!({"query": "bonjour"}));
+    assert!(home.data.join("recu.txt").exists(), "l'agent reçoit quand la fenêtre ne le fait pas");
     asks::ask(&home, &account, star(Sorting::Unstar)).unwrap();
     assert_eq!(asks::ask(&home, &account, Ask::Send(written("Permis fenêtre fermée"))).unwrap(), "The mail was sent.");
     allow(Right::Send, false);
