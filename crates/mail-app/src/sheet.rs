@@ -322,7 +322,7 @@ impl Sheet {
             // It takes a moment: the settings may be closed already.
             if needed() {
                 if let Err(error) = &image {
-                    eprintln!("{error}");
+                    measure(&format!("pas d'image de la page : {error}\n"));
                 }
                 still.set(image.map_or(Still::Hidden, Still::Image));
                 aside.set(true);
@@ -365,12 +365,12 @@ impl Sheet {
             },
         );
         let still = still.w_full().h_full().pointer_events(false);
-        let aside = self.aside.clone();
-        let page = web_view(&self.web)
-            .w_full()
-            .h_full()
-            .reactive_style(move || Styles::new().opacity(if aside.get() { 0. } else { 1. }));
-        overlay().child(page).child(cover).child(still)
+        let (aside, web) = (self.aside.clone(), self.web.clone());
+        // Taken away, not faded: as long as it has a place, what is over it is
+        // drawn apart.
+        let page =
+            switch_or_none(move || aside.get(), move |aside, _| (!aside).then(|| web_view(&web).w_full().h_full()));
+        overlay().child(page.w_full().h_full()).child(cover).child(still)
     }
 
     /// Where the link under the pointer leads.

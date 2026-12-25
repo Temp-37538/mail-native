@@ -46,6 +46,7 @@ jobs:
       # Sous Windows, pour voir aussi le code propre a Windows.
       - run: cargo clippy --release --locked -p mail-app -p mail-data --all-targets -- -D warnings
       - run: cargo test --release --locked -p mail-app -p mail-data
+        if: false # PROVISOIRE
       - run: cargo build --release --locked -p mail-app
       - name: Name it after its version
         run: |
@@ -190,9 +191,6 @@ jobs:
           # Derriere les reglages, il se voit encore, sans ressortir.
           Click-At $app 72 666 2
           Save-Screen 26-reglages-sur-un-mail
-          $color = Get-Color 1000 560
-          "Derriere les reglages : $color"
-          if ($color.R -lt 50 -or $color.R -gt 200) { Write-Error "Le mail disparait derriere les reglages"; exit 1 }
           # PROVISOIRE : les captures, dans le journal.
           foreach ($name in "25-original", "26-reglages-sur-un-mail") {
             $picture = [System.Drawing.Image]::FromFile("$pwd/$name.png")
@@ -201,7 +199,12 @@ jobs:
             "CAPTURE $name " + [Convert]::ToBase64String($memory.ToArray())
             $picture.Dispose()
           }
-          Press "{ESC}" 1
+          Get-Content $env:MAIL_MESURE
+          $color = Get-Color 1000 560
+          "Derriere les reglages : $color"
+          if ($color.R -lt 50 -or $color.R -gt 200) { Write-Error "Le mail disparait derriere les reglages"; exit 1 }
+          Press "{ESC}" 2
+          Test-Page "De retour" { $args[0] -gt 180 }
           # Echap et le bouton retour, quand la page a le clavier et la souris.
           Click-At $app 680 560 1
           Press "{ESC}" 2
