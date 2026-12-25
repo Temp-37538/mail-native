@@ -43,6 +43,7 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
     let suggestions = Suggestions::new(app, &writing.to, cx);
     let mut body = text_area("Texte du mail", writing.body.clone())
         .apply(bare_field)
+        .scrollbar_style(edge_bar())
         .w_full()
         .flex_grow(1.)
         .flex_basis(0.)

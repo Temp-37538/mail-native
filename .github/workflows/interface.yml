@@ -102,6 +102,7 @@ jobs:
           Click-At $app 925 306 5
           Save-Screen 21-images-affichees
           if ((Get-Item $visits).Length -eq 0) { Get-Content $env:MAIL_MESURE; Write-Error "Les images n'ont pas ete demandees"; exit 1 }
+          "Defilement d'un mail mis en page : $(Measure-Wheel 760 460) images"
           [Win.Mouse]::SetCursorPos(850, 600) | Out-Null
           1..6 | ForEach-Object { [Win.Mouse]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero); Start-Sleep -Milliseconds 150 }
           Start-Sleep -Seconds 1
@@ -165,6 +166,10 @@ jobs:
           $env:MAIL_DEMO = "1"
           $app = Open-App
           Save-Screen 9-comptes
+          $steps = Measure-Wheel 420 300
+          Test-That "Defilement fluide de la liste, $steps images" ($steps -gt 3)
+          [Win.Mouse]::mouse_event(0x800, 0, 0, 1200, [IntPtr]::Zero)
+          Start-Sleep -Seconds 1
           Click-At $app 120 170 1
           Click-At $app 440 200 2
           Save-Screen 10-un-compte

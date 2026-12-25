@@ -65,3 +65,22 @@ function Test-That($what, $ok) {
   "$what : $ok"
   if (-not $ok) { Save-Screen echec; Write-Error $what; exit 1 }
 }
+# Combien d'images differentes un cran de molette donne : une seule, il saute.
+function Measure-Wheel($x, $y) {
+  $point = [int[]]($x, $y)
+  [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
+  [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
+  Start-Sleep -Milliseconds 500
+  $picture = New-Object System.Drawing.Bitmap 60, 160
+  $brush = [System.Drawing.Graphics]::FromImage($picture)
+  $seen = New-Object System.Collections.Generic.HashSet[string]
+  [Win.Mouse]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero)
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while ($clock.ElapsedMilliseconds -lt 600) {
+    $brush.CopyFromScreen($point[0], $point[1], 0, 0, $picture.Size)
+    $stream = New-Object IO.MemoryStream
+    $picture.Save($stream, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    $seen.Add([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream.ToArray()))) | Out-Null
+  }
+  $seen.Count
+}
