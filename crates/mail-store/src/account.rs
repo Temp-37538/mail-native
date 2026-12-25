@@ -5,7 +5,7 @@ use crate::{
     tools::{self, command_line, quoted},
     vault,
 };
-use mail_data::{Error, Service};
+use mail_data::{Error, Service, text::is_address};
 use serde::{Deserialize, Serialize};
 use std::{fs, sync::atomic::AtomicBool};
 
@@ -45,11 +45,6 @@ pub struct Account {
     /// Whether the service said, on connecting, that this mailbox may not send.
     #[serde(skip)]
     pub blocked: bool,
-}
-
-pub fn is_address(text: &str) -> bool {
-    let plain = |part: &str| !part.is_empty() && !part.chars().any(|c| c.is_whitespace() || "@,;<>\"".contains(c));
-    text.split_once('@').is_some_and(|(user, host)| plain(user) && plain(host) && host.contains('.'))
 }
 
 impl Account {
@@ -323,14 +318,6 @@ fn failure(reason: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_one_plain_address_is_taken() {
-        assert!(is_address("essai.mail+1@example.org"));
-        for text in ["", "essai", "essai@", "@example.org", "a@b.org, c@d.org", "a b@example.org", "a@localhost"] {
-            assert!(!is_address(text), "{text}");
-        }
-    }
 
     #[test]
     fn a_wrong_key_is_not_a_cut_network() {

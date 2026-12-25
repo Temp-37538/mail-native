@@ -531,7 +531,7 @@ impl Receptions {
     /// recent the mails are.
     fn refresh(&mut self, accounts: &[(Home, Account)]) -> String {
         let (mut held, mut open, mut started) = (Vec::new(), Vec::new(), Vec::new());
-        for (home, _) in accounts {
+        for (home, account) in accounts {
             let number = home.number;
             let recent = since_reception(home).is_some_and(|time| time < STALE);
             let paused = self.failed.get(&number).is_some_and(|time| time.elapsed() < PAUSE);
@@ -553,6 +553,12 @@ impl Receptions {
             let waiting = PimdirReader::open(home.store()).and_then(|reader| reader.list_pending_actions());
             if !waiting.is_ok_and(|waiting| waiting.is_empty()) {
                 held.push(number);
+                continue;
+            }
+            // It names the commands that Neverest runs: always ours, never one
+            // that another program left there.
+            if account.write_configs(home).is_err() {
+                self.failed.insert(number, Instant::now());
                 continue;
             }
             let mut command = tools::command(&home.tools.neverest, &home.neverest_config(), &["sync"]);

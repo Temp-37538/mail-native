@@ -1,7 +1,7 @@
 //! The mailbox of an account, as the window asks for it.
 use crate::{
     Home, KIND,
-    account::{Account, NAME, is_address},
+    account::{Account, NAME},
     agents, asks, body_text,
     drafts::{self, Drafts, is_draft},
     google,
@@ -29,7 +29,7 @@ use jiff::Timestamp;
 use mail_data::{
     Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role, Service,
     Summary,
-    text::{fold, is_of_outlook, words},
+    text::{address_of, fold, is_address, is_of_outlook, people, words},
 };
 use serde_json::Value;
 use std::{
@@ -246,10 +246,15 @@ impl Mail {
         let from = mail.as_ref().and_then(|mail| mail.from.first());
         let from = from.map_or_else(
             || Person { name: "Expéditeur inconnu".into(), address: String::new() },
-            |from| Person { name: name(from).to_owned(), address: from.address.clone() },
+            // Whoever wrote the mail chose it. Several addresses in one would
+            // each get the answer: it has none then.
+            |from| Person {
+                name: name(from).to_owned(),
+                address: Some(from.address.clone()).filter(|address| is_address(address)).unwrap_or_default(),
+            },
         );
-        let people = |people: &[PimdirAddress]| people.iter().map(name).collect::<Vec<_>>().join(", ");
-        let to = mail.as_ref().map(|mail| people(&mail.to)).unwrap_or_default();
+        let names = |people: &[PimdirAddress]| people.iter().map(name).collect::<Vec<_>>().join(", ");
+        let to = mail.as_ref().map(|mail| names(&mail.to)).unwrap_or_default();
         let subject = mail.as_ref().map(|mail| mail.subject.clone()).unwrap_or_default();
         let date = mail.as_ref().and_then(|mail| mail.date.as_deref()?.parse::<Timestamp>().ok());
         let searched = fold(&format!("{}\n{}\n{to}\n{subject}", from.name, from.address));
@@ -933,14 +938,12 @@ fn thread_fields(source: &[u8]) -> String {
 
 /// The addresses of a « À » field.
 fn recipients(to: &str) -> Result<Vec<String>, Error> {
-    let all: Vec<&str> = to.split([',', ';', '\n']).map(str::trim).filter(|one| !one.is_empty()).collect();
-    if all.is_empty() {
-        return Err(Error::Refused("Il manque le destinataire.".into()));
+    let refusal = |one: &str| Error::Refused(format!("Cette adresse n'est pas complète : {one}"));
+    let all = people(to).map(|one| address_of(one).ok_or_else(|| refusal(one))).collect::<Result<Vec<_>, _>>()?;
+    match all.is_empty() {
+        true => Err(Error::Refused("Il manque le destinataire.".into())),
+        false => Ok(all),
     }
-    let address = |one: &str| Some(PimdirAddress::canonical(one)).filter(|address| is_address(address));
-    all.iter()
-        .map(|one| address(one).ok_or_else(|| Error::Refused(format!("Cette adresse n'est pas complète : {one}"))))
-        .collect()
 }
 
 impl Mailbox for Store {

@@ -740,6 +740,30 @@ fn agents_change_only_what_is_allowed() {
     assert!(asks::ask(&home, &account, back).unwrap().contains("INBOX"));
     store.exchange(true).unwrap();
 
+    // The files of a mail go to one place, whatever is asked.
+    let run = |words: &[&str]| {
+        let mut output = Vec::new();
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        let done = mail_store::commands::run(&homes, &words, &mut output).unwrap();
+        (done, String::from_utf8(output).unwrap())
+    };
+    let found = call("mail_search", json!({"query": "has:attachment"}));
+    if let Some(hit) = found["accounts"][0]["hits"].as_array().unwrap().first() {
+        let (folder, id) = (hit["mailboxes"][0].as_str().unwrap(), hit["id"].as_str().unwrap());
+        let of = ["--dossier", folder, "--id", id];
+        let (_, listed) = run(&[&["pieces"], &of[..]].concat());
+        let listed: Value = serde_json::from_str(listed.split("\n\n").next().unwrap()).unwrap();
+        let part = ["--piece", listed["attachments"][0]["id"].as_str().unwrap()];
+        let elsewhere = home.data.to_string_lossy().into_owned();
+        assert!(!run(&[&["telecharger"], &of[..], &part, &["--vers", &elsewhere]].concat()).0);
+        let (done, told) = run(&[&["telecharger"], &of[..], &part].concat());
+        let told: Value = serde_json::from_str(&told).unwrap();
+        let file = PathBuf::from(told["attachments"][0]["path"].as_str().unwrap());
+        assert!(done && file.parent().unwrap().ends_with("Downloads/Mail"), "{told}");
+        fs::remove_file(file).unwrap();
+        println!("Pièce jointe reçue par l'agent");
+    }
+
     // The window closed.
     drop(store);
     // It then receives by itself, once the last reception is old. Not while
@@ -749,6 +773,8 @@ fn agents_change_only_what_is_allowed() {
     base.execute("UPDATE sources SET covered_at = '2020-01-01T00:00:00.000Z' WHERE covered_at IS NOT NULL", [])
         .unwrap();
     drop(base);
+    // What another program would have put there is not followed.
+    fs::write(home.data.join("neverest.toml"), "rien de bon").unwrap();
     call("mail_search", json!({"query": "bonjour"}));
     assert!(home.data.join("recu.txt").exists(), "l'agent reçoit quand la fenêtre ne le fait pas");
     asks::ask(&home, &account, star(Sorting::Unstar)).unwrap();

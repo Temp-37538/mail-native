@@ -38,6 +38,10 @@
 - Essayé par le propriétaire avec Claude Code (25/12/2026). Corrigé ensuite : jusqu'à 25 s d'attente pendant une synchro, l'ancien dossier montré après un rangement, pas de commande pour supprimer un brouillon d'agent.
 - Un envoi mis en file par un autre programme que la fenêtre devient un brouillon.
 
+## Sécurité
+
+- 25 décembre 2026 : destinataires, mails démesurés et téléchargements des agents revus. À essayer par le propriétaire. Voir `crates/mail-app/README.md`.
+
 ## Le code
 
 - `crates/coffre` : lit et enregistre les jetons dans le coffre de Windows. Ortie l'appelle (`coffre lire <nom>`, `coffre ecrire <nom>`). Une entrée du coffre est limitée à 2560 octets : les secrets y sont découpés.

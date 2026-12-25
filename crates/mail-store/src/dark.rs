@@ -78,17 +78,21 @@ fn sets(name: &str) -> Sets {
     }
 }
 
+/// Blocks one in the other past this keep their colours: each one is a call
+/// inside another, and thousands would end the program.
+const DEEPEST: usize = 32;
+
 /// The styles of a page, or of one of its parts, in other colours.
 fn repaint(css: &str) -> String {
     let mut input = ParserInput::new(css);
     let mut out = String::with_capacity(css.len());
-    walk(&mut Parser::new(&mut input), None, &mut out);
+    walk(&mut Parser::new(&mut input), None, 0, &mut out);
     out
 }
 
 /// Copies what it reads but for the colours. `within` is what the declaration
 /// around sets; without one, declarations are looked for.
-fn walk(css: &mut Parser, within: Option<Sets>, out: &mut String) {
+fn walk(css: &mut Parser, within: Option<Sets>, depth: usize, out: &mut String) {
     let mut now = within.unwrap_or(Sets::Other);
     // Where a declaration may begin, and its name once read.
     let mut fresh = true;
@@ -122,9 +126,17 @@ fn walk(css: &mut Parser, within: Option<Sets>, out: &mut String) {
                 continue;
             }
             let block = token == Token::CurlyBracketBlock;
+            if depth >= DEEPEST {
+                let _ = css.parse_nested_block(|css| {
+                    while css.next().is_ok() {}
+                    Ok::<_, ParseError<()>>(())
+                });
+                out.push_str(css.slice_from(start));
+                continue;
+            }
             let mut inside = String::new();
             let _ = css.parse_nested_block(|css| {
-                walk(css, (!block).then_some(now), &mut inside);
+                walk(css, (!block).then_some(now), depth + 1, &mut inside);
                 Ok::<_, ParseError<()>>(())
             });
             if now != Sets::Gone || block {
