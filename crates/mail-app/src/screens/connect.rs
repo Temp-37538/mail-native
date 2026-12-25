@@ -1,13 +1,20 @@
 //! What shows before an account is there. Google wants a password made for
 //! this program; Microsoft asks the person in their browser.
 use super::shell::title_strip;
-use crate::{menu, motion::entering, session::Session, ui::*, with};
+use crate::{
+    menu,
+    motion::{QUICK, entering, watch_pointer, while_on},
+    session::Session,
+    ui::*,
+    with,
+};
 use mail_data::Service;
 use std::time::Duration;
 use zgx::{
     compose::prelude::*,
     input::{EventContext, InputEvent, Key},
     reactive::Signal,
+    scene::Insets,
 };
 
 const WIDTH: f32 = 420.;
@@ -64,41 +71,44 @@ fn paragraph(words: &str) -> View {
 }
 
 fn offer(session: &Session) -> View {
-    let choice = |label: &str, about: &str, service: Service| {
-        tinted(plain(label), CARD, RAISED)
-            .h(64.)
-            .px(18.)
-            .gap(16.)
-            .rounded(10.)
-            .items_center()
-            .border_1()
-            .border_color(EDGE)
-            .child(service_mark(service, 24.))
-            .child(filling(
-                column()
-                    .gap(3.)
-                    .items_stretch()
-                    .child(text(label.to_owned()).text_size(14.5).font_weight(500))
-                    .child(muted(about, 12.5)),
-            ))
-            .on_click(with!([session] move || session.choose(Some(service))))
-    };
+    let choices = [("Gmail", Service::Google), ("Outlook ou Hotmail", Service::Microsoft)];
+    let lines = choices.map(|(label, service)| {
+        choice(label, service).on_click(with!([session] move || session.choose(Some(service))))
+    });
     column()
-        .gap(18.)
+        .gap(26.)
         .items_stretch()
         .child(paragraph("Tes mails vont directement de ta boîte à ce PC, sans passer par un autre serveur."))
-        .child(
-            column()
-                .gap(10.)
-                .items_stretch()
-                .child(choice("Gmail", "Avec un mot de passe d'application", Service::Google))
-                .child(choice("Outlook ou Hotmail", "Dans ton navigateur, chez Microsoft", Service::Microsoft)),
-        )
+        .child(column().items_stretch().children(lines).child(div().h(1.).bg(BORDER)))
         .when(session.has_mails(), |view| {
             view.child(
                 row().child(quiet(None, "Retour aux mails").on_click(with!([session] move || session.back_to_mails()))),
             )
         })
+}
+
+/// A service, on a line of its own. The arrow moves on under the pointer.
+fn choice(label: &'static str, service: Service) -> View {
+    component(move |cx| {
+        let over = cx.state(false);
+        let part = while_on(cx, QUICK, &over);
+        let arrow = row().shrink_0().child(icon(Icon::Next, 17., TEXT)).reactive_style(move || {
+            let part = part.get();
+            Styles::new().opacity(0.45 + 0.55 * part).translate(4. * part, 0.)
+        });
+        plain(label)
+            .h(60.)
+            .pr(6.)
+            .gap(14.)
+            .items_center()
+            .rounded(0.)
+            .border_edges(Insets { top: 1., ..Default::default() })
+            .border_color(BORDER)
+            .child(service_mark(service, 21.))
+            .child(filling(text(label).text_size(15.).font_weight(500)))
+            .child(arrow)
+            .on_event(watch_pointer(over))
+    })
 }
 
 /// Where a value is typed, under its name. `caret` is where it starts, for the
