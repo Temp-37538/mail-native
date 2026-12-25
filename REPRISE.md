@@ -52,6 +52,8 @@ Répéter sous Linux : `outils/telecharger.sh linux paquet`, `cargo build -p ess
 
 Construire les exe Windows sous Linux : `gcc-mingw-w64-x86-64`, puis `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc cargo build --release --locked --target x86_64-pc-windows-gnu`.
 
+La CI : un travail compile, les essais prennent son résultat et tournent ensemble, chacun sur son ordinateur avec ses faux serveurs (`interface.yml`). Un nouvel essai lent va dans son propre travail. Chaque workflow a son nom de cache : sans cela, le plus court efface celui des autres.
+
 ## Appris
 
 - Himalaya, sur le stockage local, n'ouvre aucun réseau et n'a besoin d'aucun secret. Son serveur MCP est en lecture seule sans `--allow-write` ni `--allow-send`.
