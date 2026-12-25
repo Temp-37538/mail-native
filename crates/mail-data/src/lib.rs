@@ -229,6 +229,8 @@ pub trait Mailbox: Send + Sync {
     fn undo(&self, before: Before) -> Result<(), Error>;
     /// Saves over the draft `id`, or a new one. Answers its id.
     fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error>;
+    /// Whether a mail could be sent as it is, for one that waits before.
+    fn check(&self, draft: &Draft) -> Result<(), Error>;
     /// Takes the mail to send, which was the draft `id`. It leaves at the
     /// next exchange, even after a restart.
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error>;

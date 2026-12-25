@@ -3,11 +3,13 @@ use super::{
     list::{for_mail, subject},
     shell::title_strip,
     sidebar::{account_mark, place_icon},
+    write,
 };
 use crate::{
-    app::App,
+    app::{App, Shown},
     clock,
     menu::{Item, entry, on_right_click},
+    motion::{QUICK, watch_pointer, while_on},
     ui::*,
     with,
 };
@@ -16,15 +18,28 @@ use std::{cell::RefCell, rc::Rc};
 use zgx::{
     compose::{NodeHandle, prelude::*},
     platform::PlatformService,
+    theme::mix,
 };
 
 /// The widest a line of text is comfortable to read.
-const COLUMN: f32 = 760.;
+pub const COLUMN: f32 = 760.;
 /// Between the mail and the list: the icons above start there too.
-const SIDE: f32 = 36.;
+pub const SIDE: f32 = 36.;
 
 pub fn reader(app: &App) -> View {
-    let shown = filling(
+    let pane = switch(
+        with!([app] move || app.writing.get()),
+        with!([app] move |writing, cx| match writing {
+            Some(Shown(writing)) => write::pane(&app, &writing, cx),
+            None => reading(&app),
+        }),
+    );
+    let pane = pane.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.);
+    filling(column().h_full().items_stretch().child(title_strip()).child(pane))
+}
+
+fn reading(app: &App) -> View {
+    column().flex_grow(1.).flex_basis(0.).min_h(0.).items_stretch().child(
         switch(
             with!([app] move || {
                 let message = app.message.get();
@@ -45,8 +60,7 @@ pub fn reader(app: &App) -> View {
         .flex_basis(0.)
         .min_h(0.)
         .w_full(),
-    );
-    filling(column().h_full().items_stretch().child(title_strip()).child(shown.w_full()))
+    )
 }
 
 fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
@@ -82,7 +96,9 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
         .child(people(app, message))
         .child(text(message.body.clone()).text_size(15.).line_height(25.).text_wrap(true).selectable(true))
         .when(!message.attachments.is_empty(), |view| view.child(attachments(&message.attachments)))
-        .child(actions.mt(32.));
+        .child(div().h(1.).mt(32.).mb(10.).bg(BORDER))
+        // The first words, not their button, are under the text.
+        .child(actions.ml(if is_draft { 0. } else { -14. }));
     let body = scroll(cx.state(0.))
         .scrollbar_style(edge_bar())
         .w_full()
@@ -207,7 +223,7 @@ fn people(app: &App, message: &Message) -> View {
         .gap(8.)
         .items_center()
         .child(text(message.from.name.clone()).text_size(14.).font_weight(600).shrink_0())
-        .child(filling(text(message.from.address.clone()).text_size(13.).text_color(FAINT).truncate()))
+        .child(filling(row().child(copied(app, &message.from.address))))
         .child(
             text(clock::medium(message.date))
                 .text_size(12.5)
@@ -224,6 +240,35 @@ fn people(app: &App, message: &Message) -> View {
             .when_some(account, |view, line| view.child(account_mark(line, 13.)))
             .child(filling(muted(to, 13.).truncate())),
     )
+}
+
+/// An address that a click copies.
+fn copied(app: &App, address: &str) -> View {
+    let (app, address) = (app.clone(), address.to_owned());
+    component(move |cx| {
+        let over = cx.state(false);
+        let part = while_on(cx, QUICK, &over);
+        let words = text(address.clone())
+            .text_size(13.)
+            .truncate()
+            .min_w(0.)
+            .reactive_style(with!([part] move || Styles::new().text_color(mix(FAINT, TEXT, part.get()))));
+        let symbol = row()
+            .shrink_0()
+            .child(icon(Icon::Copy, 13., TEXT))
+            .reactive_style(move || Styles::new().opacity(part.get()));
+        plain("Copier l'adresse")
+            .min_w(0.)
+            .gap(6.)
+            .items_center()
+            .rounded(4.)
+            .child(words)
+            .child(symbol)
+            .on_event(watch_pointer(over))
+            .on_click(move || app.copy(&address))
+            .tooltip("Copier l'adresse")
+    })
+    .min_w(0.)
 }
 
 fn attachments(files: &[Attachment]) -> View {

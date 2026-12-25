@@ -175,6 +175,13 @@ impl Mailbox for Demo {
         Ok(id)
     }
 
+    fn check(&self, draft: &Draft) -> Result<(), Error> {
+        match draft.to.contains('@') {
+            true => Ok(()),
+            false => Err(Error::Refused("Il manque le destinataire.".into())),
+        }
+    }
+
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
         let id = self.save_draft(id, draft)?;
         self.change(&id, Change::Move(Role::Sent)).map(drop)

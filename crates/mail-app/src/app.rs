@@ -2,6 +2,7 @@
 use crate::{
     clock,
     layout::Layout,
+    preferences::Preferences,
     reply,
     toaster::{Kind, Toast, Toasts},
 };
@@ -65,9 +66,30 @@ pub struct Writing {
     leaving: Cell<bool>,
 }
 
+/// The parts of the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settings {
+    Accounts,
+    General,
+    Agents,
+    Keys,
+}
+
+/// A mail that can still be taken back: it leaves at the end of its delay.
+struct Held {
+    number: u64,
+    title: &'static str,
+    /// The draft it is meanwhile, once saved.
+    id: Option<MailId>,
+    from: u32,
+    draft: Draft,
+    /// The message that counts its time.
+    toast: Cell<u64>,
+}
+
 /// The ways out of the mails, to the connection screen.
 pub struct Exits {
-    pub add: Rc<dyn Fn()>,
+    pub add: Rc<dyn Fn(Service)>,
     /// These are about the account of a number.
     pub sign_in: Rc<dyn Fn(u32)>,
     pub leave: Rc<dyn Fn(u32)>,
@@ -130,7 +152,7 @@ impl Writing {
     /// Where typing starts in the text: above the mail answered, after the
     /// draft continued.
     pub fn caret(&self) -> usize {
-        if self.id.is_some() { self.start.body.len() } else { 0 }
+        if self.id.is_some() { reply::typed(&self.start.body) } else { 0 }
     }
 
     /// An answer leaves from the address that has the mail.
@@ -162,6 +184,7 @@ pub struct Shared {
     pub tasks: TaskSpawner,
     pub lines: Vec<Rc<Line>>,
     pub layout: Layout,
+    pub preferences: Rc<Preferences>,
 
     /// Those of each account, by its number.
     pub folders: Signal<Vec<(u32, Vec<Folder>)>>,
@@ -182,8 +205,9 @@ pub struct Shared {
     pub selected: Signal<Option<MailId>>,
     pub message: Signal<Option<Rc<Message>>>,
     pub writing: Signal<Option<Shown>>,
-    pub help: Signal<bool>,
-    pub settings: Signal<bool>,
+    pub settings: Signal<Option<Settings>>,
+    /// Whether the search field has the keyboard.
+    pub searching: Cell<bool>,
     pub toasts: Toasts,
 
     /// Another one takes its place, with other accounts: nothing more is asked
@@ -195,11 +219,15 @@ pub struct Shared {
     /// and whether the mail was open then: it opens again with it.
     undos: RefCell<Vec<(u64, Before, bool)>>,
     changes: Cell<u64>,
+    /// Those about to leave, the latest last.
+    sending: RefCell<Vec<Held>>,
 
     pub list: RefCell<Option<NodeHandle>>,
     /// The first mail of each day listed: a line of its own is above it.
     pub days: RefCell<Vec<usize>>,
     pub search: RefCell<Option<NodeHandle>>,
+    /// What a mail is written in.
+    pub pane: RefCell<Option<NodeHandle>>,
     pub clipboard: RefCell<Option<Rc<PlatformService>>>,
 }
 
@@ -217,6 +245,7 @@ impl App {
     pub fn new(
         accounts: Accounts,
         layout: Layout,
+        preferences: Rc<Preferences>,
         r: &Runtime,
         tasks: &TaskSpawner,
         exits: Exits,
@@ -246,6 +275,7 @@ impl App {
         let app = Self(Rc::new(Shared {
             lines: lines.map_err(|error| error.to_string())?,
             layout,
+            preferences,
             worker: BackgroundPool::new(1, 256).map_err(|error| error.to_string())?,
             runtime: r.clone(),
             tasks: tasks.clone(),
@@ -262,16 +292,18 @@ impl App {
             selected: r.signal(None),
             message: r.signal(None),
             writing: r.signal(None),
-            help: r.signal(false),
-            settings: r.signal(false),
+            searching: Cell::new(false),
+            settings: r.signal(None),
             toasts: Toasts::new(r),
             closed: Cell::new(false),
             exits,
             undos: RefCell::default(),
             changes: Cell::new(0),
+            sending: RefCell::default(),
             list: RefCell::default(),
             days: RefCell::default(),
             search: RefCell::default(),
+            pane: RefCell::default(),
             clipboard: RefCell::default(),
             accounts: Arc::new(accounts),
         }));
@@ -338,7 +370,18 @@ impl App {
 
     fn toast(&self, kind: Kind, title: &str, about: Option<String>, undo: Option<Rc<dyn Fn()>>) {
         let stays = Duration::from_secs(if kind == Kind::Failed { 10 } else { 5 });
-        self.toasts.show(self, Toast { kind, title: title.to_owned(), about, undo, stays });
+        self.toast_for(stays, kind, title, about, undo);
+    }
+
+    fn toast_for(
+        &self,
+        stays: Duration,
+        kind: Kind,
+        title: &str,
+        about: Option<String>,
+        undo: Option<Rc<dyn Fn()>>,
+    ) -> u64 {
+        self.toasts.show(self, Toast { kind, title: title.to_owned(), about, undo, stays })
     }
 
     fn tell(&self, message: &str) {
@@ -474,26 +517,33 @@ impl App {
         });
     }
 
+    /// Closes the settings, to leave these mails for a while or for good.
+    fn step_out(&self) {
+        self.settings.set(None);
+        self.stop_writing();
+    }
+
     /// Goes to the connection of one more account.
-    pub fn add_account(&self) {
-        self.settings.set(false);
-        (self.exits.add)();
+    pub fn add_account(&self, service: Service) {
+        self.step_out();
+        (self.exits.add)(service);
     }
 
     /// Asks for the access to an account again. Everything stays here.
     pub fn sign_in(&self, account: u32) {
-        self.settings.set(false);
+        self.step_out();
         (self.exits.sign_in)(account);
     }
 
     /// Takes an account and its mails off this computer.
     pub fn leave(&self, account: u32) {
-        self.settings.set(false);
+        self.step_out();
         (self.exits.leave)(account);
     }
 
     /// Asks nothing more: another one takes its place.
     pub fn stop(&self) {
+        self.let_go();
         self.closed.set(true);
     }
 
@@ -559,6 +609,13 @@ impl App {
     /// Lists the mails of an address, those sent to it too.
     pub fn search_for(&self, address: &str) {
         self.query.set(address.to_owned());
+    }
+
+    /// Says that a setting could not be kept.
+    pub fn kept(&self, outcome: Result<(), String>) {
+        if let Err(why) = outcome {
+            self.toast(Kind::Failed, "Le réglage n'a pas été gardé", Some(why), None);
+        }
     }
 
     pub fn copy(&self, address: &str) {
@@ -664,10 +721,14 @@ impl App {
 
     // ------------------------------------------------------------- changes --
 
+    fn count(&self) -> u64 {
+        self.changes.set(self.changes.get() + 1);
+        self.changes.get()
+    }
+
     /// Remembers what a change can be taken back to.
     fn remember(&self, before: Before, was_open: bool) -> u64 {
-        let number = self.changes.get() + 1;
-        self.changes.set(number);
+        let number = self.count();
         let mut undos = self.undos.borrow_mut();
         if undos.len() == UNDO_MAX {
             undos.remove(0);
@@ -695,6 +756,10 @@ impl App {
     }
 
     pub fn undo_last(&self) {
+        let held = self.sending.borrow().last().map(|held| held.number);
+        if let Some(number) = held {
+            return self.take_back(number);
+        }
         let last = self.undos.borrow().last().map(|(number, ..)| *number);
         match last {
             Some(number) => self.undo(number),
@@ -825,12 +890,23 @@ impl App {
     // ------------------------------------------------------------- writing --
 
     pub fn write(&self) {
+        self.write_with(Draft::default());
+    }
+
+    /// Begins a mail with what is known of it, as a link gives it.
+    pub fn write_with(&self, start: Draft) {
         let listed = self.only.get_untracked();
         // Not from a mailbox that its service keeps from sending.
         let able = || self.lines.iter().find(|line| !line.blocked.get()).or(self.lines.first());
         if let Some(from) = listed.or_else(|| able().map(|line| line.number)) {
-            self.start_writing("Nouveau mail", None, from, Draft::default());
+            self.start_writing("Nouveau mail", None, from, start);
         }
+    }
+
+    /// Opens a mail from the list, in the place of the one being written.
+    pub fn choose(&self, id: &MailId) {
+        self.stop_writing();
+        self.open(id);
     }
 
     /// Answers a mail, or goes on with it when it is a draft.
@@ -843,6 +919,7 @@ impl App {
     }
 
     fn answer(&self, mail: &Summary, title: &'static str, draft: fn(&Message) -> Draft) {
+        self.stop_writing();
         self.with_message(mail, move |app, message| {
             if message.folder == Role::Drafts {
                 return app.edit(message);
@@ -855,6 +932,7 @@ impl App {
     /// Goes on with a draft.
     pub fn edit_draft(&self, mail: &Arc<Summary>) {
         if mail.folder == Role::Drafts {
+            self.stop_writing();
             self.with_message(mail, |app, message| app.edit(message));
         }
     }
@@ -884,6 +962,11 @@ impl App {
     }
 
     fn start_writing(&self, title: &'static str, id: Option<MailId>, from: u32, start: Draft) {
+        self.stop_writing();
+        self.show_writing(title, id, from, start);
+    }
+
+    fn show_writing(&self, title: &'static str, id: Option<MailId>, from: u32, start: Draft) {
         let r = &self.runtime;
         let Draft { to, subject, body, .. } = start.clone();
         let writing = Writing {
@@ -906,10 +989,22 @@ impl App {
         );
     }
 
+    /// Gives the keyboard back to the list, not to the next button.
+    fn leave_writing(&self) {
+        if let Some(pane) = self.pane.take() {
+            pane.blur();
+        }
+        self.writing.set(None);
+    }
+
     /// Puts the mail aside, among the drafts if anything was typed.
     pub fn stop_writing(&self) {
         let Some(Shown(writing)) = self.writing.get_untracked() else { return };
-        self.writing.set(None);
+        self.leave_writing();
+        // Being sent: it shows again if it cannot leave.
+        if writing.leaving.get() {
+            return;
+        }
         let draft = writing.draft();
         let moved = writing.id.as_ref().is_some_and(|id| id.account != writing.from.get_untracked());
         if (moved || draft != writing.start) && !draft.is_empty() {
@@ -927,28 +1022,120 @@ impl App {
         writing.problem.set(None);
         let (id, from, draft) = (writing.id.clone(), writing.from.get_untracked(), writing.draft());
         let still = shown.clone();
+        let delay = Duration::from_secs(self.preferences.send_delay.get_untracked().into());
+        if !delay.is_zero() {
+            let held = Held {
+                number: self.count(),
+                title: writing.title,
+                id: id.clone(),
+                from,
+                draft: draft.clone(),
+                toast: Cell::new(0),
+            };
+            // A draft until it leaves: nothing can lose it.
+            return self.ask_or(
+                move |accounts| accounts.hold(id.as_ref(), from, draft),
+                move |app, saved| {
+                    if app.writing.with_untracked(|now| now.as_ref() == Some(&shown)) {
+                        app.leave_writing();
+                    }
+                    app.refresh();
+                    app.hold(Held { id: Some(saved), ..held }, delay);
+                },
+                move |app, error| app.not_sent(still, error),
+            );
+        }
         self.ask_or(
             move |accounts| accounts.send(id.as_ref(), from, draft),
             move |app, ()| {
                 // Closed meanwhile, another may be open.
                 if app.writing.with_untracked(|now| now.as_ref() == Some(&shown)) {
-                    app.writing.set(None);
+                    app.leave_writing();
                 }
-                let Some(line) = app.line(from) else { return };
-                line.waiting.update(|waiting| *waiting += 1);
-                if line.link.get_untracked() == Link::Offline {
-                    let about = "Il partira tout seul dès le retour d'internet.".to_owned();
-                    app.toast(Kind::Done, "Mail en attente", Some(about), None);
-                }
-                app.refresh();
-                app.exchange_of(line, false);
-                app.exchange_of(line, true);
+                app.handed_over(from);
             },
-            move |_, error| {
-                still.0.leaving.set(false);
-                still.0.problem.set(Some(error.to_string()));
-            },
+            move |app, error| app.not_sent(still, error),
         );
+    }
+
+    /// Shows the mail again, with why it does not leave.
+    fn not_sent(&self, shown: Shown, error: Error) {
+        shown.0.leaving.set(false);
+        shown.0.problem.set(Some(error.to_string()));
+        if self.writing.with_untracked(|now| now.as_ref() != Some(&shown)) {
+            self.stop_writing();
+            self.writing.set(Some(shown));
+        }
+    }
+
+    /// A mail of this account waits for its server.
+    fn handed_over(&self, from: u32) {
+        let Some(line) = self.line(from) else { return };
+        line.waiting.update(|waiting| *waiting += 1);
+        if line.link.get_untracked() == Link::Offline {
+            let about = "Il partira tout seul dès le retour d'internet.".to_owned();
+            self.toast(Kind::Done, "Mail en attente", Some(about), None);
+        }
+        self.refresh();
+        self.exchange_of(line, false);
+        self.exchange_of(line, true);
+    }
+
+    fn hold(&self, held: Held, delay: Duration) {
+        let number = held.number;
+        self.sending.borrow_mut().push(held);
+        let back = {
+            let app = self.clone();
+            move || app.take_back(number)
+        };
+        let title = format!("Envoi dans {} secondes", delay.as_secs());
+        let toast = self.toast_for(delay, Kind::Done, &title, None, Some(Rc::new(back)));
+        if let Some(held) = self.sending.borrow().last() {
+            held.toast.set(toast);
+        }
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            zgx::timer::sleep(delay).await;
+            let Some(Held { title, id, from, draft, .. }) = app.held(number) else { return };
+            let again = (id.clone(), draft.clone());
+            app.ask_or(
+                move |accounts| accounts.send(id.as_ref(), from, draft),
+                move |app, ()| app.handed_over(from),
+                move |app, error| {
+                    app.stop_writing();
+                    app.show_writing(title, again.0, from, again.1);
+                    app.writing
+                        .with_untracked(|now| now.as_ref().map(|now| now.0.problem.set(Some(error.to_string()))));
+                },
+            );
+        });
+    }
+
+    fn held(&self, number: u64) -> Option<Held> {
+        let mut sending = self.sending.borrow_mut();
+        let at = sending.iter().position(|held| held.number == number)?;
+        Some(sending.remove(at))
+    }
+
+    /// Goes on writing a mail that was about to leave.
+    fn take_back(&self, number: u64) {
+        match self.held(number) {
+            Some(Held { title, id, from, draft, toast, .. }) => {
+                self.toasts.leave(toast.get());
+                self.stop_writing();
+                self.show_writing(title, id, from, draft);
+            }
+            None => self.tell("Trop tard, le mail est parti"),
+        }
+    }
+
+    /// Hands over at once those that wait: the app is closing. They leave now
+    /// or as it opens again.
+    pub fn let_go(&self) {
+        for Held { id, from, draft, .. } in self.sending.take() {
+            // Else it stays among the drafts.
+            let _ = self.accounts.send(id.as_ref(), from, draft);
+        }
     }
 
     fn save(&self, writing: &Writing, draft: Draft, then: impl FnOnce(&App) + 'static) {
@@ -968,10 +1155,11 @@ impl App {
     /// Leaves the mail without saving it, with a way back.
     pub fn drop_writing(&self) {
         let Some(writing) = self.writing.get_untracked() else { return };
-        self.writing.set(None);
+        self.leave_writing();
         if writing.0.draft() != writing.0.start {
             let app = self.clone();
             let back = move || {
+                app.stop_writing();
                 app.writing.set(Some(writing.clone()));
             };
             self.toast(Kind::Done, "Modifications abandonnées", None, Some(Rc::new(back)));

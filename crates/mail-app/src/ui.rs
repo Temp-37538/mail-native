@@ -1,15 +1,15 @@
 //! The look: its colours, its typeface, its small parts.
 use crate::{
-    motion::{on_hover, opening},
+    motion::{QUICK, follow, on_hover, opening},
     with,
 };
 use mail_data::Service;
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, f32::consts::FRAC_PI_2, rc::Rc, sync::Arc, time::Duration};
 use zgx::{
     compose::{ScrollbarStyle, prelude::*},
     reactive::Signal,
     scene::Color,
-    semantics::Live,
+    semantics::{Live, Role},
     theme::mix,
 };
 
@@ -51,11 +51,12 @@ macro_rules! icons {
 }
 
 icons! {
+    Agents = "sparkles",
     Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
     Done = "circle-check", Down = "chevron-down",
     Draft = "file-pen-line", Failed = "octagon-x", File = "file-text", Forward = "forward", Inbox = "inbox",
     Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Next = "chevron-right", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
-    Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", More = "ellipsis", Plus = "plus", Unblock = "user-check", Write = "square-pen", X = "x",
+    Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", More = "ellipsis", Unblock = "user-check", Write = "square-pen", X = "x",
 }
 
 fn drawing(icon: Icon, filled: bool) -> Arc<SvgData> {
@@ -210,9 +211,9 @@ pub fn mark(letter: &str, size: f32) -> View {
         .child(text(letter.to_owned()).text_size(size * 0.5).font_weight(600).text_color(MUTED))
 }
 
-/// A button that stands back.
+/// A button that stands back: only its words, until the pointer comes.
 pub fn quiet(symbol: Option<Icon>, label: &str) -> View {
-    tinted(worded(symbol, label).border_1().border_color(EDGE), fade(RAISED, 0.), RAISED)
+    tinted(worded(symbol, label), fade(RAISED, 0.), RAISED)
 }
 
 /// A square button with an icon, named by its tooltip. Its click is given here:
@@ -227,17 +228,63 @@ pub fn square_button(symbol: View, side: f32, label: &str, hint: &str, click: im
     tinted(view, fade(RAISED, 0.), RAISED).on_click(click).tooltip(hint)
 }
 
+/// What is on or off. `on` answers nothing when it is some of both.
+pub fn toggle(
+    label: &str,
+    on: impl Fn() -> Option<bool> + Clone + 'static,
+    able: impl Fn() -> bool + Clone + 'static,
+    click: impl Fn() + 'static,
+) -> View {
+    let label = label.to_owned();
+    component(move |cx| {
+        let target = with!([on] move || match on() {
+            Some(true) => 1.,
+            Some(false) => 0.,
+            None => 0.5,
+        });
+        let start = cx.runtime().untracked(&target);
+        let part = follow(cx, start, QUICK, target);
+        let knob = div().size(14., 14.).rounded(7.).reactive_style(with!([part] move || {
+            let part = part.get();
+            Styles::new().bg(mix(MUTED, ON_PRIMARY, part)).translate(14. * part, 0.)
+        }));
+        let checked = with!([on] move || on() == Some(true));
+        plain(label)
+            .role(Role::Switch)
+            .checked_when(checked)
+            .size(34., 20.)
+            .p(3.)
+            .shrink_0()
+            .rounded(10.)
+            .items_center()
+            .justify_start()
+            .reactive_style(with!([able] move || {
+                let opacity = if able() { 1. } else { 0.35 };
+                Styles::new().bg(mix(RAISED_MORE, PRIMARY, part.get())).opacity(opacity)
+            }))
+            .child(knob)
+            .on_click(move || {
+                if able() {
+                    click();
+                }
+            })
+    })
+}
+
+/// The arrow of what unfolds.
+pub fn folding(open: impl Fn() -> bool + 'static) -> View {
+    component(move |cx| {
+        let runtime = cx.runtime();
+        let start = if runtime.untracked(&open) { 1. } else { 0. };
+        let part = follow(cx, start, QUICK, move || if open() { 1. } else { 0. });
+        let turned = move || Styles::new().rotate(FRAC_PI_2 * part.get());
+        row().shrink_0().child(icon(Icon::Next, 15., FAINT)).reactive_style(turned)
+    })
+}
+
 /// The keys of a shortcut.
 pub fn keys(label: &str) -> View {
-    text(label.to_owned())
-        .px(6.)
-        .shrink_0()
-        .rounded(4.)
-        .border_1()
-        .border_color(BORDER)
-        .text_size(11.)
-        .line_height(17.)
-        .text_color(MUTED)
+    text(label.to_owned()).px(6.).shrink_0().rounded(4.).bg(RAISED).text_size(11.).line_height(18.).text_color(MUTED)
 }
 
 /// A field drawn by what holds it.

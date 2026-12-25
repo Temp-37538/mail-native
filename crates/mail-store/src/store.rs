@@ -817,6 +817,10 @@ impl Mailbox for Store {
         lock(&self.state).drafts.save(id, draft, Timestamp::now().as_second())
     }
 
+    fn check(&self, draft: &Draft) -> Result<(), Error> {
+        recipients(&draft.to).map(drop)
+    }
+
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
         let recipients = recipients(&draft.to)?;
         // A draft first: nothing that follows can lose it.

@@ -2,6 +2,7 @@
 use crate::{
     app::{App, Exits, Peek},
     layout::Layout,
+    preferences::Preferences,
 };
 use mail_data::{Accounts, Error, Mailbox, Service};
 use mail_store::{Account, Home, Homes, Store};
@@ -43,6 +44,7 @@ impl PartialEq for Stage {
 
 pub struct Shared {
     homes: Homes,
+    preferences: Rc<Preferences>,
     /// Those connected, in the order of their numbers.
     stores: RefCell<Vec<Arc<Store>>>,
     /// The mails, while an account is being connected too.
@@ -75,7 +77,12 @@ impl Deref for Session {
 
 impl Session {
     /// Goes on with the accounts of the last time, if there are any.
-    pub fn new(homes: Homes, runtime: &Runtime, tasks: &TaskSpawner) -> Result<Self, String> {
+    pub fn new(
+        homes: Homes,
+        preferences: Rc<Preferences>,
+        runtime: &Runtime,
+        tasks: &TaskSpawner,
+    ) -> Result<Self, String> {
         let r = runtime;
         let session = Self(Rc::new(Shared {
             runtime: r.clone(),
@@ -90,6 +97,7 @@ impl Session {
             given_up: RefCell::default(),
             problem: r.signal(None),
             homes,
+            preferences,
             stores: RefCell::default(),
             mails: RefCell::default(),
         }));
@@ -137,20 +145,24 @@ impl Session {
         }
         let [adding, again, leaving] = [self.clone(), self.clone(), self.clone()];
         let exits = Exits {
-            add: Rc::new(move || adding.ask_for_another()),
+            add: Rc::new(move |service| adding.ask_for_another(service)),
             sign_in: Rc::new(move |number| again.sign_in(number)),
             leave: Rc::new(move |number| leaving.leave(number)),
         };
         let data = &self.homes.data;
         let layout = Layout::open(Some(data.join("barre.txt")), &self.runtime);
-        let app = Accounts::new(boxes, Some(data.join("bloques.txt")))
-            .map_err(|error| error.to_string())
-            .and_then(|accounts| App::new(accounts, layout, &self.runtime, &self.tasks, exits));
+        let app = Accounts::new(boxes, Some(data.join("bloques.txt"))).map_err(|error| error.to_string()).and_then(
+            |accounts| App::new(accounts, layout, self.preferences.clone(), &self.runtime, &self.tasks, exits),
+        );
         self.mails.replace(app.as_ref().ok().cloned());
         self.stage.set(app.map_or_else(Stage::Stopped, Stage::Mails));
     }
 
     /// Whether there are mails to go back to.
+    pub fn app(&self) -> Option<App> {
+        self.mails.borrow().clone()
+    }
+
     pub fn has_mails(&self) -> bool {
         self.mails.borrow().is_some()
     }
@@ -163,8 +175,8 @@ impl Session {
         }
     }
 
-    fn ask_for_another(&self) {
-        self.choose(None);
+    fn ask_for_another(&self, service: Service) {
+        self.choose(Some(service));
         self.address.set(String::new());
         self.password.set(String::new());
         self.stage.set(Stage::Connect);

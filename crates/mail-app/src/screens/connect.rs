@@ -19,6 +19,8 @@ use zgx::{
 
 const WIDTH: f32 = 420.;
 
+pub const SERVICES: [(&str, Service); 2] = [("Gmail", Service::Google), ("Outlook ou Hotmail", Service::Microsoft)];
+
 pub fn connect(session: &Session) -> View {
     let session = session.clone();
     let shown =
@@ -71,8 +73,7 @@ fn paragraph(words: &str) -> View {
 }
 
 fn offer(session: &Session) -> View {
-    let choices = [("Gmail", Service::Google), ("Outlook ou Hotmail", Service::Microsoft)];
-    let lines = choices.map(|(label, service)| {
+    let lines = SERVICES.map(|(label, service)| {
         choice(label, service).on_click(with!([session] move || session.choose(Some(service))))
     });
     column()
@@ -82,13 +83,15 @@ fn offer(session: &Session) -> View {
         .child(column().items_stretch().children(lines).child(div().h(1.).bg(BORDER)))
         .when(session.has_mails(), |view| {
             view.child(
-                row().child(quiet(None, "Retour aux mails").on_click(with!([session] move || session.back_to_mails()))),
+                row()
+                    .ml(-14.)
+                    .child(quiet(None, "Retour aux mails").on_click(with!([session] move || session.back_to_mails()))),
             )
         })
 }
 
 /// A service, on a line of its own. The arrow moves on under the pointer.
-fn choice(label: &'static str, service: Service) -> View {
+pub fn choice(label: &'static str, service: Service) -> View {
     component(move |cx| {
         let over = cx.state(false);
         let part = while_on(cx, QUICK, &over);
@@ -129,8 +132,13 @@ fn boxed(label: &str, hint: &str, value: &Signal<String>, secret: bool, first: O
         None => field,
     };
     let field = filling(menu::editing(field));
-    let line = row().h(40.).px(12.).items_center().rounded(8.).border_1().border_color(EDGE).child(field);
-    column().gap(8.).items_stretch().child(paragraph(label)).child(line)
+    let line = row()
+        .h(34.)
+        .items_center()
+        .border_edges(Insets { bottom: 1., ..Default::default() })
+        .border_color(EDGE)
+        .child(field);
+    column().items_stretch().child(paragraph(label)).child(line)
 }
 
 /// The end of a form: what sends it, Enter too, and the way back.

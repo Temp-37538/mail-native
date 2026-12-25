@@ -5,9 +5,11 @@ mod app;
 mod carried;
 mod clock;
 mod layout;
+mod mailto;
 mod menu;
 mod motion;
 mod native;
+mod preferences;
 mod reply;
 mod screens;
 mod session;
@@ -21,8 +23,10 @@ use mail_data::{
     demo::{ACCOUNTS, Demo},
 };
 use mail_store::Homes;
+use preferences::{Preferences, Saved};
 use session::{Session, Stage};
 use std::{
+    cell::RefCell,
     io::{Read, Write},
     path::PathBuf,
     process::ExitCode,
@@ -35,7 +39,9 @@ use zgx::{
     reactive::Runtime,
     theme::{self, ThemeKind, Themes},
 };
-use zgx_desktop::{Application, FontData, TaskSpawner, Titlebar, WindowOptions};
+use zgx_desktop::{
+    Application, ApplicationEvent, FontData, TaskSpawner, Titlebar, WindowFactory, WindowHandle, WindowOptions,
+};
 
 const FONTS: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/Geist-Regular.ttf"),
@@ -100,9 +106,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     for font in FONTS {
         application = application.font(FontData::new(Arc::<[u8]>::from(font))?);
     }
+    // The mails shown, and the window they are in, for what Windows asks.
+    let front: Rc<RefCell<Option<Front>>> = Rc::default();
+    let asked = with!([front] move |event: ApplicationEvent, _: &WindowFactory| {
+        let front = front.borrow();
+        let Some((window, app)) = &*front else { return };
+        window.set_visible(true);
+        window.request_focus();
+        let ApplicationEvent::OpenUrls(urls) = event else { return };
+        if let (Some(app), Some(draft)) = (app(), urls.iter().find_map(|url| mailto::draft(url))) {
+            app.settings.set(None);
+            app.write_with(draft);
+        }
+    });
+    let demo = std::env::var_os("MAIL_DEMO").is_some();
+    let data = data_folder().filter(|_| !demo);
+    // Only as Windows starts: opened by hand, it shows.
+    let hidden = std::env::args().any(|word| word == native::HIDDEN) && Saved::of(data.as_ref()).background;
     application
+        .on_application_event(asked)
         .window(WindowOptions {
             title: "Mail".into(),
+            visible: !hidden,
             width: 1280.,
             height: 820.,
             min_size: Some((940., 600.)),
@@ -116,10 +141,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // Ctrl + F goes to the app's own search.
             cx.ui.set_find_in_page(false);
             let (runtime, tasks) = (cx.ui.runtime.clone(), cx.tasks.clone());
-            let stage = match start(&runtime, &tasks) {
-                Ok(view) => view,
-                Err(error) => stopped(&error),
+            let preferences = Preferences::new(data, &runtime);
+            let (stage, app) = match start(&preferences, &runtime, &tasks) {
+                Ok(started) => started,
+                Err(error) => (stopped(&error), Rc::new(|| None) as Mails),
             };
+            let let_go = with!([app] move || {
+                if let Some(app) = app() {
+                    app.let_go();
+                }
+            });
+            let windows = cx.windows.clone();
+            preferences.quit.replace(Some(Rc::new(with!([let_go] move || {
+                let_go();
+                windows.quit();
+            }))));
+            let window = cx.window.clone();
+            cx.on_close_requested(with!([window] move || {
+                let stays = preferences.background.with_untracked(|on| *on);
+                if stays {
+                    window.set_visible(false);
+                }
+                !stays
+            }));
+            cx.on_closed(let_go);
+            front.replace(Some((window, app)));
             let outlined = with!([tasks] move |_| {
                 tasks.spawn(async {
                     // The window is there once it has drawn.
@@ -143,25 +189,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// What fills the window, from now until it closes.
-fn start(runtime: &Runtime, tasks: &TaskSpawner) -> Result<View, String> {
+/// The window, and what gives the mails it shows once there are some.
+type Front = (WindowHandle, Mails);
+type Mails = Rc<dyn Fn() -> Option<App>>;
+
+/// What fills the window, from now until it closes, and what gives its mails.
+fn start(preferences: &Rc<Preferences>, runtime: &Runtime, tasks: &TaskSpawner) -> Result<(View, Mails), String> {
     if std::env::var_os("MAIL_DEMO").is_some() {
         let boxes = (1..=ACCOUNTS).map(|number| Arc::new(Demo::new(number, clock::now)) as Arc<dyn Mailbox>);
         let accounts = Accounts::new(boxes.collect(), None).map_err(|error| error.to_string())?;
-        let exits = Exits { add: Rc::new(|| {}), sign_in: Rc::new(|_| {}), leave: Rc::new(|_| {}) };
-        let app = App::new(accounts, Layout::open(None, runtime), runtime, tasks, exits)?;
-        return Ok(screens::shell::shell(&app));
+        let exits = Exits { add: Rc::new(|_| {}), sign_in: Rc::new(|_| {}), leave: Rc::new(|_| {}) };
+        let app = App::new(accounts, Layout::open(None, runtime), preferences.clone(), runtime, tasks, exits)?;
+        return Ok((screens::shell::shell(&app), Rc::new(move || Some(app.clone()))));
     }
     let data = data_folder().ok_or("Le dossier de l'appli est introuvable.")?;
     std::fs::create_dir_all(&data).map_err(|error| error.to_string())?;
-    let session = Session::new(Homes { tools: carried::tools(&data)?, data }, runtime, tasks)?;
+    let session = Session::new(Homes { tools: carried::tools(&data)?, data }, preferences.clone(), runtime, tasks)?;
     let shown = with!([session] move || session.stage.get());
+    let app = with!([session] move || session.app());
     let view = switch(shown, move |stage, _| match stage {
         Stage::Connect => screens::connect::connect(&session),
         Stage::Mails(app) => screens::shell::shell(&app),
         Stage::Stopped(error) => stopped(&error),
     });
-    Ok(view.flex_col().items_stretch().w_full().h_full())
+    Ok((view.flex_col().items_stretch().w_full().h_full(), Rc::new(app)))
 }
 
 fn stopped(error: &str) -> View {
@@ -174,6 +225,8 @@ fn register_theme(themes: &Themes) {
         theme::Theme::new(THEME, ThemeKind::Dark)
             .extending(theme::DARK)
             .with(tok::BACKGROUND, ui::BACKGROUND)
+            // Light enough for the blurred mails to be made out.
+            .with(tok::BACKDROP, ui::fade(ui::SHADOW, 0.35))
             .with(tok::SURFACE_BASE, ui::BACKGROUND)
             .with(tok::SURFACE_RAISED, ui::CARD)
             .with(tok::SURFACE_OVERLAY, ui::BACKGROUND)
