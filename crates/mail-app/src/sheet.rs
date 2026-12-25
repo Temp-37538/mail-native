@@ -323,28 +323,10 @@ impl Sheet {
 
     /// Has the image of the page show in its place, while `needed` holds.
     pub fn freeze(&self, needed: impl Fn() -> bool + 'static) {
-        let (still, aside, tasks) = (self.still.clone(), self.aside.clone(), self.tasks.clone());
+        let (still, aside) = (self.still.clone(), self.aside.clone());
         self.web.snapshot(SnapshotArea::Visible, move |image| {
             // It takes a moment: the settings may be closed already.
-            let essai = std::env::var("MAIL_ESSAI").unwrap_or_default();
-            measure(&format!("reponse {essai} : {:?} {}\n", image.as_ref().map(|i| (i.width(), i.height())), needed()));
             if needed() {
-                let image = match &*essai {
-                    "b" | "c" => image.map(|image| Arc::new(blurred(&image))),
-                    _ => image,
-                };
-                if essai == "c" {
-                    still.set(image.map_or(Still::Hidden, Still::Image));
-                    return;
-                }
-                if essai == "d" {
-                    still.set(image.map_or(Still::Hidden, Still::Image));
-                    tasks.spawn(async move {
-                        zgx::timer::sleep(Duration::from_millis(400)).await;
-                        aside.set(true);
-                    });
-                    return;
-                }
                 if let Err(error) = &image {
                     measure(&format!("pas d'image de la page : {error}\n"));
                 }
@@ -405,30 +387,6 @@ impl Sheet {
             Target::Mail(address) => address,
         })
     }
-}
-
-/// PROVISOIRE
-fn blurred(image: &ImageData) -> ImageData {
-    const STEP: usize = 8;
-    let (w, h) = (image.width() as usize, image.height() as usize);
-    let (nw, nh) = (w.div_ceil(STEP), h.div_ceil(STEP));
-    let pixels = image.pixels_now();
-    let mut out = Vec::with_capacity(nw * nh * 4);
-    for y in 0..nh {
-        for x in 0..nw {
-            let (mut sum, mut count) = ([0_u32; 3], 0);
-            for py in y * STEP..((y + 1) * STEP).min(h) {
-                for px in x * STEP..((x + 1) * STEP).min(w) {
-                    let at = (py * w + px) * 4;
-                    (0..3).for_each(|c| sum[c] += u32::from(pixels[at + c]));
-                    count += 1;
-                }
-            }
-            out.extend(sum.map(|c| (c / count) as u8));
-            out.push(255);
-        }
-    }
-    ImageData::new(nw as u32, nh as u32, out).unwrap()
 }
 
 /// For the trials on Windows: how long pages take.
