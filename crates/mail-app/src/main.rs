@@ -108,16 +108,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     // The mails shown, and the window they are in, for what Windows asks.
     let front: Rc<RefCell<Option<Front>>> = Rc::default();
-    let asked = with!([front] move |event: ApplicationEvent, _: &WindowFactory| {
+    // A link may start the app: it waits for the window.
+    let links: Rc<RefCell<Vec<String>>> = Rc::default();
+    let follow = with!([front, links] move || {
         let front = front.borrow();
-        let Some((window, app)) = &*front else { return };
-        window.set_visible(true);
-        window.request_focus();
-        let ApplicationEvent::OpenUrls(urls) = event else { return };
-        if let (Some(app), Some(draft)) = (app(), urls.iter().find_map(|url| mailto::draft(url))) {
+        let Some((_, mails)) = &*front else { return };
+        let links = links.take();
+        if let (Some(app), Some(draft)) = (mails(), links.iter().find_map(|link| mailto::draft(link))) {
             app.settings.set(None);
             app.write_with(draft);
         }
+    });
+    let asked = with!([front, links, follow] move |event: ApplicationEvent, _: &WindowFactory| {
+        if let ApplicationEvent::OpenUrls(urls) = event {
+            links.borrow_mut().extend(urls);
+        }
+        if let Some((window, _)) = &*front.borrow() {
+            window.set_visible(true);
+            window.request_focus();
+        }
+        follow();
     });
     let demo = std::env::var_os("MAIL_DEMO").is_some();
     let data = data_folder().filter(|_| !demo);
@@ -166,6 +176,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }));
             cx.on_closed(let_go);
             front.replace(Some((window, app)));
+            follow();
             let outlined = with!([tasks] move |_| {
                 tasks.spawn(async {
                     // The window is there once it has drawn.
