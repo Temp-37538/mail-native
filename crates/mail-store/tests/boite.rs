@@ -153,6 +153,13 @@ impl Trial {
         self.store.send(None, draft).expect("queued");
         assert!(self.list(Place::Folder(Role::Drafts), "").is_empty(), "un mail qui part n'est plus un brouillon");
         let exchange = self.store.exchange(false).expect("sent");
+        if !exchange.refused.is_empty() {
+            // Why, in the words of the server.
+            println!(
+                "Envoi refusé : {}",
+                fs::read_to_string(self.home.data.join("journal-envoi.txt")).unwrap_or_default()
+            );
+        }
         assert_eq!((exchange.sent, exchange.waiting, exchange.refused), (1, 0, Vec::new()));
     }
 }
