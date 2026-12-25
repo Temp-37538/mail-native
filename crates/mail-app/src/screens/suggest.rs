@@ -161,6 +161,25 @@ impl Suggestions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trial::Trial;
+
+    #[test]
+    fn the_longest_name_leaves_its_address_in_sight() {
+        let here = Trial::new();
+        let address = "contact@courrier.example";
+        here.app.people.set(vec![Person { name: "Marie Durand ".repeat(30), address: address.into() }]);
+        let app = here.app.clone();
+        let line = app.runtime.signal(String::new());
+        // Typed once the field is there.
+        here.app.tasks.spawn(with!([line] async move {
+            zgx::timer::sleep(std::time::Duration::from_millis(10)).await;
+            line.set("mar".into());
+        }));
+        let list = component(move |cx| Suggestions::new(&app, &line, cx).list());
+        let texts = here.laid_out(600., list);
+        let (_, place) = texts.iter().find(|(text, _)| text == address).expect("proposée");
+        assert!(place.width > 140. && place.x + place.width <= 440., "{place:?}");
+    }
 
     #[test]
     fn a_whole_address_is_not_replaced() {

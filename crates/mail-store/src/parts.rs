@@ -238,6 +238,15 @@ mod tests {
     }
 
     #[test]
+    fn an_image_shown_twice_is_kept_once() {
+        let html = "--a\r\nContent-Type: text/html\r\n\r\n<p><img src=\"cid:logo@x\"></p>\r\n";
+        let logo = "--a\r\nContent-Type: image/png\r\nContent-ID: <logo@x>\r\n\r\nABC\r\n";
+        let mail = format!("Content-Type: multipart/mixed; boundary=a\r\n\r\n{html}{html}{html}{logo}--a--\r\n");
+        let page = Parts::of(mail.as_bytes()).page.unwrap();
+        assert_eq!((page.images.len(), page.html.matches("image/0").count()), (1, 3), "{}", page.html);
+    }
+
+    #[test]
     fn a_long_mail_is_no_strange_mail() {
         let name = "Relevé de compte ".repeat(200);
         let part = format!("--a\r\nContent-Disposition: attachment;\r\n filename=\"{name}\"\r\n\r\nx\r\n");
