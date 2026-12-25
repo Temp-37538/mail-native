@@ -31,7 +31,7 @@ const SENT = "[Gmail]/Messages envoy&AOk-s";
 const ALL = "[Gmail]/Tous les messages";
 const STARRED = "[Gmail]/Suivis";
 const uses = new Map([
-  ["INBOX", ""], ["Famille", ""], [ALL, "\\All"], [SENT, "\\Sent"], ["[Gmail]/Brouillons", "\\Drafts"],
+  ["INBOX", ""], ["Famille", ""], ["Maison", ""], ["Maison/Re&AOc-us", ""], ["Projets/2026", ""], [ALL, "\\All"], [SENT, "\\Sent"], ["[Gmail]/Brouillons", "\\Drafts"],
   [SPAM, "\\Junk"], [TRASH, "\\Trash"], ["[Gmail]/Important", "\\Important"], [STARRED, "\\Flagged"],
 ]);
 
@@ -262,6 +262,11 @@ const imap = (socket) => {
       case "CREATE":
         if (uses.has(name)) return say(`${tag} NO [ALREADYEXISTS] Duplicate folder name ${name} (Failure)`);
         return uses.set(name, ""), say(`${tag} OK Success`);
+      case "DELETE":
+        // Le libellé part, ses mails restent.
+        if (uses.get(name) !== "" || name === "INBOX") return say(`${tag} NO [CANNOT] ${name} (Failure)`);
+        for (const mail of mails) (mail.labels.delete(name), settle(mail));
+        return uses.delete(name), say(`${tag} OK Success`);
       case "SELECT": case "EXAMINE":
         if (!uses.has(name)) return say(`${tag} NO [NONEXISTENT] Unknown Mailbox: ${name} (Failure)`);
         selected = name;
@@ -381,6 +386,8 @@ fill("m1", "Nora Petit", "nora@voisins.example", "Clés du local", 4300, ["INBOX
 fill("m2", "Banque Orée", "releves@oree.example", "Votre relevé de décembre est disponible", 1500, ["INBOX"], [], part("text/html", "<h1>Votre relevé</h1><p>Bonjour,</p><p>Votre relevé du mois de <b>décembre</b> est disponible.</p><p>Banque Orée</p>"));
 fill("m6", "Loterie", "gains@loterie.example", "Vous avez gagné", 600, [SPAM], [], text("Cliquez ici."));
 fill("m3", "École Al-Bayane", "cours@al-bayane.example", "Cours d'arabe : leçon 4", 290, ["INBOX", "Famille"], ["\\Seen", "\\Flagged"], text("As-salâmu ʿalaykum,\n\nLa leçon 4 porte sur la phrase nominale. À préparer pour la prochaine fois :\n\nالكتابُ جديدٌ\nالبيتُ كبيرٌ\n\nLe cours commence à 18 h 30."));
+fill("m8", "Électricité du Val", "factures@val.example", "Votre facture de novembre", 20 * DAY, ["Maison/Re&AOc-us"], [], text("Bonjour,\n\nVotre facture de novembre est de 42 €."));
+fill("m9", "Atelier Marval", "contact@marval.example", "Devis de la cuisine", 9 * DAY, ["Maison"], ["\\Seen"], text("Bonjour,\n\nVoici le devis de la cuisine, valable deux mois.\n\nNadia"));
 fill("m4", "Karim Belhadj", "karim@amis.example", "Samedi matin ?", 95, ["INBOX"], [], text("Salut,\n\nJe passe dans ton coin samedi matin. On se retrouve vers 10 h ?\n\nKarim"));
 fill("m5", "Léa Fontanel", "lea@studio.example", "Plans du salon, version 3", 12, ["INBOX"], [], attached("Bonjour,\n\nVoici la troisième version des plans. J'ai tenu compte de tes remarques sur la fenêtre et la bibliothèque.\n\nDis-moi si on peut lancer le devis.\n\nLéa", "plans-v3.pdf"));
 

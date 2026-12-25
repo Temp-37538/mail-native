@@ -8,7 +8,7 @@ use crate::{
     ui::*,
     with,
 };
-use mail_data::{Place, Role};
+use mail_data::{Place, Role, text::fold};
 use std::{f32::consts::FRAC_PI_2, rc::Rc};
 use zgx::{compose::prelude::*, scene::Insets};
 
@@ -39,6 +39,7 @@ pub fn role_name(role: Role) -> &'static str {
         Role::Archive => "Archives",
         Role::Spam => "Spam",
         Role::Trash => "Corbeille",
+        Role::Own(name) => name.rsplit('/').next().unwrap_or(name),
     }
 }
 
@@ -50,6 +51,7 @@ pub fn place_icon(place: Place) -> Icon {
         Place::Folder(Role::Archive) => Icon::Archive,
         Place::Folder(Role::Spam) => Icon::Spam,
         Place::Folder(Role::Trash) => Icon::Trash,
+        Place::Folder(Role::Own(_)) => Icon::Folder,
         Place::Blocked => Icon::Block,
         Place::Starred => Icon::Star,
         Place::Everywhere => Icon::Search,
@@ -81,6 +83,7 @@ pub fn sidebar(app: &App) -> View {
             .child(heading("Dossiers"))
             .children(FOLDERS.map(|place| existing(&app, place)))
             .child(more(&app))
+            .children(app.lines.iter().map(|line| own_folders(&app, line)).collect::<Vec<_>>())
             .child(recents(&app));
         let places = scroll(cx.state(0.))
             .scrollbar_style(edge_bar())
@@ -204,6 +207,64 @@ fn more(app: &App) -> View {
     column().w_full().shrink_0().items_stretch().child(head).child(places)
 }
 
+/// A folder of the person in its tree: its name there, how deep it is, and
+/// the whole name.
+type Branch = (String, usize, &'static str);
+
+/// Puts folders under those they are in. One in a folder that is not listed
+/// keeps its name.
+fn tree(mut names: Vec<&'static str>) -> Vec<Branch> {
+    names.sort_by_cached_key(|name| name.split('/').map(fold).collect::<Vec<_>>());
+    let branch = |name: &&'static str| {
+        let above = |inner: &str| name.strip_prefix(inner).is_some_and(|rest| rest.starts_with('/'));
+        let above: Vec<_> = names.iter().filter(|other| above(other)).collect();
+        let start = above.iter().map(|other| other.len() + 1).max().unwrap_or(0);
+        (name[start..].to_owned(), above.len(), *name)
+    };
+    names.iter().map(branch).collect()
+}
+
+/// The folders that an account has of its own, under its address.
+fn own_folders(app: &App, line: &Rc<Line>) -> View {
+    let number = line.number;
+    let folders = with!([app] move || tree(app.own_folders(number)));
+    let view = with!([app, line] move |folders: Vec<Branch>, _: &mut Context| {
+        if folders.is_empty() {
+            return None;
+        }
+        let unfolded = with!([app] move || app.layout.folded.with(|all| !all.contains(&number)));
+        let press = with!([app] move || app.layout.fold_or_unfold_own(number));
+        let spoken = format!("les dossiers de {}", line.owner.address);
+        let head = plain(format!("Déplier ou replier {spoken}"))
+            .w_full()
+            .h(32.)
+            .px(10.)
+            .gap(10.)
+            .rounded(8.)
+            .items_center()
+            .justify_start()
+            .text_color(MUTED)
+            .hover(|s| s.bg(RAISED))
+            .child(symbol_of(&line))
+            .child(filling(text(line.owner.address.clone()).text_size(12.5).truncate()))
+            .on_click(press.clone());
+        let head = row().w_full().items_center().child(arrow(&spoken, unfolded.clone(), press)).child(filling(head));
+        let folders = with!([app] move || {
+            let one = |(label, depth, name): &Branch| {
+                let place = Place::Folder(Role::own(name));
+                let icon = icon_plain(Icon::Folder, 15.);
+                let spoken = format!("{name}, dossier");
+                // Beyond a few levels, the name needs the room.
+                let indent = 14. * (*depth).min(4) as f32;
+                link_as(&app, place, Some(number), spoken, label.clone(), icon, 13.).pl(10. + indent)
+            };
+            column().w_full().pl(ARROW).pt(2.).gap(2.).items_stretch().children(folders.iter().map(one).collect::<Vec<_>>())
+        });
+        Some(column().w_full().pt(8.).items_stretch().child(head).child(unfold(unfolded, folders)))
+    });
+    wide(switch_or_none(folders, view))
+}
+
 /// The places of « Plus » opened lately.
 fn recents(app: &App) -> View {
     let view = with!([app] move |places: Vec<Place>, _: &mut Context| {
@@ -240,28 +301,32 @@ fn existing(app: &App, place: Place) -> View {
     wide(switch_or_none(shown, view))
 }
 
+/// What unfolds something and folds it back.
+fn arrow(what: &str, unfolded: impl Fn() -> bool + Clone + 'static, press: impl Fn() + 'static) -> View {
+    let spoken = format!("Déplier ou replier {what}");
+    component(move |cx| {
+        // Down when unfolded, to the right otherwise.
+        let down = with!([unfolded] move || if unfolded() { 0. } else { 1. });
+        let from = cx.runtime().untracked(&down);
+        let turn = follow(cx, from, QUICK, down);
+        plain(spoken)
+            .size(ARROW, 32.)
+            .items_center()
+            .justify_center()
+            .expanded_when(unfolded)
+            .child(icon(Icon::Down, 14., FAINT).reactive_style(move || Styles::new().rotate(-FRAC_PI_2 * turn.get())))
+            .on_click(press)
+    })
+    .shrink_0()
+}
+
 fn whole(app: &App, place: Place) -> View {
     let all = link(app, place, None);
     if !app.several() {
         return all;
     }
     let unfolded = with!([app] move || app.layout.unfolded.with(|places| places.contains(&place)));
-    let arrow = component(with!([app, unfolded] move |cx| {
-        // Down when unfolded, to the right otherwise.
-        let down = with!([unfolded] move || if unfolded() { 0. } else { 1. });
-        let from = cx.runtime().untracked(&down);
-        let turn = follow(cx, from, QUICK, down);
-        plain(format!("Déplier ou replier {}", place_name(place)))
-            .size(ARROW, 32.)
-            .items_center()
-            .justify_center()
-            .expanded_when(unfolded)
-            .child(
-                icon(Icon::Down, 14., FAINT)
-                    .reactive_style(move || Styles::new().rotate(-FRAC_PI_2 * turn.get())),
-            )
-            .on_click(with!([app] move || app.layout.fold_or_unfold(place)))
-    }));
+    let arrow = arrow(place_name(place), unfolded.clone(), with!([app] move || app.layout.fold_or_unfold(place)));
     let accounts = unfold(
         unfolded,
         with!([app] move || {
@@ -279,7 +344,7 @@ fn whole(app: &App, place: Place) -> View {
     column()
         .w_full()
         .items_stretch()
-        .child(row().w_full().items_center().child(arrow.shrink_0()).child(filling(all)))
+        .child(row().w_full().items_center().child(arrow).child(filling(all)))
         .child(accounts)
 }
 
@@ -302,6 +367,15 @@ pub fn symbol_of(line: &Line) -> View {
 /// Opens a place, for all the accounts or for one.
 fn link(app: &App, place: Place, line: Option<&Rc<Line>>) -> View {
     let only = line.map(|line| line.number);
+    let (label, symbol, size) = match line {
+        Some(line) => (line.owner.address.clone(), symbol_of(line), 12.5),
+        None => (place_name(place).to_owned(), icon_plain(place_icon(place), 16.), 13.),
+    };
+    let spoken = if line.is_some() { format!("{}, {label}", place_name(place)) } else { label.clone() };
+    link_as(app, place, only, spoken, label, symbol, size)
+}
+
+fn link_as(app: &App, place: Place, only: Option<u32>, spoken: String, label: String, symbol: View, size: f32) -> View {
     let current = with!([app] move || app.listed() == place && app.only.get() == only);
     // The mails to read, or those to finish.
     let count = with!([app] move || {
@@ -311,7 +385,7 @@ fn link(app: &App, place: Place, line: Option<&Rc<Line>>) -> View {
             let folders = asked.flat_map(|(_, folders)| folders).filter(|folder| folder.role == role);
             folders
                 .map(|folder| match role {
-                    Role::Inbox => folder.unread,
+                    Role::Inbox | Role::Own(_) => folder.unread,
                     Role::Drafts => folder.total,
                     _ => 0,
                 })
@@ -321,11 +395,6 @@ fn link(app: &App, place: Place, line: Option<&Rc<Line>>) -> View {
     let count = switch_or_none(count, |count, _| {
         (count > 0).then(|| text(thousands(count)).text_size(12.).font_weight(500).text_color(MUTED))
     });
-    let (label, symbol, size) = match line {
-        Some(line) => (line.owner.address.clone(), symbol_of(line), 12.5),
-        None => (place_name(place).to_owned(), icon_plain(place_icon(place), 16.), 13.),
-    };
-    let spoken = if line.is_some() { format!("{}, {label}", place_name(place)) } else { label.clone() };
     plain(spoken)
         .w_full()
         .h(32.)
@@ -344,4 +413,19 @@ fn link(app: &App, place: Place, line: Option<&Rc<Line>>) -> View {
         .child(filling(text(label).text_size(size).truncate()))
         .child(count)
         .on_click(with!([app] move || app.go(place, only)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_are_under_those_they_are_in() {
+        let tree = tree(vec!["Projets/2026", "Maison/Reçus", "Maison bis", "école", "Maison", "Maison/Reçus/Eau"]);
+        let shown: Vec<_> = tree.iter().map(|(label, depth, _)| (label.as_str(), *depth)).collect();
+        assert_eq!(
+            shown,
+            [("école", 0), ("Maison", 0), ("Reçus", 1), ("Eau", 2), ("Maison bis", 0), ("Projets/2026", 0)]
+        );
+    }
 }

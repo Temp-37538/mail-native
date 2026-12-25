@@ -7,7 +7,7 @@ use std::{fs, path::PathBuf, sync::Arc};
 pub const FILE: &str = "brouillons.json";
 const PREFIX: &str = "brouillon-";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Entry {
     number: u64,
     pub to: String,
@@ -24,6 +24,9 @@ pub struct Entry {
     /// Deleted, until the next start: this can be taken back.
     #[serde(default)]
     trashed: bool,
+    /// Written by an agent, and as it left it: the agent may delete it.
+    #[serde(default)]
+    by_agent: bool,
 }
 
 impl Entry {
@@ -102,19 +105,39 @@ impl Drafts {
         let id = match known {
             Some(id) => {
                 let entry = self.find(id)?;
+                // What the person touched is theirs. An agent may have deleted
+                // it while they were writing: it is back.
+                let same = (&entry.to, &entry.subject, &entry.body) == (&to, &subject, &body);
+                (entry.by_agent, entry.trashed) = (entry.by_agent && same, false);
                 (entry.to, entry.subject, entry.body, entry.answers, entry.date) = (to, subject, body, answers, date);
                 id.to_owned()
             }
             None => {
                 let number = self.entries.iter().map(|entry| entry.number).max().unwrap_or(0) + 1;
-                let entry =
-                    Entry { number, to, subject, body, answers, date, starred: false, leaving: None, trashed: false };
-                self.entries.push(entry);
+                self.entries.push(Entry { number, to, subject, body, answers, date, ..Entry::default() });
                 format!("{PREFIX}{number}")
             }
         };
         self.write()?;
         Ok(id)
+    }
+
+    pub fn save_of_agent(&mut self, draft: Draft, date: i64) -> Result<String, Error> {
+        let id = self.save(None, draft, date)?;
+        self.find(&id)?.by_agent = true;
+        self.write()?;
+        Ok(id)
+    }
+
+    /// Those that agents wrote and may delete.
+    pub fn of_agents(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|entry| entry.by_agent && entry.is_listed())
+    }
+
+    /// Deletes one of those, and no other.
+    pub fn drop_of_agent(&mut self, id: &str) -> Result<(), Error> {
+        self.of_agents().find(|entry| entry.id() == id).ok_or(Error::Missing)?;
+        self.change(id, None, Some(true)).map(drop)
     }
 
     pub fn change(&mut self, id: &str, starred: Option<bool>, trashed: Option<bool>) -> Result<Before, Error> {
@@ -139,5 +162,34 @@ impl Drafts {
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
         self.entries.retain(|entry| entry.id() != id);
         self.write()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_deletes_only_what_it_wrote() {
+        let file = std::env::temp_dir().join(format!("mail-brouillons-{}.json", std::process::id()));
+        let draft = |body: &str| Draft { body: body.into(), ..Draft::default() };
+        let mut drafts = Drafts::open(file.clone(), 1).unwrap();
+        let person = drafts.save(None, draft("le mien"), 1).unwrap();
+        let [dropped, corrected, leaving] = ["a", "b", "c"].map(|body| drafts.save_of_agent(draft(body), 1).unwrap());
+        drafts.save(Some(&corrected), draft("b, corrigé"), 2).unwrap();
+        drafts.set_leaving(&leaving, Some("4".into())).unwrap();
+
+        let mut drafts = Drafts::open(file.clone(), 1).unwrap();
+        for kept in [&*person, &corrected, &leaving, "brouillon-9"] {
+            assert_eq!(drafts.drop_of_agent(kept), Err(Error::Missing));
+        }
+        drafts.drop_of_agent(&dropped).unwrap();
+        assert_eq!((drafts.of_agents().count(), drafts.drop_of_agent(&dropped)), (0, Err(Error::Missing)));
+
+        // The person was writing over it.
+        drafts.save(Some(&dropped), draft("a, repris"), 3).unwrap();
+        let drafts = Drafts::open(file.clone(), 1).unwrap();
+        assert_eq!(drafts.get(&dropped).unwrap().body, "a, repris");
+        fs::remove_file(file).unwrap();
     }
 }

@@ -155,6 +155,7 @@ fn nothing(app: &App) -> View {
         _ if app.starting() => {
             empty(Icon::Inbox, "Réception des mails", "La première fois peut prendre quelques minutes.")
         }
+        (Place::Folder(Role::Own(_)), _) => empty(Icon::Folder, "Aucun mail", "Rien ici depuis 90 jours."),
         (place, false) => empty(place_icon(place), "Aucun mail", "Ce dossier est vide."),
     })
 }
@@ -233,7 +234,7 @@ fn day(name: &str) -> View {
         .pl(34.)
         .items_center()
         .border_edges(UNDER)
-        .border_color(BORDER)
+        .border_color(BETWEEN)
         .child(text(name.to_owned()).text_size(12.).font_weight(500).text_color(FAINT))
 }
 
@@ -302,7 +303,7 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
         .gap(9.)
         .items_center()
         .border_edges(UNDER)
-        .border_color(BORDER)
+        .border_color(BETWEEN)
         .cursor(Cursor::Pointer)
         .role(Semantic::ListBoxOption)
         .focusable(false)

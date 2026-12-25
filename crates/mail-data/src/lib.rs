@@ -7,7 +7,11 @@ pub mod text;
 
 pub use accounts::Accounts;
 
-use std::{collections::HashSet, fmt, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fmt,
+    sync::{Arc, Mutex},
+};
 
 /// A mail among those of every account.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -31,6 +35,23 @@ pub enum Role {
     Archive,
     Spam,
     Trash,
+    /// One the person made, or a label of Gmail, by its name with those it is
+    /// in: `Maison/Travaux`. Two accounts may have the same.
+    Own(&'static str),
+}
+
+impl Role {
+    /// The folder of this name. The names are few and kept until the end.
+    pub fn own(name: &str) -> Self {
+        static NAMES: Mutex<BTreeSet<&str>> = Mutex::new(BTreeSet::new());
+        let mut names = NAMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let known = names.get(name).copied();
+        Self::Own(known.unwrap_or_else(|| {
+            let kept: &'static str = name.to_owned().leak();
+            names.insert(kept);
+            kept
+        }))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

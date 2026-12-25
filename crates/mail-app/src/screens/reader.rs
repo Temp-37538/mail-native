@@ -137,7 +137,10 @@ fn toolbar(app: &App, is_draft: bool) -> View {
         app.current().is_some_and(|mail| matches!(mail.folder, Role::Archive | Role::Trash | Role::Spam))
     });
     let account = with!([app] move || app.current().map(|mail| mail.id.account));
-    let can_archive = with!([app] move || app.has(Role::Archive, account()));
+    let can_archive = with!([app] move || {
+        let is_filed = app.current().is_some_and(|mail| matches!(mail.folder, Role::Own(_)));
+        !is_filed && app.has(Role::Archive, account())
+    });
     let archive = switch_or_none(
         move || (put_away(), can_archive()),
         with!([app] move |(away, can_archive): (bool, bool), _| {

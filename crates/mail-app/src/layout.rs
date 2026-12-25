@@ -22,15 +22,21 @@ pub struct Layout {
     file: Option<PathBuf>,
     /// The places that show their accounts.
     pub unfolded: Signal<Vec<Place>>,
+    /// The accounts whose own folders are folded.
+    pub folded: Signal<Vec<u32>>,
     pub more: Signal<bool>,
     pub recents: Signal<Vec<Place>>,
 }
 
-/// One line a list: its name, then those of its places.
-fn read(text: &str, list: &str) -> Vec<Place> {
+/// One line a list: its name, then what is in it.
+fn words<'a>(text: &'a str, list: &str) -> impl Iterator<Item = &'a str> {
     let line = text.lines().find_map(|line| line.strip_prefix(list)?.strip_prefix(" :"));
+    line.unwrap_or_default().split_whitespace()
+}
+
+fn read(text: &str, list: &str) -> Vec<Place> {
     let place = |word: &str| NAMES.iter().find(|(_, name)| *name == word).map(|(place, _)| *place);
-    line.unwrap_or_default().split_whitespace().filter_map(place).collect()
+    words(text, list).filter_map(place).collect()
 }
 
 fn write(list: &str, places: &[Place]) -> String {
@@ -38,30 +44,52 @@ fn write(list: &str, places: &[Place]) -> String {
     format!("{list} :{}\n", names.collect::<String>())
 }
 
+fn toggle<T: PartialEq>(all: &mut Vec<T>, one: T) {
+    match all.iter().position(|known| *known == one) {
+        Some(at) => drop(all.remove(at)),
+        None => all.push(one),
+    }
+}
+
 impl Layout {
     pub fn open(file: Option<PathBuf>, r: &Runtime) -> Self {
         let spam = Place::Folder(Role::Spam);
-        let (unfolded, recents) = match file.as_ref().and_then(|file| fs::read_to_string(file).ok()) {
-            Some(text) => (read(&text, "deplies"), read(&text, "recents")),
-            None => (vec![Place::Folder(Role::Inbox), spam], vec![spam]),
+        let (unfolded, recents, folded) = match file.as_ref().and_then(|file| fs::read_to_string(file).ok()) {
+            Some(text) => {
+                let folded = words(&text, "replies").filter_map(|number| number.parse().ok()).collect();
+                (read(&text, "deplies"), read(&text, "recents"), folded)
+            }
+            None => (vec![Place::Folder(Role::Inbox), spam], vec![spam], Vec::new()),
         };
-        Self { file, unfolded: r.signal(unfolded), more: r.signal(false), recents: r.signal(recents) }
+        Self {
+            file,
+            unfolded: r.signal(unfolded),
+            folded: r.signal(folded),
+            more: r.signal(false),
+            recents: r.signal(recents),
+        }
     }
 
     /// Losing it costs a click: a failure is not told.
     fn keep(&self) {
         if let Some(file) = &self.file {
+            let folded: String =
+                self.folded.with_untracked(|all| all.iter().map(|number| format!(" {number}")).collect());
             let text = self.unfolded.with_untracked(|all| write("deplies", all))
-                + &self.recents.with_untracked(|all| write("recents", all));
+                + &self.recents.with_untracked(|all| write("recents", all))
+                + &format!("replies :{}\n", folded);
             let _ = fs::write(file, text);
         }
     }
 
     pub fn fold_or_unfold(&self, place: Place) {
-        self.unfolded.update(|all| match all.iter().position(|one| *one == place) {
-            Some(at) => drop(all.remove(at)),
-            None => all.push(place),
-        });
+        self.unfolded.update(|all| toggle(all, place));
+        self.keep();
+    }
+
+    /// Folds or unfolds the own folders of an account.
+    pub fn fold_or_unfold_own(&self, account: u32) {
+        self.folded.update(|all| toggle(all, account));
         self.keep();
     }
 
@@ -97,7 +125,11 @@ mod tests {
         first.visit(Place::Starred);
         first.visit(Place::Starred);
         first.visit(inbox);
+        first.fold_or_unfold_own(1);
+        first.fold_or_unfold_own(12);
+        first.fold_or_unfold_own(1);
         let again = open();
+        assert_eq!(again.folded.with_untracked(Vec::clone), [12]);
         assert_eq!(again.unfolded.with_untracked(Vec::clone), [spam]);
         assert_eq!(again.recents.with_untracked(Vec::clone), [Place::Starred]);
         again.clear_recents();

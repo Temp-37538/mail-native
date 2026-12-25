@@ -49,8 +49,8 @@ pub fn page(app: &App, page: &Arc<Page>) -> View {
                 .flex_basis(0.)
                 .min_h(0.)
                 .child(sheet)
-                .child(cover)
-                .child(div().absolute().left(8.).bottom(8.).max_w(560.).child(pointed)),
+                .child(cover.pointer_events(false))
+                .child(div().absolute().left(8.).bottom(8.).max_w(560.).pointer_events(false).child(pointed)),
         )
 }
 

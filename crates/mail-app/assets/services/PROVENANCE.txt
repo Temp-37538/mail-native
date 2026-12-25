@@ -1,2 +1,3 @@
 Les marques de Gmail et de Microsoft, pour reconnaître chaque compte. Elles appartiennent à Google et à Microsoft.
 Dessins : gilbarbara/logos (CC0-1.0), par le paquet @iconify-json/logos 1.2.21 (google-gmail-2020, microsoft-icon).
+La marque de Claude Code appartient à Anthropic. Dessin : paquet @lobehub/icons-static-svg 1.107.0 (MIT), claudecode-color.

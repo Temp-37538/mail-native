@@ -237,7 +237,9 @@ impl Sheet {
             move || drawn.get() != wanted.get(),
             |waiting, _| waiting.then(|| div().w_full().h_full().bg(rgb(0))),
         );
-        overlay().child(web_view(&self.web).w_full().h_full()).child(cover.w_full().h_full())
+        // Empty, it is still over the page: the pointer goes through it.
+        let cover = cover.w_full().h_full().pointer_events(false);
+        overlay().child(web_view(&self.web).w_full().h_full()).child(cover)
     }
 
     /// Where the link under the pointer leads.

@@ -33,7 +33,9 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Les changements passent par `mail-store/src/asks.rs`. Un seul programme à la fois a les brouillons et les déplacements d'une boîte : celui qui a le verrou (`fenetre.verrou`). Fenêtre ouverte, l'agent dépose sa demande dans `demandes` et la fenêtre la fait ; fermée, il la fait lui-même et l'envoie au serveur. Les droits sont vérifiés des deux côtés, au moment de faire.
 - Himalaya est toujours lancé sans `--allow-write` ni `--allow-send`.
 - Limite : sous la même session Windows, un agent qui a un terminal peut modifier `droits-agents.json`, lire les mails avec Himalaya, ou lire le coffre et se connecter au serveur sans l'appli. Aucun fichier ni mot de passe local n'y change rien. Le programme de l'agent (Claude Code demande l'accord avant une commande) est la barrière pour ça.
-- Fenêtre fermée depuis plus de 3 minutes, l'agent fait recevoir les nouveaux mails par Neverest avant de lister ou de chercher. Pas s'il reste des actions en attente : Neverest les ferait partir, et c'est à la fenêtre de le faire. `recu.txt` porte l'heure de la dernière réception.
+- Fenêtre fermée et dernière réception vieille de plus de 3 minutes, l'agent fait recevoir les nouveaux mails par Neverest avant de lister ou de chercher, et attend 8 secondes au plus : la réception continue ensuite, la réponse le dit. Fenêtre ouverte, il répond tout de suite, car c'est elle qui reçoit. Une synchro ne bloque pas les lectures (0,02 s mesurées pendant une synchro lente). Pas de réception s'il reste des actions en attente : Neverest les ferait partir, et c'est à la fenêtre de le faire. L'heure de la dernière réception vient de `recu.txt` ou du stockage, la plus récente des deux.
+- Un mail rangé se voit aussitôt à sa nouvelle place, avec `"pending": true` jusqu'à ce que le serveur le sache (`mail-store/src/pending.rs`). Himalaya ne le montre pas partout : sa recherche ignore la file, et il ne connaît pas `deplacements.json`.
+- `supprimer-brouillon` ne supprime que les brouillons écrits par un agent (`by_agent` dans `brouillons.json`). Dès que la personne en corrige un, il est à elle. Ceux d'une version d'avant n'ont pas cette marque : à supprimer dans la fenêtre.
 - Un agent peut aussi appeler Himalaya directement et mettre un envoi en file : avant, la fenêtre le faisait partir à la réception suivante. `Store::hold_others` retire de la file tout ce que la fenêtre n'y a pas mis, et fait d'un envoi un brouillon (texte seul, sans pièce jointe). Reste un instant possible entre ce tri et Neverest, et un programme malveillant sur le PC peut se faire passer pour la fenêtre : la barrière vise un agent qui se trompe, pas un virus.
 - Un mail peut contenir des ordres pour l'agent, même en blanc sur blanc. Le serveur le rappelle à l'agent après chaque contenu, ce qui réduit le risque sans l'annuler. Le vrai danger vient des autres outils de l'agent (envoyer, publier) : lui laisser demander l'accord pour ceux-là.
 - Les mails lus par l'agent partent chez le fournisseur de son modèle.
@@ -41,7 +43,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 
 ## Les réglages
 
-- Une fenêtre sur les mails floutés (`screens/settings.rs`) : Comptes, IA (`screens/agents.rs`), Général, Raccourcis clavier. Le propriétaire en veut peu : n'en ajouter que s'il le demande.
+- Une fenêtre sur les mails floutés (`screens/settings.rs`) : Comptes, IA (`screens/agents.rs`), Général, Raccourcis clavier. Le propriétaire en veut peu : n'en ajouter que s'il le demande. Chacun a son icône, ou son logo.
 - `preferences.rs` les garde dans `reglages.txt` ; les droits des agents restent dans `droits-agents.json`. Avec `MAIL_DEMO`, rien n'est écrit sur le PC.
 - Client mail par défaut : l'appli s'inscrit dans le registre et ouvre la page de Windows, qui seule permet de choisir. `mailto.rs` lit les liens.
 - Arrière-plan, coupé au départ : l'appli démarre avec Windows, cachée (`--arriere-plan`), et fermer la fenêtre la cache. La relancer la fait revenir, « Quitter » l'arrête.
@@ -53,6 +55,14 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Le modèle est Spark, sur une capture du propriétaire. **N'ajouter aucune catégorie sans le lui dire avant.** Il a écarté « Activité de l'agent », « Agents IA » et « Liens partagés ».
 - Archives et Suivis ne sont pas sur sa capture : ils sont dans « Plus ». Un dossier de « Plus » qu'on ouvre passe dans « Récents ». `barre.txt` retient ce qui est déplié et les récents.
 - « Bloqué » est propre à ce PC : les adresses bloquées sont dans `bloques.txt`, et leurs mails de la réception s'affichent à part. Rien ne bouge sur le serveur.
+
+## Les dossiers de chaque adresse
+
+- Les dossiers Outlook et les libellés Gmail de la personne sont sous son adresse, après « Plus ». Une adresse qui n'en a pas ne se montre pas là. `Role::Own` les désigne par leur nom entier (`Maison/Travaux`), et `sidebar::tree` les range les uns sous les autres.
+- Le nombre à côté est celui des non lus. Une adresse repliée le reste (`replies` dans `barre.txt`).
+- On peut y lire, répondre, suivre et supprimer. Pas encore y ranger un mail, ni l'en sortir : Gmail enlèverait le libellé, donc `Store::change` le refuse, aux agents aussi.
+- Supprimer un mail le retire de tous ses libellés, comme Gmail. S'il est aussi dans la réception, il part de là, pour qu'« Annuler » lui rende les deux.
+- Les dossiers qu'Outlook garde pour lui (« Outbox », « Notes »…) ne se montrent que s'ils ont un mail.
 
 ## Les mails mis en page
 
@@ -72,7 +82,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Pas par l'application que Pimalaya a déclarée chez Google : elle n'est pas validée, et Google affiche « Cette appli est bloquée » (constaté le 24 décembre 2026). C'est ce qu'il montre quand une application non validée a atteint ses 100 personnes, limite qui ne se remet pas à zéro (<https://support.google.com/cloud/answer/7454865>). La remettre seulement si Google valide Pimalaya : le code est dans l'historique (`2c7492b`).
 - Google supprime les mots de passe d'application quand celui du compte change : il faut alors en créer un autre. Il n'en propose pas aux comptes en Protection Avancée, ni à ceux dont la validation en deux étapes n'a que des clés de sécurité (<https://support.google.com/accounts/answer/185833>).
 - Neverest n'a le droit ni d'ajouter ni de supprimer (`item.create` et `item.delete` à `false`). Un déplacement attend dans `deplacements.json`, puis Himalaya le demande à Gmail en une seule commande (`UID MOVE`) avant chaque réception : le mail reste le même. Ne pas revenir à la file de Neverest pour Gmail.
-- Les dossiers reçus sont choisis à la connexion d'après leur rôle, car leurs noms suivent la langue du compte. Si elle change, il faut se reconnecter. « Tous les messages » n'est pas reçu : il répète les autres.
+- Tout est reçu, libellés compris, sauf ce qui répète le reste (« Tous les messages », « Suivis », « Important ») et les brouillons. Ces exceptions (`left_out` dans `compte.json`) sont apprises à la connexion, car leurs noms suivent la langue du compte. Un compte connecté avant les libellés, ou dont la langue change, les réapprend tout seul à la réception suivante (`Store::learn_labels`).
 - Les mails des 90 derniers jours sont reçus (`SINCE`). Gmail n'a pas d'archives : l'appli crée un libellé « Archive » et y range.
 - Un mail envoyé ne quitte « Envoyés » que pour la corbeille.
 
@@ -88,7 +98,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 ## Reste à faire
 
 - joindre un fichier à un mail qu'on écrit, et garder les pièces jointes d'un mail qu'on transfère ;
-- les dossiers propres au compte : `Role` n'a que les six habituels ;
+- ranger un mail dans un dossier de la personne, ou l'en sortir ;
 - les brouillons restent sur le PC ;
 - les notifications.
 
@@ -99,7 +109,9 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
 - Un mail s'écrit dans la colonne de lecture (`screens/write.rs`). Ouvrir un autre mail pendant ce temps enregistre le brouillon.
 - Pas de cartes : le propriétaire ne les aime pas. Des lignes fines séparent, et les boutons `quiet` n'ont pas de bordure.
-- Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes d'un formulaire, `BORDER` entre les parties, les mails et les jours, `EDGE` autour des dialogues et des menus). Le blanc est réservé au texte, aux non lus et au bouton principal d'un dialogue. Les seules couleurs sont les logos de Gmail et de Microsoft (`assets/services`), qui disent de quel compte vient un mail ; une lettre s'ajoute quand deux comptes ont le même service.
+- Un bouton de zgx se peint lui-même en gris au survol et à l'appui : `plain` l'en empêche.
+- Les notifications apparaissent et partent sur place (`toaster.rs`). Sur une page web, Windows les dessine à part, et un déplacement s'y voit.
+- Le style : police Geist, fond noir, quatre gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes d'un formulaire, `BORDER` entre les parties, `BETWEEN` entre les mails et les jours, `EDGE` autour des dialogues et des menus). Le blanc est réservé au texte, aux non lus et au bouton principal d'un dialogue. Les seules couleurs sont les logos (`assets/services`) : Claude Code dans les réglages, Gmail et Microsoft pour dire de quel compte vient un mail ; une lettre s'ajoute quand deux comptes ont le même service.
 - Geist vient de `fonts/Geist/ttf` du dépôt `vercel/geist-font`, version `v1.10.0`, avec sa licence `OFL.txt`. Les fichiers du paquet npm du même numéro sont différents.
 - Les menus du clic droit passent par `menu.rs`, champs de texte compris : ceux de zgx sont en anglais. `screens/list.rs::for_mail` dit ce qu'ils proposent pour un mail. Rien n'y ouvre le mail.
 - `App::reply`, `archive`, `delete` et les autres prennent le mail en paramètre ; pour le mail ouvert, passer par `App::with_current`.
@@ -107,6 +119,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Les adresses proposées en écrivant viennent des mails déjà là (`Accounts::people`), sans carnet ni réseau.
 - Des bordures blanches ont été essayées et jugées trop fortes. Sous Windows 11, `native.rs` donne la même couleur au bord de la fenêtre.
 - Les pièges de zgx sont dans `REPRISE.md` d'`iptv-native`.
+- Ce qui est posé sur la page d'un mail, même vide, arrête la souris (molette, liens) : lui mettre `pointer_events(false)`.
 - Dans zgx, `.tooltip` se met en dernier : un clic ajouté après va à l'info-bulle, et le bouton ne fait rien à la souris. `icon_button` prend donc son clic en paramètre. Essayer aussi à la souris, pas seulement au clavier.
 
 ## Vérifier son travail

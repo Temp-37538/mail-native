@@ -767,7 +767,9 @@ impl App {
             move |app, ()| {
                 app.refresh();
                 app.tell_server(id.account);
-                if was_open {
+                // Gmail may give it back to the inbox, not to the label listed.
+                let labelled = matches!(app.place.get_untracked(), Place::Folder(Role::Own(_)));
+                if was_open && !labelled {
                     app.open(&id);
                 }
             },
@@ -822,6 +824,7 @@ impl App {
             Role::Drafts => self.tell("Un brouillon ne s'archive pas"),
             // Gmail lets no sent mail out but to the trash.
             Role::Sent => self.tell("Un mail envoyé ne s'archive pas"),
+            Role::Own(_) => self.tell("Ce mail est déjà rangé dans un dossier"),
             Role::Inbox => self.take(mail, Role::Archive, "Mail archivé"),
         }
     }
@@ -898,6 +901,14 @@ impl App {
         );
     }
 
+    /// The folders of its own that this account has.
+    pub fn own_folders(&self, account: u32) -> Vec<&'static str> {
+        self.folders.with(|all| {
+            let folders = all.iter().filter(|(number, _)| *number == account).flat_map(|(_, folders)| folders);
+            folders.filter_map(|folder| if let Role::Own(name) = folder.role { Some(name) } else { None }).collect()
+        })
+    }
+
     /// Whether an account, or this one, has the folder.
     pub fn has(&self, role: Role, account: Option<u32>) -> bool {
         self.folders.with(|all| {
@@ -935,7 +946,9 @@ impl App {
             files::Kind::Picture => self.ask(
                 move |accounts| {
                     let bytes = accounts.attachment(&id, at)?;
-                    let drawn = zgx_gpu::assets::decode_image_kept(bytes.into());
+                    // Whole at once: decoded later (`decode_image_kept`), zgx
+                    // never draws it again over a page of WebView2.
+                    let drawn = zgx_gpu::assets::decode_image(&bytes);
                     drawn.map_err(|_| Error::Refused("Cette image ne se lit pas. Tu peux l'enregistrer.".into()))
                 },
                 move |app, image| {
