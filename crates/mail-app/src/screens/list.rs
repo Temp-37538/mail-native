@@ -23,8 +23,8 @@ use zgx::{
 const WIDTH: f32 = 388.;
 const HEIGHT: f32 = 78.;
 const DAY_HEIGHT: f32 = 38.;
-/// Between a line and the sides of the list.
-const INSET: f32 = 8.;
+/// Under each mail and each day, from one side of the list to the other.
+const UNDER: Insets = Insets { top: 0., right: 0., bottom: 1., left: 0. };
 /// The sender of a mail already read.
 const READ: Color = Color(200, 200, 200, 255);
 
@@ -227,9 +227,10 @@ fn day(name: &str) -> View {
     row()
         .w_full()
         .h(DAY_HEIGHT)
-        .pl(INSET + 26.)
-        .pb(7.)
-        .items_end()
+        .pl(34.)
+        .items_center()
+        .border_edges(UNDER)
+        .border_color(BORDER)
         .child(text(name.to_owned()).text_size(12.).font_weight(500).text_color(FAINT))
 }
 
@@ -292,14 +293,15 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
         with!([over] move || over.get()),
         with!([app, mail] move |over, _| over.then(|| quick(&app, &mail))),
     );
-    let body = row()
+    let line = row()
         .w_full()
-        .h(HEIGHT - 2.)
-        .pl(10.)
-        .pr(12.)
+        .h(HEIGHT)
+        .pl(18.)
+        .pr(20.)
         .gap(9.)
         .items_center()
-        .rounded(9.)
+        .border_edges(UNDER)
+        .border_color(BORDER)
         .cursor(Cursor::Pointer)
         .role(Semantic::ListBoxOption)
         .focusable(false)
@@ -313,7 +315,7 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
         .relative()
         .child(dot)
         .child(filling(words))
-        .child(actions.absolute().right(8.).top(6.))
+        .child(actions.absolute().right(16.).top(7.))
         .on_event(watch_pointer(over))
         .on_click(with!([app] move || {
             app.leave_search();
@@ -321,12 +323,7 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
                 app.open(&id);
             }
         }));
-    row()
-        .w_full()
-        .h(HEIGHT)
-        .px(INSET)
-        .py(1.)
-        .child(on_right_click(body, with!([app, mail] move || for_mail(&app, &mail))))
+    on_right_click(line, with!([app, mail] move || for_mail(&app, &mail)))
 }
 
 /// What is done most, under the pointer.
