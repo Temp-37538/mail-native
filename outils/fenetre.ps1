@@ -65,28 +65,35 @@ function Test-That($what, $ok) {
   "$what : $ok"
   if (-not $ok) { Save-Screen echec; Write-Error $what; exit 1 }
 }
-# Combien d'images differentes un cran de molette donne : une seule, il saute.
-function Measure-Wheel($x, $y) {
+# Quand l'image change, en millisecondes, pendant qu'on tourne la molette. La
+# souris est a 150 points au-dessus : sa ligne, qui s'eclaire, ne compte pas.
+function Measure-Wheel($what, $x, $y, $notches) {
   $point = [int[]]($x, $y)
   [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
-  [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
+  [Win.Mouse]::SetCursorPos($point[0], $point[1] - 150) | Out-Null
   # Une premiere fois a vide : le temps de se preparer ne compte pas.
-  foreach ($notch in 0, -120) {
-    Start-Sleep -Milliseconds 500
-    $pictures = [Collections.Generic.List[System.Drawing.Bitmap]]::new()
+  foreach ($count in 0, $notches) {
+    Start-Sleep -Milliseconds 700
+    $pictures = [Collections.Generic.List[object]]::new()
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    [Win.Mouse]::mouse_event(0x800, 0, 0, $notch, [IntPtr]::Zero)
-    while ($clock.ElapsedMilliseconds -lt 700) {
-      $picture = [System.Drawing.Bitmap]::new(60, 160)
+    $turned = 0
+    while ($clock.ElapsedMilliseconds -lt 700 + 50 * $count) {
+      if ($turned -lt $count -and $clock.ElapsedMilliseconds -ge 50 * $turned) {
+        [Win.Mouse]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero)
+        $turned++
+      }
+      $picture = [System.Drawing.Bitmap]::new(60, 80)
       [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($point[0], $point[1], 0, 0, $picture.Size)
-      $pictures.Add($picture)
+      $pictures.Add(@($clock.ElapsedMilliseconds, $picture))
     }
   }
-  $seen = $pictures | ForEach-Object {
+  $last = ""
+  $changes = foreach ($one in $pictures) {
     $stream = [IO.MemoryStream]::new()
-    $_.Save($stream, [System.Drawing.Imaging.ImageFormat]::Bmp)
-    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream.ToArray()))
-  } | Select-Object -Unique
-  Write-Host "Molette : $($pictures.Count) captures, $(@($seen).Count) images"
-  @($seen).Count
+    $one[1].Save($stream, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    $now = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream.ToArray()))
+    if ($now -ne $last) { $one[0] }
+    $last = $now
+  }
+  "Molette, $what, $notches crans, $($pictures.Count) captures, change a : $($changes -join ' ')"
 }
