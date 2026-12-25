@@ -4,7 +4,7 @@ name: Boite
 # faux serveur, puis sur l'adresse AgentMail reservee aux essais.
 on:
   push:
-    paths: ["crates/coffre/**", "crates/mail-data/**", "crates/mail-store/**", "outils/**", "Cargo.*", ".github/workflows/boite.yml"]
+    paths: ["crates/coffre/**", "crates/mail-data/**", "crates/mail-store/**", "outils/**", "!outils/fenetre.ps1", "Cargo.*", ".github/workflows/boite.yml"]
   workflow_dispatch:
 
 permissions:
