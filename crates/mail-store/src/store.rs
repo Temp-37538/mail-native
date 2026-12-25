@@ -3,11 +3,12 @@ use crate::{
     Home, KIND,
     account::{Account, NAME, is_address},
     agents, asks, body_text,
-    drafts::{self, Drafts, is_draft},
+    drafts::{self, Drafts, Entry, is_draft},
     google,
     moves::{self, Move, Moves},
     parts::{self, Parts},
     previews::{self, Previews},
+    requests::{self, Requests},
     told,
     tools::{self, Answer},
 };
@@ -28,8 +29,8 @@ use io_pimdir::{
 };
 use jiff::Timestamp;
 use mail_data::{
-    Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role, Service,
-    Summary,
+    Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Request, Role,
+    Service, Summary,
     text::{fold, words},
 };
 use serde_json::Value;
@@ -107,6 +108,8 @@ pub struct Store {
     /// An agent waits for the new mails.
     wanted: AtomicBool,
     state: Mutex<State>,
+    /// Apart, to be read while the state is busy.
+    requests: Mutex<Requests>,
     previews: Previews,
     /// One exchange at a time. Holds what the last one could not believe,
     /// see [`Store::receive`].
@@ -356,6 +359,7 @@ impl Store {
         let previews = Previews::open(home.data.join(previews::FILE));
         let drafts = Drafts::open(home.data.join(drafts::FILE), home.number)?;
         let moves = Moves::open(home.data.join(moves::FILE))?;
+        let requests = Requests::open(home.data.join(requests::FILE), home.number);
         let state = State { reader: None, stamp: None, folders: Vec::new(), drafts, queued: HashMap::new(), moves };
         Ok(Self {
             home,
@@ -363,6 +367,7 @@ impl Store {
             renewing: AtomicBool::new(false),
             wanted: AtomicBool::new(false),
             state: Mutex::new(state),
+            requests: Mutex::new(requests),
             previews,
             exchange: Mutex::new(Vec::new()),
             lock: Mutex::new(held),
@@ -395,6 +400,25 @@ impl Store {
     /// Puts what an agent wrote among the drafts.
     pub(crate) fn save_of_agent(&self, draft: Draft) -> Result<String, Error> {
         lock(&self.state).drafts.save_of_agent(draft, Timestamp::now().as_second())
+    }
+
+    /// Has the person see what an agent wants to send, before it leaves.
+    /// Answers the id of its request.
+    pub(crate) fn request(&self, draft: Draft) -> Result<String, Error> {
+        // The addresses alone: a name could pass for another one.
+        let to = recipients(&draft.to)?.join(", ");
+        lock(&self.requests).add(Draft { to, ..draft }, Timestamp::now())
+    }
+
+    /// Tells the agent what became of its mail.
+    fn mark(&self, entry: &Entry, state: requests::State) {
+        if let Some(id) = &entry.request {
+            // It may be a draft since, that the person sent again.
+            let mut requests = lock(&self.requests);
+            let _ = requests
+                .mark(id, requests::State::Accepte, state)
+                .or_else(|_| requests.mark(id, requests::State::Echec, state));
+        }
     }
 
     pub(crate) fn drop_of_agent(&self, id: &str) -> Result<(), Error> {
@@ -713,18 +737,21 @@ impl Store {
             match status {
                 Some(PimdirActionStatus::Applied { .. }) => {
                     exchange.sent += 1;
+                    self.mark(&entry, requests::State::Envoye);
                     state.drafts.remove(&entry.id())?;
                 }
                 Some(PimdirActionStatus::Pending { .. }) => exchange.waiting += 1,
                 Some(PimdirActionStatus::Parked { error, .. }) => {
                     self.home.log("envoi", &error);
                     exchange.refused.push(entry.subject.clone());
+                    self.mark(&entry, requests::State::Echec);
                     state.drafts.set_leaving(&entry.id(), None)?;
                 }
                 // It may have left. Sending it again is for the person to say.
                 other => {
                     self.home.log("envoi", &format!("{other:?}"));
                     exchange.refused.push(entry.subject.clone());
+                    self.mark(&entry, requests::State::Echec);
                     state.drafts.set_leaving(&entry.id(), None)?;
                 }
             }
@@ -985,6 +1012,34 @@ impl Mailbox for Store {
                 Err(error)
             }
         }
+    }
+
+    fn requests(&self) -> Vec<Request> {
+        lock(&self.requests).waiting()
+    }
+
+    fn answer(&self, request: &Request, send: bool) -> Result<(), Error> {
+        use requests::State::{Accepte, Attente, Refuse};
+        let id = &*request.id.local;
+        if !send {
+            return lock(&self.requests).mark(id, Attente, Refuse);
+        }
+        // What the person saw, whatever the file says since. Among the drafts
+        // first: nothing that follows can lose it.
+        let now = Timestamp::now().as_second();
+        let saved = lock(&self.state).drafts.save_accepted(id, request.draft.clone(), now)?;
+        let accepted = lock(&self.requests).mark(id, Attente, Accepte);
+        let sent = accepted.and_then(|()| {
+            let sent = self.send(Some(&saved), request.draft.clone());
+            if sent.is_err() {
+                lock(&self.requests).mark(id, Accepte, Attente)?;
+            }
+            sent
+        });
+        if sent.is_err() {
+            lock(&self.state).drafts.remove(&saved)?;
+        }
+        sent
     }
 
     fn is_wanted(&self) -> bool {

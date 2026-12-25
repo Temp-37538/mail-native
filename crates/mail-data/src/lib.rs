@@ -167,6 +167,15 @@ impl Draft {
     }
 }
 
+/// A mail that an agent asks to send, until the person answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub id: MailId,
+    pub draft: Draft,
+    /// Epoch seconds.
+    pub date: i64,
+}
+
 /// Where to look. The trash, the spam and the blocked mails are apart: only
 /// their own places show them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -282,6 +291,14 @@ pub trait Mailbox: Send + Sync {
     /// Takes the mail to send, which was the draft `id`. It leaves at the
     /// next exchange, even after a restart.
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error>;
+    /// The mails that agents ask to send, the oldest first. Answers at once.
+    fn requests(&self) -> Vec<Request> {
+        Vec::new()
+    }
+    /// Sends one of them, as the person saw it, or drops it.
+    fn answer(&self, _request: &Request, _send: bool) -> Result<(), Error> {
+        Err(Error::Missing)
+    }
     /// Whether an agent asked for the new mails since the last time this was
     /// asked. Answers at once.
     fn is_wanted(&self) -> bool {

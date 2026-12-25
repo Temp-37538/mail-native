@@ -4,7 +4,7 @@
 //! time, which holds its lock. With the window open, the server of the agents
 //! leaves its asks in a folder and the window does them; otherwise it does them
 //! itself. Either way [`Store::grant`] looks at the rights first.
-use crate::{Account, Home, Right, Rights, Store, agents, told};
+use crate::{Account, Home, Right, Rights, Sending, Store, agents, told};
 use chrono::Utc;
 use mail_data::{Change, Draft, Error, Mailbox, Role};
 use serde::{Deserialize, Serialize};
@@ -81,10 +81,23 @@ impl Ask {
             Self::Receive => Right::Read,
         }
     }
+}
 
-    /// Whether the mail server has nothing to learn of it.
-    fn is_local(&self) -> bool {
-        self.right() == Right::Draft
+/// What was done, for the agent.
+#[derive(Debug, Serialize, Deserialize)]
+struct Done {
+    told: String,
+    /// Whether the mail server has to learn it.
+    leaves: bool,
+}
+
+impl Done {
+    fn here(told: impl Into<String>) -> Self {
+        Self { told: told.into(), leaves: false }
+    }
+
+    fn leaving(told: impl Into<String>) -> Self {
+        Self { told: told.into(), leaves: true }
     }
 }
 
@@ -101,10 +114,11 @@ pub fn take(home: &Home) -> std::io::Result<Option<File>> {
 
 impl Store {
     /// Does what an agent asks, if the person lets it. Answers the agent.
-    fn grant(&self, ask: Ask) -> Result<String, Error> {
+    fn grant(&self, ask: Ask) -> Result<Done, Error> {
         let address = self.account().address.clone();
         let right = ask.right();
-        if !Rights::open(&self.home().common()).allows(&address, right) {
+        let rights = Rights::open(&self.home().common());
+        if !rights.allows(&address, right) {
             return Err(Error::Refused(refusal(right, &address)));
         }
         let draft = |written: Written| -> Result<Draft, Error> {
@@ -115,13 +129,13 @@ impl Store {
         match ask {
             Ask::Draft(written) => {
                 let id = self.save_of_agent(draft(written)?)?;
-                Ok(format!(
+                Ok(Done::here(format!(
                     "Enregistré sous {id} dans les brouillons de la fenêtre Mail. Rien n'est parti : c'est \
                      l'utilisateur qui l'enverra, ou pas."
-                ))
+                )))
             }
             Ask::Discard { draft } => match self.drop_of_agent(&draft) {
-                Ok(()) => Ok("Le brouillon est supprimé.".into()),
+                Ok(()) => Ok(Done::here("Le brouillon est supprimé.")),
                 Err(Error::Missing) => Err(Error::Refused(
                     "Aucun brouillon d'agent n'a cet id. Ceux que l'utilisateur a écrits, corrigés ou envoyés sont à \
                      lui : lui seul peut les supprimer."
@@ -129,13 +143,21 @@ impl Store {
                 )),
                 Err(error) => Err(error),
             },
-            Ask::Send(written) => {
+            Ask::Send(written) if rights.sending(&address) == Sending::Direct => {
                 self.send(None, draft(written)?)?;
-                Ok("Le mail part.".into())
+                Ok(Done::leaving("Le mail part."))
+            }
+            Ask::Send(written) => {
+                let id = self.request(draft(written)?)?;
+                Ok(Done::here(format!(
+                    "Rien n'est parti : ce mail attend la validation de l'utilisateur ({id}). Dis-lui de le relire dans \
+                     la fenêtre Mail, où lui seul peut l'envoyer ou le refuser. `envois` (send_list) dit ce qu'il \
+                     devient. Ne le demande pas une deuxième fois."
+                )))
             }
             Ask::Receive => {
                 self.want();
-                Ok(String::new())
+                Ok(Done::here(""))
             }
             Ask::Sort { mail, action } => {
                 let change = match action {
@@ -149,7 +171,7 @@ impl Store {
                 };
                 let before = self.change(&self.named(&mail.mailbox, &mail.message_id)?.local, change)?;
                 let folder = before.now.local.split_once('@').map_or("", |(_, folder)| folder);
-                Ok(format!("C'est fait. Le mail est dans le dossier « {folder} »."))
+                Ok(Done::leaving(format!("C'est fait. Le mail est dans le dossier « {folder} ».")))
             }
         }
     }
@@ -223,13 +245,13 @@ pub fn ask(home: &Home, account: &Account, ask: Ask) -> Result<String, String> {
     loop {
         if let Ok(bytes) = fs::read(&answered) {
             let _ = fs::remove_file(&answered);
-            let answer = serde_json::from_slice::<Result<String, String>>(&bytes);
+            let answer = serde_json::from_slice::<Result<Done, String>>(&bytes);
             let answer = answer.map_err(|error| error.to_string())?;
             if matches!((&ask, &answer), (Ask::Receive, Ok(_))) {
                 return received(home, began);
             }
-            return answer.map(|done| {
-                if ask.is_local() {
+            return answer.map(|Done { told: done, leaves }| {
+                if !leaves {
                     return done;
                 }
                 let sending = matches!(ask, Ask::Send(_));
@@ -277,13 +299,13 @@ fn done(began: chrono::DateTime<Utc>) -> String {
 /// With the window closed: nobody else would tell the server.
 fn alone(store: &Store, ask: Ask) -> Result<String, String> {
     let (receiving, began) = (matches!(ask, Ask::Receive), Utc::now());
-    let (sending, local) = (matches!(ask, Ask::Send(_)), ask.is_local());
-    let done = store.grant(ask).map_err(|error| error.to_string())?;
-    if local {
-        return Ok(done);
-    }
+    let sending = matches!(ask, Ask::Send(_));
+    let Done { told: done, leaves } = store.grant(ask).map_err(|error| error.to_string())?;
     if receiving {
         return store.exchange(true).map(|_| self::done(began)).map_err(|error| error.to_string());
+    }
+    if !leaves {
+        return Ok(done);
     }
     Ok(match store.exchange(!sending) {
         Ok(exchange) if sending && !exchange.refused.is_empty() => {

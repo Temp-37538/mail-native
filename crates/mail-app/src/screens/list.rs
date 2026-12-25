@@ -1,5 +1,6 @@
 //! The mails of a folder or of a search, under the search field.
 use super::{
+    request,
     shell::title_strip,
     sidebar::{account_mark, place_icon, place_name, role_name},
 };
@@ -60,6 +61,7 @@ pub fn list(app: &App) -> View {
             .child(title_strip())
             .child(search_field(&app))
             .child(title(&app))
+            .child(request::waiting(&app))
             .child(content.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
     })
 }

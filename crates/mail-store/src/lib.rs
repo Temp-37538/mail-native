@@ -15,6 +15,7 @@ mod page;
 mod parts;
 mod pending;
 mod previews;
+mod requests;
 pub mod rights;
 mod store;
 mod told;
@@ -23,7 +24,7 @@ pub mod vault;
 
 pub use account::Account;
 pub use homes::Homes;
-pub use rights::{Right, Rights};
+pub use rights::{Right, Rights, Sending};
 pub use store::Store;
 pub use tools::Tools;
 

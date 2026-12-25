@@ -9,7 +9,7 @@
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
 use mail_data::{Accounts, Change, Draft, Error, Mailbox, Place, Query, Role, Summary};
 use mail_store::{
-    Account, Home, Homes, Right, Rights, Store, Tools,
+    Account, Home, Homes, Right, Rights, Sending, Store, Tools,
     asks::{self, Ask, Named, Sorting, Written},
     commands,
 };
@@ -785,8 +785,41 @@ fn agents_change_only_what_is_allowed() {
         assert!(fs::metadata(home.data.join("recu.txt")).unwrap().modified().unwrap() >= began);
     });
 
+    // The person sees a mail before it leaves, if they want to: one is sent as
+    // they saw it, the other never leaves.
+    let ask_first = |sending| Rights::open(&home.data).set_sending(&address, sending).unwrap();
+    let states = || {
+        let told = call("send_list", json!({}))["accounts"][0]["sends"].clone();
+        let states = told.as_array().unwrap().iter().map(|one| one["state"].as_str().unwrap().to_owned());
+        states.collect::<Vec<_>>()
+    };
+    ask_first(Sending::Asked);
+    for subject in ["Validé", "Refusé"] {
+        let told = asks::ask(&home, &account, Ask::Send(written(subject))).unwrap();
+        assert!(told.contains("Rien n'est parti"), "{told}");
+    }
+    let wrong = Written { to: "léa".into(), ..written("Sans adresse") };
+    assert!(asks::ask(&home, &account, Ask::Send(wrong)).is_err());
+    assert_eq!(store.exchange(true).unwrap().sent, 0);
+    assert_eq!(states(), ["attente"; 2]);
+    let [accepted, refused] = &store.requests()[..] else { panic!("deux mails attendent") };
+    assert_eq!((&accepted.draft.to, &*accepted.draft.body), (&address, "Voici"));
+    let file = home.data.join("envois-agents.json");
+    fs::write(&file, fs::read_to_string(&file).unwrap().replace("Voici", "Autre chose")).unwrap();
+    store.answer(accepted, true).unwrap();
+    store.answer(refused, false).unwrap();
+    assert!(store.answer(accepted, true).is_err() && store.answer(refused, true).is_err(), "une seule réponse");
+    assert_eq!((store.requests().len(), states()), (0, vec!["accepte".into(), "refuse".into()]));
+    assert_eq!(store.exchange(true).unwrap().sent, 1);
+    assert_eq!(states(), ["envoye", "refuse"]);
+
     // The window closed.
     drop(store);
+    // It waits for the next window.
+    let told = asks::ask(&home, &account, Ask::Send(written("Fenêtre fermée"))).unwrap();
+    assert!(told.contains("Rien n'est parti"), "{told}");
+    assert_eq!(states(), ["envoye", "refuse", "attente"]);
+    ask_first(Sending::Direct);
     // It then receives by itself, once the last reception is old, and answers
     // meanwhile. Not while something waits: the move above was taken by the
     // server.
@@ -806,7 +839,12 @@ fn agents_change_only_what_is_allowed() {
     let trial = Trial { store: Store::open(home.clone(), account).unwrap(), home };
     trial.wait_for(Role::Inbox, "Permis fenêtre ouverte");
     trial.wait_for(Role::Inbox, "Permis fenêtre fermée");
-    assert!(trial.find(Role::Sent, "Interdit").is_none());
+    let got = trial.wait_for(Role::Inbox, "Validé");
+    assert_eq!(trial.store.read(&got.id.local).unwrap().body.trim(), "Voici");
+    for never in ["Interdit", "Refusé", "Fenêtre fermée"] {
+        assert!(trial.find(Role::Sent, never).is_none() && trial.find(Role::Inbox, never).is_none(), "{never}");
+    }
+    assert_eq!(trial.store.requests().iter().map(|one| &*one.draft.subject).collect::<Vec<_>>(), ["Fenêtre fermée"]);
     assert_eq!(trial.list(Place::Starred, "").len(), before.1);
 }
 

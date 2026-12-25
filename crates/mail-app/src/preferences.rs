@@ -1,6 +1,6 @@
 //! What the person chose in the settings, kept from one start to the next.
 use crate::native;
-use mail_store::{Right, Rights, commands};
+use mail_store::{Right, Rights, Sending, commands};
 use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc};
 use zgx::reactive::{Runtime, Signal};
 
@@ -118,9 +118,20 @@ impl Preferences {
     }
 
     pub fn allow(&self, addresses: &[String], right: Right, on: bool) -> Result<(), String> {
+        self.say(addresses, |rights, address| rights.set(address, right, on))
+    }
+
+    pub fn let_send(&self, addresses: &[String], sending: Sending) -> Result<(), String> {
+        self.say(addresses, |rights, address| rights.set_sending(address, sending))
+    }
+
+    fn say(
+        &self,
+        addresses: &[String],
+        set: impl Fn(&mut Rights, &str) -> Result<(), mail_data::Error>,
+    ) -> Result<(), String> {
         let mut rights = self.rights.borrow_mut();
-        let set = |address: &String| rights.set(address, right, on).map_err(|error| error.to_string());
-        let outcome = addresses.iter().try_for_each(set);
+        let outcome = addresses.iter().try_for_each(|one| set(&mut rights, one).map_err(|error| error.to_string()));
         drop(rights);
         self.rights_changed.update(|count| *count += 1);
         outcome

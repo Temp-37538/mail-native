@@ -27,6 +27,9 @@ pub struct Entry {
     /// Written by an agent, and as it left it: the agent may delete it.
     #[serde(default)]
     by_agent: bool,
+    /// The request of an agent that it answers, see [`crate::requests`].
+    #[serde(default)]
+    pub request: Option<String>,
 }
 
 impl Entry {
@@ -125,6 +128,14 @@ impl Drafts {
     pub fn save_of_agent(&mut self, draft: Draft, date: i64) -> Result<String, Error> {
         let id = self.save(None, draft, date)?;
         self.find(&id)?.by_agent = true;
+        self.write()?;
+        Ok(id)
+    }
+
+    /// A mail that the person let an agent send, while it leaves.
+    pub fn save_accepted(&mut self, request: &str, draft: Draft, date: i64) -> Result<String, Error> {
+        let id = self.save(None, draft, date)?;
+        self.find(&id)?.request = Some(request.to_owned());
         self.write()?;
         Ok(id)
     }

@@ -271,6 +271,8 @@ impl Account {
             crate::moves::FILE,
             crate::previews::FILE,
             crate::agents::RECEIVED,
+            crate::agents::FAILED,
+            crate::requests::FILE,
         ];
         for name in files {
             match fs::remove_file(home.data.join(name)) {
