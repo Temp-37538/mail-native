@@ -685,6 +685,11 @@ impl App {
         self.message.set(None);
     }
 
+    /// Out of the mail open, as if none was read.
+    pub fn go_back(&self) {
+        self.close();
+    }
+
     pub fn open(&self, id: &MailId) {
         if !self.selected.set(Some(id.clone())) {
             return;

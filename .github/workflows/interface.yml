@@ -177,6 +177,50 @@ jobs:
           Save-Screen 23-image-jointe
           if ((Get-Color 512 420).R -le 60) { Write-Error "L'image jointe reste noire"; exit 1 }
           Press "{ESC}" 1
+          # Le mail est sur fond sombre, puis dans ses couleurs, un beige clair.
+          function Test-Page($what, $ok) {
+            $color = Get-Color 680 560
+            "$what : $color"
+            if (-not (& $ok $color.R)) { Save-Screen echec; Write-Error $what; exit 1 }
+          }
+          Test-Page "Fond sombre" { $args[0] -lt 60 }
+          Click-At $app 920 53 3
+          Save-Screen 25-original
+          Test-Page "Couleurs d'origine" { $args[0] -gt 180 }
+          # Derriere les reglages, il se voit encore, sans ressortir.
+          Click-At $app 72 666 2
+          Save-Screen 26-reglages-sur-un-mail
+          $color = Get-Color 1000 560
+          "Derriere les reglages : $color"
+          if ($color.R -lt 50 -or $color.R -gt 200) { Write-Error "Le mail disparait derriere les reglages"; exit 1 }
+          # PROVISOIRE : les captures, dans le journal.
+          foreach ($name in "25-original", "26-reglages-sur-un-mail") {
+            $picture = [System.Drawing.Image]::FromFile("$pwd/$name.png")
+            $memory = New-Object System.IO.MemoryStream
+            $picture.Save($memory, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            "CAPTURE $name " + [Convert]::ToBase64String($memory.ToArray())
+            $picture.Dispose()
+          }
+          Press "{ESC}" 1
+          # Echap et le bouton retour, quand la page a le clavier et la souris.
+          Click-At $app 680 560 1
+          Press "{ESC}" 2
+          Test-Page "Ferme par Echap" { $args[0] -lt 20 }
+          Click-At $app 440 200 3
+          Click-At $app 920 53 3
+          Test-Page "Rouvert" { $args[0] -gt 180 }
+          $point = [int[]](680, 560)
+          [Win.Mouse]::ClientToScreen($window, $point) | Out-Null
+          [Win.Mouse]::SetCursorPos($point[0] - 3, $point[1]) | Out-Null
+          Start-Sleep -Milliseconds 300
+          [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
+          Start-Sleep -Milliseconds 500
+          [Win.Mouse]::mouse_event(0x80, 0, 0, 1, [IntPtr]::Zero)
+          [Win.Mouse]::mouse_event(0x100, 0, 0, 1, [IntPtr]::Zero)
+          Start-Sleep -Seconds 2
+          Save-Screen 27-retour
+          Test-Page "Ferme par le bouton retour" { $args[0] -lt 20 }
+          Click-At $app 440 200 3
           # D'un mail mis en page a un autre, pour le temps.
           Press "{DOWN 3}" 3
           Save-Screen 24-autre-mail-html

@@ -25,7 +25,7 @@
 
 ## Mails mis en page et pièces jointes
 
-- Affichés dans WebView2, verrouillés, images d'internet sur demande. Pièces jointes à voir, ouvrir et enregistrer. À confirmer par le propriétaire sur ses vrais mails. Voir `crates/mail-app/README.md`.
+- Affichés dans WebView2, verrouillés, images d'internet sur demande. Pièces jointes à voir, ouvrir et enregistrer. Sur fond noir, avec un bouton pour revoir l'original. À confirmer par le propriétaire sur ses vrais mails. Voir `crates/mail-app/README.md`.
 
 ## Agents IA
 

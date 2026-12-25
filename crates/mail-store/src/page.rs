@@ -50,7 +50,7 @@ pub fn harmless(html: &str, lying: &mut Vec<String>, image: &mut dyn FnMut(&str)
                 let mut sheet = sheet.borrow_mut();
                 sheet.push_str(chunk.as_str());
                 if chunk.last_in_text_node() {
-                    let made = styles(&sheet, &remote, &mut **image.borrow_mut());
+                    let made = undecided(styles(&sheet, &remote, &mut **image.borrow_mut()));
                     chunk.replace(&made, ContentType::Html);
                     sheet.clear();
                 } else {
@@ -282,6 +282,25 @@ fn styles(css: &str, remote: &Cell<bool>, image: &mut dyn FnMut(&str) -> Option<
     out
 }
 
+/// A page is light or dark as the app says (`dark.rs`), not as Windows is.
+fn undecided(css: String) -> String {
+    const ASKS: &str = "prefers-color-scheme";
+    let lower = css.to_ascii_lowercase();
+    if !lower.contains(ASKS) {
+        return css;
+    }
+    let mut out = String::with_capacity(css.len());
+    let mut from = 0;
+    for (at, _) in lower.match_indices(ASKS) {
+        out.push_str(&css[from..at]);
+        // Known to no browser: what depends on it is passed over.
+        out.push_str("x-none");
+        from = at + ASKS.len();
+    }
+    out.push_str(&css[from..]);
+    out
+}
+
 /// Whether a page shows the image of this id.
 pub fn names(html: &str, wanted: &str) -> bool {
     let lower = html.to_ascii_lowercase();
@@ -365,6 +384,12 @@ mod tests {
         assert!(made("<style>td { background: url( 'https://x.example/a.png' ) }</style>").remote);
         assert!(made("<p style='background:url(&quot;https://x.example/a.png&quot;)'>").remote);
         assert!(!made("<a href='https://x.example'>x</a>").remote);
+    }
+
+    #[test]
+    fn a_page_is_the_same_whether_windows_is_light_or_dark() {
+        let page = made("<style>@media (Prefers-Color-Scheme: dark) { p { color: #fff } } b { color: red }</style>");
+        assert!(page.html.contains("@media (x-none: dark)") && page.html.contains("b { color: red }"), "{}", page.html);
     }
 
     #[test]
