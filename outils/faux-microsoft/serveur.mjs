@@ -247,6 +247,7 @@ net.createServer((socket) => submission(socket, false)).listen(SMTP, "127.0.0.1"
 const encoded = (text) => `=?utf-8?B?${Buffer.from(text).toString("base64")}?=`;
 // Le dernier champ, s'il est là : son dossier.
 const MAILS = [
+  ["Vieux Club", "club@ancien.example", "Bien trop ancien", 200 * 24 * 60, "Plus de 90 jours."],
   ["Salomé Roux", "salome@atelier.example", "Photos de la table", 190, "Bonjour,\n\nVoici où en est la table : le plateau est poncé, il reste l'huile. Elle sera prête jeudi.\n\nSalomé"],
   ["Mairie de Valombre", "accueil@valombre.example", "Votre rendez-vous du 6 janvier", 1500, "Bonjour,\n\nVotre rendez-vous est confirmé le 6 janvier à 10 h, bureau 4. Pensez à un justificatif de domicile.\n\nLe service accueil"],
   ["Idris Benali", "idris@equipe.example", "Compte rendu de lundi", 2900, "Salut,\n\nLe compte rendu est prêt. Trois points restent ouverts : les délais, la livraison et le devis.\n\nIdris"],

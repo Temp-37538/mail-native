@@ -8,7 +8,10 @@ use crate::{
     ui::*,
     with,
 };
-use mail_data::{Place, Role, text::fold};
+use mail_data::{
+    Place, Role, Service,
+    text::{fold, is_of_outlook},
+};
 use std::{f32::consts::FRAC_PI_2, rc::Rc};
 use zgx::{compose::prelude::*, scene::Insets};
 
@@ -109,7 +112,7 @@ pub fn sidebar(app: &App) -> View {
             .child(title_strip())
             .child(column().w_full().mt(2.).mb(14.).pr(BAR).items_stretch().shrink_0().child(write))
             .child(places)
-            .child(column().pr(BAR).gap(2.).items_stretch().child(settings).child(state(&app)))
+            .child(column().pr(BAR).gap(2.).items_stretch().child(state(&app)).child(settings))
     })
 }
 
@@ -249,20 +252,48 @@ fn own_folders(app: &App, line: &Rc<Line>) -> View {
             .child(filling(text(line.owner.address.clone()).text_size(12.5).truncate()))
             .on_click(press.clone());
         let head = row().w_full().items_center().child(arrow(&spoken, unfolded.clone(), press)).child(filling(head));
+        // Another account can have a folder of its own called « Notes ».
+        let outlook = line.service == Some(Service::Microsoft);
+        let (others, folders): (Vec<_>, Vec<_>) =
+            folders.into_iter().partition(|(_, _, name)| outlook && is_of_outlook(name));
         let folders = with!([app] move || {
-            let one = |(label, depth, name): &Branch| {
-                let place = Place::Folder(Role::own(name));
-                let icon = icon_plain(Icon::Folder, 15.);
-                let spoken = format!("{name}, dossier");
-                // Beyond a few levels, the name needs the room.
-                let indent = 14. * (*depth).min(4) as f32;
-                link_as(&app, place, Some(number), spoken, label.clone(), icon, 13.).pl(10. + indent)
-            };
-            column().w_full().pl(ARROW).pt(2.).gap(2.).items_stretch().children(folders.iter().map(one).collect::<Vec<_>>())
+            let branches = folders.iter().map(|one| branch(&app, number, one)).collect::<Vec<_>>();
+            let others = (!others.is_empty()).then(|| other_folders(&app, number, others.clone()));
+            let all = column().w_full().pl(ARROW).pt(2.).gap(2.).items_stretch().children(branches);
+            all.when_some(others, |view, others| view.child(others))
         });
         Some(column().w_full().pt(8.).items_stretch().child(head).child(unfold(unfolded, folders)))
     });
     wide(switch_or_none(folders, view))
+}
+
+fn branch(app: &App, number: u32, (label, depth, name): &Branch) -> View {
+    let place = Place::Folder(Role::own(name));
+    let icon = icon_plain(Icon::Folder, 15.);
+    // Beyond a few levels, the name needs the room.
+    let indent = 14. * (*depth).min(4) as f32;
+    link_as(app, place, Some(number), format!("{name}, dossier"), label.clone(), icon, 13.).pl(10. + indent)
+}
+
+/// The folders that Outlook keeps for itself, out of the way of the others.
+fn other_folders(app: &App, number: u32, folders: Vec<Branch>) -> View {
+    let head = row_button("Autres", Some(Icon::More))
+        .expanded_when(with!([app] move || app.layout.others.with(|all| all.contains(&number))))
+        .on_click(with!([app] move || app.layout.fold_or_unfold_others(number)));
+    let places = unfold(
+        with!([app] move || app.layout.others.with(|all| all.contains(&number))),
+        with!([app] move || {
+            // Its folder is often empty, so not listed: « Conflits » says more
+            // than the start of « Problèmes de synchronisation/Conflits ».
+            let one = |(label, depth, name): &Branch| {
+                let label = label.rsplit('/').next().unwrap_or(label).to_owned();
+                branch(&app, number, &(label, depth + 1, name))
+            };
+            let folders = folders.iter().map(one).collect::<Vec<_>>();
+            column().w_full().pt(2.).gap(2.).items_stretch().children(folders)
+        }),
+    );
+    column().w_full().shrink_0().items_stretch().child(head).child(places)
 }
 
 /// The places of « Plus » opened lately.

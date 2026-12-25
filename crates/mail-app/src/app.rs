@@ -11,13 +11,14 @@ use mail_data::{
     Accounts, Before, Change, Draft, Error, Exchange, Folder, MailId, Message, Person, Place, Query, Role, Service,
     Summary, accounts::Look,
 };
+use mail_store::Period;
 use std::{
     cell::{Cell, RefCell},
     ops::Deref,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zgx::{
     background::BackgroundPool,
@@ -43,11 +44,20 @@ const TELL_AFTER: Duration = Duration::from_millis(1500);
 const ASK_EVERY: Duration = Duration::from_secs(60);
 /// How often agents that ask for them too are looked for.
 const HEAR_EVERY: Duration = Duration::from_secs(1);
+/// An exchange that is long, over many mails, is not done again before this many
+/// times what it took, nor so late that agents would think the window closed.
+const REST: u32 = 9;
+const REST_MOST: Duration = Duration::from_secs(100);
 /// Why Microsoft takes no mail from here, for a recent account mostly.
 const BLOCKED: &str =
     "Microsoft n'autorise pas cette boîte à envoyer depuis une autre appli que la sienne. Envoie depuis outlook.com.";
 /// How often what arrives is shown, the first time.
 const SHOW_EVERY: Duration = Duration::from_secs(3);
+/// A place, for all the accounts or for one.
+type Shelf = (Place, Option<u32>);
+
+/// How many places the mouse goes back through.
+const TRAIL_MAX: usize = 50;
 /// How many changes can be taken back.
 const UNDO_MAX: usize = 50;
 
@@ -98,6 +108,15 @@ pub struct Exits {
     /// These are about the account of a number.
     pub sign_in: Rc<dyn Fn(u32)>,
     pub leave: Rc<dyn Fn(u32)>,
+    /// Takes everything off this computer.
+    pub erase: Rc<dyn Fn()>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnlyHere {
+    pub drafts: usize,
+    pub unsent: usize,
+    pub writing: bool,
 }
 
 /// An account, and where it is with its server.
@@ -124,6 +143,12 @@ pub struct Line {
     next: Cell<Option<bool>>,
     /// A change waits to be told to the server.
     telling: Cell<bool>,
+    /// Older mails are still to come: another exchange follows.
+    goes_on: Cell<bool>,
+    /// Since when the mails are here, while older ones are to come.
+    pub since: Signal<Option<i64>>,
+    /// When new mails are next asked for.
+    rests: Cell<Option<Instant>>,
 }
 
 /// The first letter of each address, else the next one no other has.
@@ -197,6 +222,8 @@ pub struct Shared {
     pub place: Signal<Place>,
     /// The account chosen under it, or all of them.
     pub only: Signal<Option<u32>>,
+    /// The places shown before, for the "back" button of a mouse.
+    trail: Rc<RefCell<Vec<Shelf>>>,
     pub query: Signal<String>,
     pub unread_only: Signal<bool>,
     pub items: Signal<Vec<Arc<Summary>>>,
@@ -208,6 +235,8 @@ pub struct Shared {
     turn: Cell<u64>,
 
     pub selected: Signal<Option<MailId>>,
+    /// The last one closed to come back to the list.
+    left: Rc<RefCell<Option<MailId>>>,
     pub message: Signal<Option<Rc<Message>>>,
     /// Where the message shows, when it has a page.
     pub sheet: Sheet,
@@ -281,6 +310,9 @@ impl App {
                 blocked: Cell::new(false),
                 next: Cell::new(None),
                 telling: Cell::new(false),
+                goes_on: Cell::new(false),
+                since: r.signal(None),
+                rests: Cell::new(None),
             }))
         };
         let lines: std::io::Result<Vec<_>> = owners.into_iter().zip(marks).map(line).collect();
@@ -302,6 +334,8 @@ impl App {
             offset: r.signal(0.),
             turn: Cell::new(0),
             selected: r.signal(None),
+            left: Rc::default(),
+            trail: Rc::default(),
             message: r.signal(None),
             sheet: Sheet::new(r, tasks),
             doubt: r.signal(None),
@@ -416,7 +450,11 @@ impl App {
         let app = self.clone();
         self.tasks.spawn(async move {
             while !app.closed.get() {
-                app.exchange(true);
+                for line in &app.lines {
+                    if line.rests.get().is_none_or(|end| end <= Instant::now()) {
+                        app.exchange_of(line, true);
+                    }
+                }
                 zgx::timer::sleep(ASK_EVERY).await;
             }
         });
@@ -450,15 +488,21 @@ impl App {
         if line.link.get_untracked() == Link::Starting {
             self.show_arrivals(line);
         }
-        let (number, line) = (line.number, line.clone());
+        let (number, line, start) = (line.number, line.clone(), Instant::now());
         self.ask_on(
             &line.clone().courier,
             move |accounts| accounts.of(number)?.exchange(whole),
             move |app, answer| {
                 line.exchanging.set(false);
+                let took = start.elapsed();
+                let long = answer.is_ok() && took * REST > ASK_EVERY;
+                line.rests.set(long.then(|| Instant::now() + (took * REST).min(REST_MOST)));
+                if whole {
+                    line.goes_on.set(answer.as_ref().is_ok_and(|exchange| exchange.goes_on));
+                }
                 app.exchanged(&line, answer, whole);
                 app.refresh();
-                if let Some(whole) = line.next.take() {
+                if let Some(whole) = line.next.take().or_else(|| line.goes_on.get().then_some(true)) {
                     app.exchange_of(&line, whole);
                 }
             },
@@ -494,9 +538,10 @@ impl App {
             true => Some(format!("{} : {about}", line.owner.address)),
             false => Some(about),
         };
-        let Exchange { sent, waiting, refused, held, blocked } = match answer {
+        let Exchange { sent, waiting, refused, held, blocked, .. } = match answer {
             Ok(exchange) => {
                 if whole {
+                    line.since.set(exchange.since);
                     line.link.set(Link::UpToDate(clock::now()));
                 }
                 exchange
@@ -573,6 +618,25 @@ impl App {
         (self.exits.leave)(account);
     }
 
+    /// What erasing everything would lose: nowhere but here.
+    pub fn only_here(&self) -> OnlyHere {
+        let drafts = self.folders.with(|all| {
+            let folders = all.iter().flat_map(|(_, folders)| folders);
+            folders.filter(|folder| folder.role == Role::Drafts).map(|folder| folder.total).sum()
+        });
+        let waiting: usize = self.lines.iter().map(|line| line.waiting.get()).sum();
+        OnlyHere { drafts, unsent: waiting + self.sending.borrow().len(), writing: self.writing.with(Option::is_some) }
+    }
+
+    /// Takes everything off this computer. What waits does not leave.
+    pub fn erase(&self) {
+        self.settings.set(None);
+        self.sending.take();
+        self.leave_writing();
+        self.closed.set(true);
+        (self.exits.erase)();
+    }
+
     /// Asks nothing more: another one takes its place.
     pub fn stop(&self) {
         self.let_go();
@@ -623,6 +687,18 @@ impl App {
 
     /// Opens a place, for all the accounts or `only` one.
     pub fn go(&self, place: Place, only: Option<u32>) {
+        let before = (self.place.get_untracked(), self.only.get_untracked());
+        if before != (place, only) {
+            let mut trail = self.trail.borrow_mut();
+            if trail.len() == TRAIL_MAX {
+                trail.remove(0);
+            }
+            trail.push(before);
+        }
+        self.show_place(place, only);
+    }
+
+    fn show_place(&self, place: Place, only: Option<u32>) {
         self.layout.visit(place);
         self.query.set(String::new());
         self.unread_only.set(false);
@@ -630,6 +706,36 @@ impl App {
         self.only.set(only);
         self.close();
         self.relist();
+    }
+
+    /// Leaves what is in front: a dialog, the mail being written, the mail
+    /// open, then the search. Whether there was one.
+    pub fn go_back(&self) -> bool {
+        if self.picture.set(None) || self.doubt.set(None) || self.settings.set(None) {
+            return true;
+        }
+        if self.writing.with_untracked(Option::is_some) {
+            self.stop_writing();
+        } else if self.selected.with_untracked(Option::is_some) {
+            *self.left.borrow_mut() = self.selected.get_untracked();
+            self.close();
+        } else if !self.query.with_untracked(String::is_empty) {
+            self.clear_search();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The same, then the place shown before: the "back" button of a mouse.
+    pub fn go_further_back(&self) {
+        if self.go_back() {
+            return;
+        }
+        let before = self.trail.borrow_mut().pop();
+        if let Some((place, only)) = before {
+            self.show_place(place, only);
+        }
     }
 
     /// The question changed: its answer is read from the top.
@@ -641,6 +747,12 @@ impl App {
     /// Lists the mails of an address, those sent to it too.
     pub fn search_for(&self, address: &str) {
         self.query.set(address.to_owned());
+    }
+
+    /// Receives the mails of this period, and no older one.
+    pub fn receive_since(&self, period: Period) {
+        self.kept(self.preferences.receive_since(period));
+        self.exchange(true);
     }
 
     /// Says that a setting could not be kept.
@@ -737,7 +849,10 @@ impl App {
             0 => return,
             count => count - 1,
         };
-        self.open_at(self.position().map_or(0, |at| at.saturating_add_signed(by).min(last)));
+        // From the mail just closed, if none is open.
+        let left = || self.left.borrow().as_ref().and_then(|id| self.position_of(id));
+        let from = self.position().or_else(left);
+        self.open_at(from.map_or(0, |at| at.saturating_add_signed(by).min(last)));
     }
 
     pub fn open_at(&self, at: usize) {

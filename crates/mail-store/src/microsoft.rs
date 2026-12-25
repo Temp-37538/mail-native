@@ -7,8 +7,6 @@ use crate::{Home, account::NAME, ortie, tools, tools::quoted};
 use mail_data::Error;
 use std::{env, fs, path::PathBuf, sync::atomic::AtomicBool};
 
-/// How far back mails are brought to this computer.
-const SINCE: &str = "90d";
 const SERVERS: &str = "imap.server = \"imaps://outlook.office365.com:993\"\n\
                        smtp.server = \"smtp://smtp-mail.outlook.com:587\"\nsmtp.starttls = true\n";
 
@@ -44,8 +42,7 @@ pub fn neverest_config(home: &Home, address: &str) -> Result<String, Error> {
     // Archiving is a move, for which Neverest asks both permissions. The
     // window never asks for a deletion.
     Ok(format!(
-        "mail.filter.since = \"{SINCE}\"\n\
-         imap.collection.create = false\nimap.collection.rename = false\nimap.collection.delete = false\n\
+        "imap.collection.create = false\nimap.collection.rename = false\nimap.collection.delete = false\n\
          imap.item.create = true\nimap.item.delete = true\n{}",
         servers(home, address)?
     ))

@@ -1,12 +1,13 @@
 //! The mailbox of an account, as the window asks for it.
 use crate::{
     Home, KIND,
-    account::{Account, NAME, is_address},
+    account::{Account, NAME},
     agents, asks, body_text,
     drafts::{self, Drafts, is_draft},
     google,
     moves::{self, Move, Moves},
     parts::{self, Parts},
+    period::{Look, Period, Reached, floor},
     previews::{self, Previews},
     told,
     tools::{self, Answer},
@@ -14,7 +15,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use io_pimdir::{
     client::{
-        PimdirError,
+        PimdirError, PimdirStore,
         producer::{PimdirActionStatus, PimdirProducer},
         reader::{PimdirChangeCursor, PimdirCollection, PimdirItem, PimdirReader},
         search::{PimdirIndex, PimdirSearchOptions},
@@ -30,7 +31,7 @@ use jiff::Timestamp;
 use mail_data::{
     Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role, Service,
     Summary,
-    text::{fold, words},
+    text::{address_of, fold, is_address, is_of_outlook, people, words},
 };
 use serde_json::Value;
 use std::{
@@ -38,7 +39,7 @@ use std::{
     fs,
     sync::{
         Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread::sleep,
     time::{Duration, Instant},
@@ -48,9 +49,12 @@ use std::{
 const PRODUCER: &str = "mail-native";
 const SEEN: &str = "\\Seen";
 const STARRED: &str = "\\Flagged";
-/// More mails than a folder holds.
-const ALL: usize = 1_000_000;
-/// How many results of the index a search takes.
+/// How many mails are read at once. The store matches the people of a page to
+/// its mails one by one: a whole folder of 40,000 took it 8 seconds.
+const PAGE: usize = 250;
+/// More changes than this, and the store is read again whole.
+const FEW: usize = 500;
+/// How many results of the index a search takes, the latest first.
 const RESULTS: usize = 2_000;
 /// Neverest did what it could: what is left waits for the next run.
 const INCOMPLETE: i32 = 4;
@@ -79,13 +83,30 @@ struct Mails {
     mails: Vec<Mail>,
 }
 
+/// A mail in a folder: its number, and the collection.
+type Placed = (i64, String);
+
 /// What the store held when it was last read.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Stamp {
     changes: PimdirChangeCursor,
-    queue: Vec<i64>,
+    /// The actions that wait, and the mails each one touches: nothing when
+    /// that is not known.
+    queue: HashMap<i64, Option<Vec<Placed>>>,
     previews: usize,
     moves: u64,
+    moved: Vec<i64>,
+}
+
+/// The mails an action of the queue changes.
+fn touched(action: &PimdirAction, collection: &str) -> Option<Vec<Placed>> {
+    let here = |seq: &i64| (*seq, collection.to_owned());
+    match action {
+        PimdirAction::SetFlags { seq, .. } => Some(vec![here(seq)]),
+        PimdirAction::Move { seq, to } => Some(vec![here(seq), (*seq, to.0.clone())]),
+        PimdirAction::Unknown { kind, .. } if kind == SUBMIT => Some(Vec::new()),
+        _ => None,
+    }
 }
 
 struct State {
@@ -111,6 +132,8 @@ pub struct Store {
     /// One exchange at a time. Holds what the last one could not believe,
     /// see [`Store::receive`].
     exchange: Mutex<Vec<Value>>,
+    /// What the agents ask for, as written in the configuration they use.
+    recent: AtomicU32,
     /// Tells agents that this program has the mailbox, see [`crate::asks`].
     lock: Mutex<Option<fs::File>>,
 }
@@ -151,20 +174,8 @@ pub(crate) fn role(collection: &PimdirCollection) -> Option<Role> {
 /// Whether a folder shows what the others already do, as in Gmail, or is one
 /// that Outlook keeps for its other programs and has nothing in it.
 fn is_aside(collection: &PimdirCollection, is_empty: bool) -> bool {
-    const OF_OUTLOOK: [&str; 10] = [
-        "outbox",
-        "boite d'envoi",
-        "notes",
-        "conversation history",
-        "historique des conversations",
-        "sync issues",
-        "problemes de synchronisation",
-        "rss feeds",
-        "flux rss",
-        "journal",
-    ];
     matches!(collection.role.as_deref(), Some("all" | "flagged" | "important"))
-        || is_empty && OF_OUTLOOK.contains(&fold(&collection.name).as_str())
+        || is_empty && is_of_outlook(own_name(&collection.name))
 }
 
 /// The name of a folder of the person. Outlook can put them in the inbox.
@@ -172,6 +183,43 @@ fn own_name(name: &str) -> &str {
     match name.split_at_checked("inbox/".len()) {
         Some((inbox, rest)) if inbox.eq_ignore_ascii_case("inbox/") && !rest.is_empty() => rest,
         _ => name,
+    }
+}
+
+/// The folders of the store, each with its mails.
+fn read_all(reader: &PimdirReader, home: &Home, previews: &Previews) -> Result<Vec<Mails>, Error> {
+    let mut folders: Vec<Mails> = Vec::new();
+    let mut collections = reader.list_collections_by_account(Some(NAME)).map_err(told)?;
+    collections.retain(|collection| collection.kind.starts_with(KIND));
+    // What the server says goes before a name, and « Archive » before
+    // « Famille/Archive », which is the person's.
+    collections.sort_by_key(|one| (one.role.is_none(), one.name.matches('/').count()));
+    for collection in collections {
+        let items = summaries(reader, &collection.id)?;
+        if is_aside(&collection, items.is_empty()) {
+            continue;
+        }
+        let usual = role(&collection).filter(|role| folders.iter().all(|folder| folder.role != *role));
+        let role = usual.unwrap_or_else(|| Role::own(own_name(&collection.name)));
+        let mails =
+            items.into_iter().map(|item| Mail::new(item, home.number, role, &collection.id, previews)).collect();
+        folders.push(Mails { role, collection: collection.id, mails });
+    }
+    Ok(folders)
+}
+
+/// The mails of a folder, the latest first.
+fn summaries(reader: &PimdirReader, collection: &str) -> Result<Vec<PimdirItem>, Error> {
+    let mut items: Vec<PimdirItem> = Vec::new();
+    loop {
+        let after = items.last().map(|item| (item.sort_key.clone(), item.seq));
+        let after = after.as_ref().map(|(key, seq)| (key.as_str(), *seq));
+        let page = reader.list_summaries(collection, after, PAGE).map_err(told)?;
+        let is_last = page.len() < PAGE;
+        items.extend(page);
+        if is_last {
+            return Ok(items);
+        }
     }
 }
 
@@ -202,10 +250,15 @@ impl Mail {
         let from = mail.as_ref().and_then(|mail| mail.from.first());
         let from = from.map_or_else(
             || Person { name: "Expéditeur inconnu".into(), address: String::new() },
-            |from| Person { name: name(from).to_owned(), address: from.address.clone() },
+            // Whoever wrote the mail chose it. Several addresses in one would
+            // each get the answer: it has none then.
+            |from| Person {
+                name: name(from).to_owned(),
+                address: Some(from.address.clone()).filter(|address| is_address(address)).unwrap_or_default(),
+            },
         );
-        let people = |people: &[PimdirAddress]| people.iter().map(name).collect::<Vec<_>>().join(", ");
-        let to = mail.as_ref().map(|mail| people(&mail.to)).unwrap_or_default();
+        let names = |people: &[PimdirAddress]| people.iter().map(name).collect::<Vec<_>>().join(", ");
+        let to = mail.as_ref().map(|mail| names(&mail.to)).unwrap_or_default();
         let subject = mail.as_ref().map(|mail| mail.subject.clone()).unwrap_or_default();
         let date = mail.as_ref().and_then(|mail| mail.date.as_deref()?.parse::<Timestamp>().ok());
         let searched = fold(&format!("{}\n{}\n{to}\n{subject}", from.name, from.address));
@@ -239,37 +292,95 @@ impl State {
             }
         }
         let Some(reader) = &self.reader else { return Ok(()) };
+        let queue = reader.list_pending_actions().map_err(told)?;
         let stamp = Stamp {
             changes: reader.change_cursor().map_err(told)?,
-            queue: reader.list_pending_actions().map_err(told)?.iter().map(|action| action.id).collect(),
+            queue: queue.iter().map(|one| (one.id, touched(&one.action, &one.collection))).collect(),
             previews: previews.known().len(),
             moves: self.moves.version,
+            moved: self.moves.all().iter().map(|one| one.seq).collect(),
         };
         if self.stamp.as_ref() == Some(&stamp) {
             return Ok(());
         }
-        let mut folders: Vec<Mails> = Vec::new();
-        let mut collections = reader.list_collections_by_account(Some(NAME)).map_err(told)?;
-        collections.retain(|collection| collection.kind.starts_with(KIND));
-        // What the server says goes before a name, and « Archive » before
-        // « Famille/Archive », which is the person's.
-        collections.sort_by_key(|one| (one.role.is_none(), one.name.matches('/').count()));
-        for collection in collections {
-            let items = reader.list_summaries(&collection.id, None, ALL).map_err(told)?;
-            if is_aside(&collection, items.is_empty()) {
-                continue;
+        // Cut by an error, it would be half done.
+        let before = self.stamp.take();
+        let changed = match &before {
+            Some(before) => self.changed(before, &stamp)?,
+            None => None,
+        };
+        match changed {
+            Some(changed) => {
+                self.read_again(&changed, home, previews)?;
+                if before.is_some_and(|before| before.previews != stamp.previews) {
+                    self.show_previews(previews);
+                }
             }
-            let usual = role(&collection).filter(|role| folders.iter().all(|folder| folder.role != *role));
-            let role = usual.unwrap_or_else(|| Role::own(own_name(&collection.name)));
-            let mails =
-                items.into_iter().map(|item| Mail::new(item, home.number, role, &collection.id, previews)).collect();
-            folders.push(Mails { role, collection: collection.id, mails });
+            None => self.folders = read_all(reader, home, previews)?,
         }
         for one in self.moves.all() {
-            show_moved(&mut folders, one);
+            show_moved(&mut self.folders, one);
         }
-        (self.folders, self.stamp) = (folders, Some(stamp));
+        self.stamp = Some(stamp);
         Ok(())
+    }
+
+    /// The mails to read again since `before`; nothing when all of them are.
+    fn changed(&self, before: &Stamp, now: &Stamp) -> Result<Option<HashSet<Placed>>, Error> {
+        let Some(reader) = &self.reader else { return Ok(None) };
+        let (then, since) = (&before.changes, before.changes.changed);
+        let same = |one: &PimdirChangeCursor| (one.purges, one.store_id.clone(), one.incarnation);
+        if same(then) != same(&now.changes) || !reader.collections_changed_since(since, 1).map_err(told)?.is_empty() {
+            return Ok(None);
+        }
+        let items = reader.items_changed_since(since, FEW + 1).map_err(told)?;
+        if items.len() > FEW {
+            return Ok(None);
+        }
+        let mut changed: HashSet<Placed> = items.into_iter().map(|item| (item.seq, item.collection)).collect();
+        let (gone, new) = (before.queue.iter(), now.queue.iter());
+        let gone = gone.filter(|(id, _)| !now.queue.contains_key(id));
+        for (_, touched) in gone.chain(new.filter(|(id, _)| !before.queue.contains_key(id))) {
+            let Some(touched) = touched else { return Ok(None) };
+            changed.extend(touched.iter().cloned());
+        }
+        // A move shows in every folder.
+        for seq in before.moved.iter().chain(&now.moved) {
+            changed.extend(self.folders.iter().map(|folder| (*seq, folder.collection.clone())));
+        }
+        // A folder that was empty has to find its place.
+        let known = |collection: &str| self.folders.iter().any(|folder| folder.collection == collection);
+        let is_known = changed.len() <= FEW && changed.iter().all(|(_, collection)| known(collection));
+        Ok(is_known.then_some(changed))
+    }
+
+    fn read_again(&mut self, changed: &HashSet<Placed>, home: &Home, previews: &Previews) -> Result<(), Error> {
+        let Some(reader) = &self.reader else { return Ok(()) };
+        for (seq, collection) in changed {
+            let Some(folder) = self.folders.iter_mut().find(|folder| folder.collection == *collection) else {
+                continue;
+            };
+            let item = reader.get_item(collection, *seq).map_err(told)?;
+            let mail = item.map(|item| Mail::new(item, home.number, folder.role, collection, previews));
+            match (folder.mails.iter().position(|mail| mail.seq == *seq), mail) {
+                (Some(at), Some(mail)) => folder.mails[at] = mail,
+                (Some(at), None) => drop(folder.mails.remove(at)),
+                (None, Some(mail)) => folder.mails.push(mail),
+                (None, None) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives their first words to the mails that did not have them.
+    fn show_previews(&mut self, previews: &Previews) {
+        let known = previews.known();
+        for mail in self.folders.iter_mut().flat_map(|folder| &mut folder.mails) {
+            let words = mail.object.as_ref().filter(|_| mail.summary.preview.is_empty());
+            if let Some(words) = words.and_then(|object| known.get(object.as_str())).filter(|words| !words.is_empty()) {
+                mail.summary = Arc::new(Summary { preview: words.to_string(), ..(*mail.summary).clone() });
+            }
+        }
     }
 
     fn folder(&self, role: Role) -> Option<&Mails> {
@@ -353,6 +464,7 @@ impl Store {
 
     fn open_with(home: Home, account: Account, held: Option<fs::File>) -> Result<Self, Error> {
         account.write_configs(&home)?;
+        let recent = AtomicU32::new(Period::of(&home.common()).recent());
         let previews = Previews::open(home.data.join(previews::FILE));
         let drafts = Drafts::open(home.data.join(drafts::FILE), home.number)?;
         let moves = Moves::open(home.data.join(moves::FILE))?;
@@ -365,6 +477,7 @@ impl Store {
             state: Mutex::new(state),
             previews,
             exchange: Mutex::new(Vec::new()),
+            recent,
             lock: Mutex::new(held),
         })
     }
@@ -477,7 +590,7 @@ impl Store {
             return Ok(state);
         }
         drop(state);
-        self.sync(&["--init", "--accept-absences"])?;
+        self.sync_mails(&["--accept-absences"], self.recent(), &mut Reached::of(&self.home))?;
         let mut state = self.state()?;
         state.settle_moves()?;
         state.update(&self.home, &self.previews)?;
@@ -511,7 +624,7 @@ impl Store {
         });
         if changed {
             drop(state);
-            let answer = self.sync(&["--init"])?;
+            let answer = self.sync_mails(&[], self.recent(), &mut Reached::of(&self.home))?;
             if !matches!(answer.code, 0 | 3) {
                 self.home.log("echange", &answer.reason());
                 return Err(self.account().failure(&self.home, &answer.reason()));
@@ -619,6 +732,76 @@ impl Store {
         Ok(tools::call(&self.home.tools.neverest, &self.home.neverest_config(), &options)?)
     }
 
+    fn period(&self) -> Period {
+        Period::of(&self.home.common())
+    }
+
+    fn recent(&self) -> (Look, u32) {
+        (Look::Recent, self.period().recent())
+    }
+
+    /// Exchanges the mails of the last `days`, and of further back when an
+    /// older mail was changed here: only then does the store see it changed
+    /// there too. The bytes that came are counted in `reached`.
+    fn sync_mails(&self, more: &[&str], (look, days): (Look, u32), reached: &mut Reached) -> Result<Answer, Error> {
+        if !self.account().is_dated() {
+            return self.sync(&[&["--init"], more].concat());
+        }
+        let now = Timestamp::now();
+        let since = floor(days, now);
+        let changed = self.oldest_changed()?.map(|date| floor(2, date));
+        let since = changed.map_or(since, |changed| changed.min(since)).to_string();
+        let answer = self.sync(&[&["--init", "--since", &since], more].concat())?;
+        reached.count(look, answer.downloaded(), now);
+        reached.keep(&self.home)?;
+        Ok(answer)
+    }
+
+    /// The date of the oldest mail whose change waits for the server.
+    fn oldest_changed(&self) -> Result<Option<Timestamp>, Error> {
+        let state = self.state()?;
+        let Some(stamp) = &state.stamp else { return Ok(None) };
+        let queued = stamp.queue.values().flatten().flatten().map(|(seq, _)| *seq);
+        let changed: HashSet<i64> = queued.chain(stamp.moved.iter().copied()).collect();
+        if changed.is_empty() {
+            return Ok(None);
+        }
+        let mails = state.folders.iter().flat_map(|folder| &folder.mails);
+        let dates = mails.filter(|mail| changed.contains(&mail.seq) && mail.summary.date != 0);
+        Ok(dates.map(|mail| mail.summary.date).min().and_then(|date| Timestamp::from_second(date).ok()))
+    }
+
+    /// Takes the mails beyond the period off this computer: the store forgets
+    /// them, which is not a deletion, and the server is told nothing. Not while
+    /// a change waits, which could be about one of them.
+    fn drop_old(&self, period: Period, reached: &mut Reached) -> Result<(), Error> {
+        let now = Timestamp::now();
+        let Some(days) = period.limit().filter(|_| reached.has_too_many(period, now)) else { return Ok(()) };
+        {
+            let state = self.state()?;
+            let waits = state.stamp.as_ref().is_none_or(|stamp| !stamp.queue.is_empty() || !stamp.moved.is_empty());
+            if waits {
+                return Ok(());
+            }
+        }
+        // An agent may be receiving: the next exchange does it.
+        let mut store = match PimdirStore::open_current(self.home.store()) {
+            Ok(store) => store,
+            Err(PimdirError::Owned(_)) => return Ok(()),
+            Err(error) => return Err(told(error)),
+        };
+        let before = floor(days, now).to_string();
+        let mut dropped = 0;
+        for collection in store.list_collections_by_account(Some(NAME)).map_err(told)? {
+            dropped += store.evict_before(&collection.id, &before).map_err(told)?.seqs.len();
+        }
+        if dropped > 0 {
+            store.collect_garbage().map_err(told)?;
+        }
+        reached.dropped(period, now);
+        reached.keep(&self.home)
+    }
+
     /// Has the labels of Gmail brought here too, for an account connected
     /// before they were. If its folders change names with its language, what is
     /// left there has to be told again. A failure waits for the next exchange.
@@ -645,15 +828,15 @@ impl Store {
     /// empty, or most of it gone: it may have answered badly. The same answer
     /// twice is believed, or an inbox emptied elsewhere would stay full here.
     /// Only the copies on this computer are at stake.
-    fn receive(&self, doubts: &mut Vec<Value>) -> Result<Answer, Error> {
-        let answer = self.sync(&["--init"])?;
+    fn receive(&self, doubts: &mut Vec<Value>, asked: (Look, u32), reached: &mut Reached) -> Result<Answer, Error> {
+        let answer = self.sync_mails(&[], asked, reached)?;
         let doubted = answer.absences();
         if doubted.is_empty() || doubted != *doubts {
             *doubts = doubted;
             return Ok(answer);
         }
         doubts.clear();
-        self.sync(&["--init", "--accept-absences"])
+        self.sync_mails(&["--accept-absences"], asked, reached)
     }
 
     /// Makes drafts again of the mails that were leaving, once the service said
@@ -767,14 +950,12 @@ fn thread_fields(source: &[u8]) -> String {
 
 /// The addresses of a « À » field.
 fn recipients(to: &str) -> Result<Vec<String>, Error> {
-    let all: Vec<&str> = to.split([',', ';', '\n']).map(str::trim).filter(|one| !one.is_empty()).collect();
-    if all.is_empty() {
-        return Err(Error::Refused("Il manque le destinataire.".into()));
+    let refusal = |one: &str| Error::Refused(format!("Cette adresse n'est pas complète : {one}"));
+    let all = people(to).map(|one| address_of(one).ok_or_else(|| refusal(one))).collect::<Result<Vec<_>, _>>()?;
+    match all.is_empty() {
+        true => Err(Error::Refused("Il manque le destinataire.".into())),
+        false => Ok(all),
     }
-    let address = |one: &str| Some(PimdirAddress::canonical(one)).filter(|address| is_address(address));
-    all.iter()
-        .map(|one| address(one).ok_or_else(|| Error::Refused(format!("Cette adresse n'est pas complète : {one}"))))
-        .collect()
 }
 
 impl Mailbox for Store {
@@ -1014,13 +1195,21 @@ impl Store {
             self.learn_labels()?;
         }
         let refused_moves = if whole { self.move_there()? } else { 0 };
+        if self.recent.swap(self.period().recent(), Ordering::Relaxed) != self.period().recent() {
+            self.account().write_configs(&self.home)?;
+        }
+        let (period, mut reached, start) = (self.period(), Reached::of(&self.home), Instant::now());
+        let asked = match self.account().is_dated() {
+            true => reached.next(period, Timestamp::now()),
+            false => (Look::Recent, u32::MAX),
+        };
         let mut answer = match whole {
-            true => self.receive(&mut doubts)?,
+            true => self.receive(&mut doubts, asked, &mut reached)?,
             false => self.sync(&["--intents-only"])?,
         };
         // The last mail of a label was deleted here: no need to doubt for long.
         if whole && !doubts.is_empty() && self.state()?.moves.all().iter().any(|one| one.asked) {
-            answer = self.receive(&mut doubts)?;
+            answer = self.receive(&mut doubts, asked, &mut reached)?;
         }
         let blocked = self.account().is_send_blocked(&answer.json.to_string());
         if blocked {
@@ -1035,6 +1224,8 @@ impl Store {
         exchange.held = held.len() + refused_moves;
         if whole && matches!(answer.code, 0 | 3) {
             agents::mark_received(&self.home, began);
+            reached.done(asked.0, asked.1, start.elapsed(), answer.downloaded(), Timestamp::now());
+            reached.keep(&self.home)?;
             let left = self.state()?.settle_moves()?;
             // A folder just emptied is believed at the next exchange.
             if doubts.is_empty() {
@@ -1044,6 +1235,10 @@ impl Store {
         if !matches!(answer.code, 0 | 3) && !whole_but_sent {
             let reason = answer.reason();
             self.home.log("echange", &reason);
+            if whole {
+                reached.failed(asked.0);
+                reached.keep(&self.home)?;
+            }
             return match self.account().failure(&self.home, &reason) {
                 Error::SignIn => Err(Error::SignIn),
                 // What was sent or refused is worth more than the failure.
@@ -1060,6 +1255,11 @@ impl Store {
                 (reader.blobs(), mails.filter_map(|mail| mail.object.clone()).collect())
             };
             self.previews.complete(&blobs, hashes)?;
+            self.drop_old(period, &mut reached)?;
+            // The person may have chosen another one meanwhile.
+            let (period, now) = (self.period(), Timestamp::now());
+            exchange.goes_on = matches!(answer.code, 0 | 3) && reached.may_go_on(period, now);
+            exchange.since = reached.since(now).filter(|_| reached.is_behind(period)).map(Timestamp::as_second);
         }
         Ok(exchange)
     }

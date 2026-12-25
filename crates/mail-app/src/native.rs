@@ -41,6 +41,83 @@ pub fn outline() {
 #[cfg(not(windows))]
 pub fn outline() {}
 
+/// Has `take` hear the "back" button of the mouse before the page of a mail,
+/// which keeps every button for itself. It tells whether it took it; from
+/// there, it can only ask for more to be done later. To be called again once a
+/// page is shown: the last one to listen is the first to hear.
+#[cfg(windows)]
+pub fn on_back(take: impl Fn() -> bool + 'static) {
+    use std::cell::RefCell;
+
+    type Window = isize;
+    type Procedure = unsafe extern "system" fn(Window, u32, usize, isize, usize, usize) -> isize;
+    const BUTTON_DOWN: u32 = 0x020B;
+    const BUTTON_TWICE: u32 = 0x020D;
+    const DESTROYED: u32 = 0x0082;
+    /// Of this procedure, among those of the window.
+    const NUMBER: usize = 0x4d61;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumThreadWindows(thread: u32, each: unsafe extern "system" fn(Window, isize) -> i32, data: isize) -> i32;
+        fn IsWindowVisible(window: Window) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    #[link(name = "comctl32")]
+    unsafe extern "system" {
+        fn SetWindowSubclass(window: Window, procedure: Procedure, number: usize, data: usize) -> i32;
+        fn RemoveWindowSubclass(window: Window, procedure: Procedure, number: usize) -> i32;
+        fn DefSubclassProc(window: Window, message: u32, wparam: usize, lparam: isize) -> isize;
+    }
+
+    thread_local! {
+        static TAKE: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    }
+
+    unsafe extern "system" fn hear(
+        window: Window,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        _: usize,
+        _: usize,
+    ) -> isize {
+        let is_back = (wparam >> 16) & 0xffff == 1;
+        let taken = match message {
+            BUTTON_DOWN | BUTTON_TWICE if is_back => TAKE.with_borrow(|take| take.as_ref().is_some_and(|take| take())),
+            _ => false,
+        };
+        // SAFETY: the window and the message are those Windows handed, and the
+        // procedure is one of the window's.
+        unsafe {
+            if message == DESTROYED {
+                RemoveWindowSubclass(window, hear, NUMBER);
+            }
+            if taken { 1 } else { DefSubclassProc(window, message, wparam, lparam) }
+        }
+    }
+
+    unsafe extern "system" fn each(window: Window, _: isize) -> i32 {
+        // SAFETY: a window of this thread; `hear` stays for as long as the app.
+        unsafe {
+            if IsWindowVisible(window) != 0 {
+                RemoveWindowSubclass(window, hear, NUMBER);
+                SetWindowSubclass(window, hear, NUMBER, 0);
+            }
+        }
+        1
+    }
+    TAKE.with(|held| held.replace(Some(Box::new(take))));
+    // SAFETY: `each` has the signature Windows asks for and keeps nothing.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), each, 0) };
+}
+
+#[cfg(not(windows))]
+pub fn on_back(_: impl Fn() -> bool + 'static) {}
+
 /// Starts the app out of sight, with Windows.
 pub const HIDDEN: &str = "--arriere-plan";
 
@@ -65,6 +142,7 @@ mod registry {
             bytes: u32,
         ) -> i32;
         fn RegDeleteKeyValueW(key: isize, path: *const u16, name: *const u16) -> i32;
+        fn RegDeleteTreeW(key: isize, path: *const u16) -> i32;
         fn RegGetValueW(
             key: isize,
             path: *const u16,
@@ -124,6 +202,14 @@ mod registry {
         let gone = unsafe { RegDeleteKeyValueW(CURRENT_USER, wide_path.as_ptr(), wide_name.as_ptr()) == 0 };
         gone || get(path, name).is_none()
     }
+
+    /// Removes a key and all it holds. Whether it is gone, or never was.
+    pub fn remove_all(path: &str) -> bool {
+        const NOT_FOUND: i32 = 2;
+        let path = wide(path);
+        // SAFETY: the text ends with a zero and outlives the call.
+        matches!(unsafe { RegDeleteTreeW(CURRENT_USER, path.as_ptr()) }, 0 | NOT_FOUND)
+    }
 }
 
 #[cfg(windows)]
@@ -135,6 +221,7 @@ mod known {
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const KIND: &str = "MailNative.mailto";
     const CLASS: &str = r"Software\Classes\MailNative.mailto";
+    const CLIENT: &str = r"Software\Clients\Mail\Mail Native";
     const ABLE: &str = r"Software\Clients\Mail\Mail Native\Capabilities";
     const APPS: &str = r"Software\RegisteredApplications";
     const CHOSEN: &str = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\mailto\UserChoice";
@@ -186,6 +273,24 @@ mod known {
         get(CHOSEN, "ProgId").as_deref() == Some(KIND)
     }
 
+    /// Has Windows forget the app. It may start it no more, nor offer it.
+    pub fn forget() -> bool {
+        // All of them, even if one is refused.
+        let outcomes = [
+            start_with_windows(false),
+            remove(APPS, NAME),
+            remove_all(CLASS),
+            remove_all(CLIENT),
+            remove_all(&format!(r"Software\Classes\AppUserModelId\{}", crate::ID)),
+        ];
+        outcomes.iter().all(|done| *done)
+    }
+
+    /// Has Windows forget where the window of this program was.
+    pub fn forget_window(program: &str) {
+        remove_all(&format!(r"Software\zgx\{program}"));
+    }
+
     /// Follows the program where it is now.
     pub fn refresh(background: bool) {
         if background {
@@ -198,7 +303,7 @@ mod known {
 }
 
 #[cfg(windows)]
-pub use known::{is_mail_client, offer_as_mail_client, refresh, start_with_windows};
+pub use known::{forget, forget_window, is_mail_client, offer_as_mail_client, refresh, start_with_windows};
 
 #[cfg(not(windows))]
 mod known {
@@ -215,7 +320,13 @@ mod known {
     }
 
     pub fn refresh(_: bool) {}
+
+    pub fn forget() -> bool {
+        true
+    }
+
+    pub fn forget_window(_: &str) {}
 }
 
 #[cfg(not(windows))]
-pub use known::{is_mail_client, offer_as_mail_client, refresh, start_with_windows};
+pub use known::{forget, forget_window, is_mail_client, offer_as_mail_client, refresh, start_with_windows};

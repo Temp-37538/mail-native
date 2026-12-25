@@ -9,7 +9,7 @@
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
 use mail_data::{Accounts, Change, Draft, Error, Mailbox, Place, Query, Role, Summary};
 use mail_store::{
-    Account, Home, Homes, Right, Rights, Store, Tools,
+    Account, Home, Homes, Period, Right, Rights, Store, Tools,
     asks::{self, Ask, Named, Sorting, Written},
     commands,
 };
@@ -722,13 +722,14 @@ fn agents_change_only_what_is_allowed() {
         let answer = call(name, arguments);
         assert!(answer.as_str().is_some_and(|text| text.contains(told)), "{name} : {answer}");
     }
-    let to = home.data.to_string_lossy();
-    for (to, told) in [(&*to, "Ce mail n'a pas de pièce"), ("nulle-part", "Le répertoire nulle-part n'existe pas.")] {
-        let words = ["telecharger", "--dossier", mailbox, "--id", seq, "--piece", "99", "--vers", to];
+    let run = |words: &[&str]| {
         let mut output = Vec::new();
-        assert!(!commands::run(&homes, &words.map(str::to_owned), &mut output).unwrap());
-        assert!(String::from_utf8_lossy(&output).starts_with(told), "{}", String::from_utf8_lossy(&output));
-    }
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        let done = commands::run(&homes, &words, &mut output).unwrap();
+        (done, String::from_utf8(output).unwrap())
+    };
+    let (done, told) = run(&["telecharger", "--dossier", mailbox, "--id", seq, "--piece", "99"]);
+    assert!(!done && told.starts_with("Ce mail n'a pas de pièce"), "{told}");
 
     // It deletes the draft it wrote, not the one the person did.
     let kept = store.save_draft(None, Draft { subject: "À moi".into(), ..Draft::default() }).unwrap();
@@ -784,6 +785,23 @@ fn agents_change_only_what_is_allowed() {
         assert!(received.as_str().unwrap().contains("mails relevés à"), "{received}");
         assert!(fs::metadata(home.data.join("recu.txt")).unwrap().modified().unwrap() >= began);
     });
+    // The files of a mail go to one place, whatever is asked.
+    let found = call("mail_search", json!({"query": "has:attachment"}));
+    if let Some(hit) = found["accounts"][0]["hits"].as_array().unwrap().first() {
+        let (folder, id) = (hit["mailboxes"][0].as_str().unwrap(), hit["id"].as_str().unwrap());
+        let of = ["--dossier", folder, "--id", id];
+        let (_, listed) = run(&[&["pieces"], &of[..]].concat());
+        let listed: Value = serde_json::from_str(listed.split("\n\n").next().unwrap()).unwrap();
+        let part = ["--piece", listed["attachments"][0]["id"].as_str().unwrap()];
+        let elsewhere = home.data.to_string_lossy().into_owned();
+        assert!(!run(&[&["telecharger"], &of[..], &part, &["--vers", &elsewhere]].concat()).0);
+        let (done, told) = run(&[&["telecharger"], &of[..], &part].concat());
+        let told: Value = serde_json::from_str(&told).unwrap();
+        let file = PathBuf::from(told["attachments"][0]["path"].as_str().unwrap());
+        assert!(done && file.parent().unwrap().ends_with("Downloads/Mail"), "{told}");
+        fs::remove_file(file).unwrap();
+        println!("Pièce jointe reçue par l'agent");
+    }
 
     // The window closed.
     drop(store);
@@ -795,6 +813,8 @@ fn agents_change_only_what_is_allowed() {
     base.execute("UPDATE sources SET covered_at = '2020-01-01T00:00:00.000Z' WHERE covered_at IS NOT NULL", [])
         .unwrap();
     drop(base);
+    // What another program would have put there is not followed.
+    fs::write(home.data.join("neverest.toml"), "rien de bon").unwrap();
     call("mail_search", json!({"query": "bonjour"}));
     assert!(home.data.join("reception.txt").exists(), "l'agent reçoit quand la fenêtre ne le fait pas");
     assert!(call("mail_receive", json!({})).as_str().unwrap().contains("mails relevés à"));
@@ -812,4 +832,54 @@ fn agents_change_only_what_is_allowed() {
 
 fn everywhere(place: Place) -> Query {
     Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() }
+}
+
+/// Older mails come by steps, change like the others, and leave this computer
+/// alone when the period is made shorter.
+#[test]
+#[ignore = "il faut le faux Gmail ou le faux Outlook"]
+fn the_period_goes_back_and_comes_forward() {
+    assert!(var("MAIL_GOOGLE").is_ok() || var("MAIL_MICROSOFT").is_ok(), "jamais sur un vrai compte");
+    let subject = "Bien trop ancien";
+    let choose = |trial: &Trial, name: &str| {
+        let period = Period::ALL.into_iter().find(|period| period.name() == name).unwrap();
+        period.keep(&trial.home.data).unwrap();
+        for _ in 0..20 {
+            let exchange = trial.store.exchange(true).expect("exchanged");
+            assert_eq!((exchange.held, exchange.since.is_some()), (0, exchange.goes_on));
+            if !exchange.goes_on {
+                return;
+            }
+        }
+        panic!("les vieux mails n'en finissent pas");
+    };
+    let here = open("periode");
+    choose(&here, "3 mois");
+    assert!(here.find(Role::Inbox, subject).is_none(), "plus de trois mois");
+    let recent = here.list(Place::Everywhere, "").len();
+    choose(&here, "1 an");
+    let old = here.find(Role::Inbox, subject).expect("reçu");
+    assert!(here.store.read(&old.id.local).unwrap().body.contains("Plus de 90 jours"));
+
+    // Changed here, and so on the server, in one ordinary exchange.
+    here.store.change(&old.id.local, Change::Starred(true)).unwrap();
+    let before = here.store.change(&old.id.local, Change::Move(Role::Trash)).unwrap();
+    assert_eq!(here.store.exchange(true).unwrap().held, 0);
+    here.store.undo(before).unwrap();
+    assert_eq!(here.store.exchange(true).unwrap().held, 0);
+    let old = here.find(Role::Inbox, subject).expect("revenu");
+    assert!(old.starred);
+
+    // It leaves this computer alone, with its body, and is still there.
+    choose(&here, "1 mois");
+    assert!(here.list(Place::Everywhere, "").iter().all(|mail| mail.subject != subject));
+    assert!(here.store.read(&old.id.local).is_err());
+    assert!(here.list(Place::Everywhere, "").len() <= recent);
+    choose(&here, "Toujours");
+    let back = here.find(Role::Inbox, subject).expect("la boîte mail l'a gardé");
+    assert!(back.starred && here.store.read(&back.id.local).is_ok());
+    let copies = here.list(Place::Everywhere, "").iter().filter(|mail| mail.subject == subject).count();
+    assert_eq!(copies, 1);
+    here.store.change(&back.id.local, Change::Starred(false)).unwrap();
+    here.store.exchange(true).unwrap();
 }

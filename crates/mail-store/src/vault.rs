@@ -17,6 +17,10 @@ mod system {
         let _lock = Lock::take()?;
         coffre::erase(&store(), name)
     }
+    pub fn erase_all() -> Result<()> {
+        let _lock = Lock::take()?;
+        coffre::erase_all(&store())
+    }
     pub fn read(name: &str) -> Result<Option<Vec<u8>>> {
         let _lock = Lock::take()?;
         coffre::read(&store(), name)
@@ -47,6 +51,9 @@ mod system {
     }
     pub fn erase(name: &str) -> Result<()> {
         absent(fs::remove_file(file(name)?))
+    }
+    pub fn erase_all() -> Result<()> {
+        absent(fs::remove_dir_all(super::folder()))
     }
     pub fn read(name: &str) -> Result<Option<Vec<u8>>> {
         absent(fs::read(file(name)?).map(Some))
@@ -79,6 +86,11 @@ pub fn keep(name: &str, secret: &[u8]) -> Result<(), Error> {
 
 pub fn erase(name: &str) -> Result<(), Error> {
     system::erase(name).map_err(told)
+}
+
+/// Erases the secrets of all the accounts, known or not.
+pub fn erase_all() -> Result<(), Error> {
+    system::erase_all().map_err(told)
 }
 
 /// The secret of this name, for the program that asks on its output.

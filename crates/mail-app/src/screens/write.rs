@@ -11,6 +11,7 @@ use crate::{
     ui::*,
     with,
 };
+use mail_data::text::{address_of, people};
 use std::time::Duration;
 use zgx::{
     compose::prelude::*,
@@ -22,6 +23,25 @@ use zgx::{
 const TOP: f32 = 42.;
 const LINE_HEIGHT: f32 = 44.;
 const LABEL: f32 = 52.;
+
+/// How many of them are named under the field.
+const NAMED: usize = 12;
+
+/// Who the mail goes to, when the « À » field alone may not show it: it is one
+/// line, and what is past its edge is not seen.
+fn goes_to(line: &str) -> Option<String> {
+    let all: Vec<String> = people(line).filter_map(address_of).collect();
+    match &all[..] {
+        [] => None,
+        [one] => (line.trim().trim_end_matches(',').to_lowercase() != *one).then(|| format!("Part à {one}")),
+        _ => {
+            let named = all.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join(", ");
+            let more = all.len().saturating_sub(NAMED);
+            let end = if more > 0 { format!(" et {more} de plus") } else { String::new() };
+            Some(format!("{} destinataires : {named}{end}", all.len()))
+        }
+    }
+}
 
 /// Takes the place of the mail open: what is quoted is in the text.
 pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
@@ -41,8 +61,10 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
     };
     let (mut to, subject) = (field("À", &writing.to), field("Objet", &writing.subject));
     let suggestions = Suggestions::new(app, &writing.to, cx);
+    let sent_to = writing.to.clone();
     let mut body = text_area("Texte du mail", writing.body.clone())
         .apply(bare_field)
+        .scrollbar_style(edge_bar())
         .w_full()
         .flex_grow(1.)
         .flex_basis(0.)
@@ -98,6 +120,9 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .child(top)
         .when(app.several(), |view| view.child(line("De", sender(app, writing))))
         .child(line("À", suggestions.field(filling(editing(to)))))
+        .child(switch_or_none(with!([sent_to] move || goes_to(&sent_to.get())), |told, _| {
+            told.map(|told| muted(told, 13.).w_full().pl(LABEL).py(8.).shrink_0().text_wrap(true))
+        }))
         .child(line("Objet", filling(editing(subject))))
         .child(editing(body).w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
         .child(bottom)
@@ -148,4 +173,22 @@ fn sender(app: &App, writing: &Writing) -> View {
         };
         under("Adresse d'envoi", open, anchor, app.lines.iter().map(choice).collect())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everyone_the_mail_goes_to_is_told() {
+        for line in ["", "léa", "Lea@a.example", "lea@a.example, "] {
+            assert_eq!(goes_to(line), None, "{line}");
+        }
+        assert_eq!(goes_to("Banque <x@b.example>").unwrap(), "Part à x@b.example");
+        let hidden = format!("lea@a.example,{}x@b.example", " ".repeat(300));
+        assert_eq!(goes_to(&hidden).unwrap(), "2 destinataires : lea@a.example, x@b.example");
+        let many = (0..15).map(|at| format!("p{at}@a.example;")).collect::<String>();
+        let told = goes_to(&many).unwrap();
+        assert!(told.starts_with("15 destinataires : p0@") && told.ends_with("p11@a.example et 3 de plus"), "{told}");
+    }
 }

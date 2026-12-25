@@ -5,6 +5,7 @@ mod account;
 pub mod agents;
 pub mod asks;
 pub mod commands;
+mod dark;
 mod drafts;
 mod google;
 mod homes;
@@ -14,6 +15,7 @@ mod ortie;
 mod page;
 mod parts;
 mod pending;
+pub mod period;
 mod previews;
 pub mod rights;
 mod store;
@@ -22,7 +24,9 @@ mod tools;
 pub mod vault;
 
 pub use account::Account;
-pub use homes::Homes;
+pub use dark::dark;
+pub use homes::{Homes, erase_folder};
+pub use period::Period;
 pub use rights::{Right, Rights};
 pub use store::Store;
 pub use tools::Tools;
@@ -78,6 +82,9 @@ impl Home {
 
 /// The text of a mail, from its HTML when it has no other.
 fn body_text(message: &[u8]) -> String {
+    if !parts::is_readable(message) {
+        return parts::REFUSED.into();
+    }
     let text = PimdirExtract::text(KIND, message).unwrap_or_default().body;
     text.replace("\r\n", "\n").trim().to_owned()
 }

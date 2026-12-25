@@ -1988,6 +1988,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "coffre",
+ "cssparser",
  "io-pimdir",
  "jiff",
  "lol_html",

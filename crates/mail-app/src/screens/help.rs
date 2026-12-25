@@ -17,7 +17,7 @@ const SHORTCUTS: [(&str, &[&str]); 16] = [
     ("Modifier un brouillon", &["M"]),
     ("Rechercher", &["/", "Ctrl K"]),
     ("Recevoir les nouveaux mails", &["F5"]),
-    ("Fermer, ou vider la recherche", &["Échap"]),
+    ("Fermer le mail, ou vider la recherche", &["Échap"]),
     ("Envoyer", &["Ctrl Entrée"]),
 ];
 
