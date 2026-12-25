@@ -40,7 +40,7 @@ pub struct Answer {
 }
 
 impl Answer {
-    fn new(output: &Output) -> Self {
+    pub fn new(output: &Output) -> Self {
         // Progress events come first, one a line; the result is the last.
         let text = String::from_utf8_lossy(&output.stdout);
         let last = text.lines().rfind(|line| !line.trim().is_empty()).unwrap_or_default();

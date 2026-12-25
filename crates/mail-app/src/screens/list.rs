@@ -4,7 +4,7 @@ use super::{
     sidebar::{account_mark, place_icon, place_name, role_name},
 };
 use crate::{
-    app::{App, Peek},
+    app::App,
     clock,
     menu::{self, Item, entry, on_right_click},
     motion::watch_pointer,
@@ -15,6 +15,7 @@ use mail_data::{Place, Role, Summary};
 use std::{cell::Cell, sync::Arc};
 use zgx::{
     compose::{VariableHeights, prelude::*, variable_virtual_list},
+    input::{EventContext, InputEvent},
     reactive::Signal,
     scene::{Color, Insets},
     semantics::Role as Semantic,
@@ -71,6 +72,11 @@ fn search_field(app: &App) -> View {
         .apply(bare_field)
         .text_size(13.)
         .on_mount(with!([app] move |node| *app.search.borrow_mut() = Some(node)))
+        .on_event(with!([app] move |event: &mut EventContext| match event.event {
+            InputEvent::Focus => app.searching.set(true),
+            InputEvent::Blur => app.searching.set(false),
+            _ => {}
+        }))
         .apply(menu::editing);
     let end = switch(
         with!([app] move || app.query.with(String::is_empty)),
@@ -94,8 +100,6 @@ fn search_field(app: &App) -> View {
         .items_center()
         .rounded(8.)
         .bg(CARD)
-        .border_1()
-        .border_color(EDGE)
         .child(icon(Icon::Search, 15., FAINT))
         .child(filling(field))
         .child(end.shrink_0())
@@ -118,10 +122,9 @@ fn title(app: &App) -> View {
         .shrink_0()
         .rounded(13.)
         .items_center()
-        .border_1()
         .reactive_style(with!([on] move || match on() {
-            true => Styles::new().bg(PRIMARY).border_color(PRIMARY).text_color(ON_PRIMARY),
-            false => Styles::new().border_color(EDGE).text_color(MUTED),
+            true => Styles::new().bg(PRIMARY).text_color(ON_PRIMARY),
+            false => Styles::new().text_color(MUTED),
         }))
         .pressed_when(on)
         .child(text("Non lus").text_size(12.).font_weight(500))
@@ -254,6 +257,10 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
     let found = app.runtime.untracked(|| app.listed()) == Place::Everywhere;
     let over = cx.state(false);
     let dot = div().size(7., 7.).shrink_0().rounded(3.5).when(!mail.seen, |view| view.bg(PRIMARY));
+    let end = switch(
+        with!([over] move || over.get()),
+        with!([app, mail] move |over, _| if over { quick(&app, &mail) } else { facts(&mail) }),
+    );
     let top = row()
         .w_full()
         .gap(6.)
@@ -265,9 +272,7 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
                 .text_color(if mail.seen { READ } else { TEXT })
                 .truncate(),
         ))
-        .when(mail.attached, |view| view.child(icon(Icon::Clip, 13., FAINT)))
-        .when(mail.starred, |view| view.child(icon_filled(Icon::Star, 12., TEXT)))
-        .child(text(clock::short(mail.date)).text_size(12.).text_color(FAINT).shrink_0());
+        .child(end.shrink_0());
     let middle = row()
         .w_full()
         .gap(6.)
@@ -289,10 +294,6 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
             .child(filling(text(mail.preview.clone()).text_size(12.5).text_color(FAINT).truncate()))
             .when_some(app.line(mail.id.account).filter(|_| mixed), |view, line| view.child(account_mark(line, 13.))),
     );
-    let actions = switch_or_none(
-        with!([over] move || over.get()),
-        with!([app, mail] move |over, _| over.then(|| quick(&app, &mail))),
-    );
     let line = row()
         .w_full()
         .h(HEIGHT)
@@ -312,46 +313,43 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
             false => Styles::new(),
         }))
         .selected_when(selected)
-        .relative()
         .child(dot)
         .child(filling(words))
-        .child(actions.absolute().right(16.).top(7.))
         .on_event(watch_pointer(over))
         .on_click(with!([app] move || {
             app.leave_search();
-            if app.selected.get_untracked().as_ref() != Some(&id) {
-                app.open(&id);
-            }
+            app.choose(&id);
         }));
     on_right_click(line, with!([app, mail] move || for_mail(&app, &mail)))
 }
 
-/// What is done most, under the pointer.
+/// What a line says at its end, before the pointer comes.
+fn facts(mail: &Summary) -> View {
+    row()
+        .gap(6.)
+        .items_center()
+        .when(mail.attached, |view| view.child(icon(Icon::Clip, 13., FAINT)))
+        .when(mail.starred, |view| view.child(icon_filled(Icon::Star, 12., TEXT)))
+        .child(text(clock::short(mail.date)).text_size(12.).text_color(FAINT))
+}
+
+/// What is done most, in the place of the date. As tall as the line of text it
+/// is on, for nothing to move.
 fn quick(app: &App, mail: &Arc<Summary>) -> View {
-    let button = |symbol: View, label: &str, act: fn(&App, &Arc<Summary>)| {
-        square_button(symbol, 28., label, label, with!([app, mail] move || act(&app, &mail)))
+    let button = |symbol: Icon, label: &str, act: fn(&App, &Arc<Summary>)| {
+        square_button(icon(symbol, 16., MUTED), 28., label, label, with!([app, mail] move || act(&app, &mail)))
     };
-    let star = match mail.starred {
-        true => button(icon_filled(Icon::Star, 15., TEXT), "Ne plus suivre", App::toggle_star),
-        false => button(icon(Icon::Star, 15., MUTED), "Suivre", App::toggle_star),
-    };
-    let away = put_away(mail);
-    let archive = match away {
-        true => button(icon(Icon::Back, 15., MUTED), "Remettre en réception", App::archive),
-        false => button(icon(Icon::Archive, 15., MUTED), "Archiver", App::archive),
+    let seen = match mail.seen {
+        true => button(Icon::Mail, "Marquer comme non lu", App::toggle_seen),
+        false => button(Icon::MailOpen, "Marquer comme lu", App::toggle_seen),
     };
     row()
-        .p(2.)
-        .gap(1.)
-        .rounded(8.)
-        .bg(CARD)
-        .border_1()
-        .border_color(EDGE)
-        .child(star)
-        .when(away || can_archive(app, mail), |view| view.child(archive))
-        .when(mail.folder != Role::Trash, |view| {
-            view.child(button(icon(Icon::Trash, 15., MUTED), "Supprimer", App::delete))
-        })
+        .h(16.)
+        .mr(-6.)
+        .gap(2.)
+        .items_center()
+        .when(mail.folder != Role::Drafts, |view| view.child(seen))
+        .when(mail.folder != Role::Trash, |view| view.child(button(Icon::Trash, "Supprimer", App::delete)))
 }
 
 fn put_away(mail: &Summary) -> bool {

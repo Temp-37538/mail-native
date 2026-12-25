@@ -1,4 +1,5 @@
 //! The parts of the window.
+mod agents;
 pub mod connect;
 pub mod content;
 mod help;

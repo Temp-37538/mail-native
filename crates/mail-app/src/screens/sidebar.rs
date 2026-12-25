@@ -1,7 +1,7 @@
 //! The folders, for all the accounts or for one, and the way to write.
 use super::shell::title_strip;
 use crate::{
-    app::{App, Line, Link},
+    app::{App, Line, Link, Settings},
     clock,
     layout::MORE,
     motion::{QUICK, follow, turning, unfold},
@@ -60,15 +60,13 @@ pub fn sidebar(app: &App) -> View {
     let app = app.clone();
     component(move |cx| {
         // Seen all day: it stands back, and leaves the white to what is new.
-        let write = tinted(plain("Nouveau mail"), CARD, RAISED)
+        let write = tinted(plain("Nouveau mail"), fade(RAISED, 0.), RAISED)
             .h(34.)
             .px(11.)
             .gap(10.)
             .shrink_0()
             .rounded(8.)
             .items_center()
-            .border_1()
-            .border_color(EDGE)
             .child(icon_plain(Icon::Write, 15.))
             .child(filling(text("Nouveau mail").text_size(13.).font_weight(500)))
             .child(text("C").text_size(12.).text_color(FAINT))
@@ -91,8 +89,8 @@ pub fn sidebar(app: &App) -> View {
             .flex_basis(0.)
             .min_h(0.)
             .child(places);
-        let settings =
-            row_button("Réglages", Some(Icon::Settings)).on_click(with!([app] move || { app.settings.set(true); }));
+        let settings = row_button("Réglages", Some(Icon::Settings))
+            .on_click(with!([app] move || { app.settings.set(Some(Settings::Accounts)); }));
         column()
             .w(WIDTH)
             .h_full()

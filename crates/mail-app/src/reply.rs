@@ -18,6 +18,13 @@ pub fn reply(message: &Message) -> Draft {
     }
 }
 
+/// Where the typing of a mail taken up again goes on: before what it quotes.
+pub fn typed(body: &str) -> usize {
+    let quote = body.find(" a écrit :\n> ").and_then(|at| body[..at].rfind("\n\nLe "));
+    let quote = quote.or_else(|| body.find("\n\n---------- Mail transféré"));
+    quote.unwrap_or(body.len())
+}
+
 pub fn forward(message: &Message) -> Draft {
     let Message { from, subject, date, body, .. } = message;
     Draft {
@@ -50,6 +57,14 @@ mod tests {
             page: None,
             attachments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_mail_taken_up_again_goes_on_before_its_quote() {
+        for start in [reply(&message("Plans")).body, forward(&message("Plans")).body] {
+            assert_eq!(typed(&format!("Merci{start}")), 5);
+        }
+        assert_eq!(typed("Merci"), 5);
     }
 
     #[test]

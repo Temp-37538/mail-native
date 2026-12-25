@@ -29,6 +29,10 @@ pub fn page(app: &App, page: &Arc<Page>) -> View {
     let pointed = with!([app] move || app.sheet.pointed());
     let pointed = switch_or_none(pointed, |address, _| address.map(|address| destination(&address)));
     let sheet = app.sheet.view().w_full().h_full().rounded(8.).overflow_hidden();
+    // Windows draws the page itself: the blur behind the settings leaves it sharp.
+    let cover = switch_or_none(with!([app] move || app.settings.with(Option::is_some)), |hidden, _| {
+        hidden.then(|| div().w_full().h_full().bg(BACKGROUND))
+    });
     column()
         .w_full()
         .flex_grow(1.)
@@ -45,6 +49,7 @@ pub fn page(app: &App, page: &Arc<Page>) -> View {
                 .flex_basis(0.)
                 .min_h(0.)
                 .child(sheet)
+                .child(cover)
                 .child(div().absolute().left(8.).bottom(8.).max_w(560.).child(pointed)),
         )
 }
@@ -61,7 +66,7 @@ fn banner(app: &App, page: &Arc<Page>) -> View {
         .shrink_0()
         .items_center()
         .child(filling(muted("Les images de ce mail viennent d'internet.", 13.).truncate()))
-        .child(quiet(None, "Afficher les images ?").on_click(show))
+        .child(quiet(None, "Afficher les images ?").mr(-14.).on_click(show))
 }
 
 /// Where the link under the pointer leads.

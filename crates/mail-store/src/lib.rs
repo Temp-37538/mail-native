@@ -2,6 +2,9 @@
 //! fenêtre la lit avec `io-pimdir` et y met ses actions en file, comme le font
 //! Himalaya et les agents. Rien ici ne parle à un serveur directement.
 mod account;
+pub mod agents;
+pub mod asks;
+pub mod commands;
 mod drafts;
 mod google;
 mod homes;
@@ -11,12 +14,14 @@ mod ortie;
 mod page;
 mod parts;
 mod previews;
+pub mod rights;
 mod store;
 mod tools;
 pub mod vault;
 
 pub use account::Account;
 pub use homes::Homes;
+pub use rights::{Right, Rights};
 pub use store::Store;
 pub use tools::Tools;
 
@@ -39,6 +44,12 @@ impl Home {
     /// The name of its secret in the vault.
     pub fn secret(&self) -> String {
         format!("compte-{}", self.number)
+    }
+
+    /// The folder of the app, common to all the accounts.
+    fn common(&self) -> PathBuf {
+        let up = if self.number == 1 { 0 } else { 2 };
+        self.data.ancestors().nth(up).unwrap_or(&self.data).to_owned()
     }
 
     fn store(&self) -> PathBuf {

@@ -20,6 +20,34 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - Une réponse part toujours de l'adresse qui a le mail. Un nouveau mail, un transfert ou un brouillon peut changer d'adresse.
 - Agents : `himalaya-comptes.toml` donne tous les comptes, chacun sous son adresse (`-a adresse`). `himalaya.toml` ne donne que le premier.
 
+## Les agents IA
+
+Un agent qui a un terminal, comme Claude Code, utilise les commandes de `Mail.exe` : `Mail.exe agents chercher "lampe"`, et `Mail.exe agents` pour les voir toutes. Un skill les lui apprend. `commands::install_skill` l'écrit dans `~/.claude/skills/mail-native`, `remove_skill` l'enlève, et la fenêtre le met à jour à son ouverture s'il est là.
+
+Pour les programmes sans terminal, les mêmes outils par MCP : `Mail.exe agents mcp`.
+
+Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
+
+- Le code est dans `mail-store/src/agents.rs`, et `commands.rs` pour les commandes, qui passent par les mêmes contrôles. Himalaya répond (`himalaya mcp`, lancé pour une seule question) ; l'appli ajoute tous les comptes à la fois et la recherche dans tous les dossiers (`mail_search`, sur `himalaya pimdir search`).
+- Les droits sont dans `droits-agents.json` (`mail-store/src/rights.rs`), adresse par adresse : lire, pièces jointes, brouillons, ranger, envoyer. Les deux premiers sont permis au départ, les autres non. Relu à chaque demande ; un fichier abîmé interdit tout.
+- Les changements passent par `mail-store/src/asks.rs`. Un seul programme à la fois a les brouillons et les déplacements d'une boîte : celui qui a le verrou (`fenetre.verrou`). Fenêtre ouverte, l'agent dépose sa demande dans `demandes` et la fenêtre la fait ; fermée, il la fait lui-même et l'envoie au serveur. Les droits sont vérifiés des deux côtés, au moment de faire.
+- Himalaya est toujours lancé sans `--allow-write` ni `--allow-send`.
+- Limite : sous la même session Windows, un agent qui a un terminal peut modifier `droits-agents.json`, lire les mails avec Himalaya, ou lire le coffre et se connecter au serveur sans l'appli. Aucun fichier ni mot de passe local n'y change rien. Le programme de l'agent (Claude Code demande l'accord avant une commande) est la barrière pour ça.
+- Fenêtre fermée depuis plus de 3 minutes, l'agent fait recevoir les nouveaux mails par Neverest avant de lister ou de chercher. Pas s'il reste des actions en attente : Neverest les ferait partir, et c'est à la fenêtre de le faire. `recu.txt` porte l'heure de la dernière réception.
+- Un agent peut aussi appeler Himalaya directement et mettre un envoi en file : avant, la fenêtre le faisait partir à la réception suivante. `Store::hold_others` retire de la file tout ce que la fenêtre n'y a pas mis, et fait d'un envoi un brouillon (texte seul, sans pièce jointe). Reste un instant possible entre ce tri et Neverest, et un programme malveillant sur le PC peut se faire passer pour la fenêtre : la barrière vise un agent qui se trompe, pas un virus.
+- Un mail peut contenir des ordres pour l'agent, même en blanc sur blanc. Le serveur le rappelle à l'agent après chaque contenu, ce qui réduit le risque sans l'annuler. Le vrai danger vient des autres outils de l'agent (envoyer, publier) : lui laisser demander l'accord pour ceux-là.
+- Les mails lus par l'agent partent chez le fournisseur de son modèle.
+- Remplacer `Mail.exe` demande de fermer d'abord le programme de l'agent, qui l'utilise.
+
+## Les réglages
+
+- Une fenêtre sur les mails floutés (`screens/settings.rs`) : Comptes, IA (`screens/agents.rs`), Général, Raccourcis clavier. Le propriétaire en veut peu : n'en ajouter que s'il le demande.
+- `preferences.rs` les garde dans `reglages.txt` ; les droits des agents restent dans `droits-agents.json`. Avec `MAIL_DEMO`, rien n'est écrit sur le PC.
+- Client mail par défaut : l'appli s'inscrit dans le registre et ouvre la page de Windows, qui seule permet de choisir. `mailto.rs` lit les liens.
+- Arrière-plan, coupé au départ : l'appli démarre avec Windows, cachée (`--arriere-plan`), et fermer la fenêtre la cache. La relancer la fait revenir, « Quitter » l'arrête.
+- Annuler un envoi, 5 secondes au départ : le mail reste un brouillon pendant ce temps (`App::hold`), donc rien ne se perd si l'appli s'arrête.
+- Le registre n'est touché que par `native.rs`, sous `HKCU`.
+
 ## La barre de gauche
 
 - Le modèle est Spark, sur une capture du propriétaire. **N'ajouter aucune catégorie sans le lui dire avant.** Il a écarté « Activité de l'agent », « Agents IA » et « Liens partagés ».
@@ -29,6 +57,8 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 ## Les mails mis en page
 
 - Un mail avec du HTML s'affiche dans WebView2, une seule page réutilisée (`sheet.rs`). Un mail en texte simple reste dessiné par zgx. Sans WebView2, ou sur un PC sans carte graphique (zgx n'y montre pas WebView2, sauf avec `ZGX_RENDERER=gpu`), le texte s'affiche au bout de 8 secondes.
+- zgx ne donne pas de place à une page transparente, et WebView2 attend d'en avoir une pour démarrer : en attendant le mail, la page est couverte, jamais rendue transparente. Couverte aussi sous les réglages, que WebView2 ne sait pas flouter.
+- « Toujours afficher les images d'internet » (réglages, coupé au départ) remplace le bouton pour les mails ouverts ensuite.
 - Deux barrières. Le nettoyage (`mail-store/src/page.rs`) retire programmes, formulaires, cadres et images espionnes d'un pixel. Le verrou (`sheet::lock`), donné avec la page, interdit au moteur tout programme et tout appel. zgx n'a pas de réglage pour couper JavaScript : c'est ce verrou qui le coupe. `cargo run -p mail-app --example verrou` l'essaie seul, sur un mail piégé.
 - Les images d'internet sont bloquées. Décision du propriétaire : un bouton « Afficher les images ? » en haut, à chaque mail, et rien n'est retenu. Celles qui sont dans le mail s'affichent toujours.
 - Un lien s'ouvre dans le navigateur. Si son texte est l'adresse d'un autre site, une confirmation montre où il mène.
@@ -66,7 +96,9 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - `App::ask` fait le travail de la boîte sur un autre fil, dans l'ordre demandé. `App::exchange` attend le serveur sur un deuxième : chaque minute, après un changement, après un envoi et sur F5.
 - Un mail compte comme lu après 0,6 s : ceux que les flèches traversent restent non lus.
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
-- Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes d'un formulaire, `BORDER` entre les parties, les mails et les jours, `EDGE` autour des boutons, des champs et des dialogues). Le blanc est réservé au texte, aux non lus et au bouton principal d'un dialogue. Les seules couleurs sont les logos de Gmail et de Microsoft (`assets/services`), qui disent de quel compte vient un mail ; une lettre s'ajoute quand deux comptes ont le même service.
+- Un mail s'écrit dans la colonne de lecture (`screens/write.rs`). Ouvrir un autre mail pendant ce temps enregistre le brouillon.
+- Pas de cartes : le propriétaire ne les aime pas. Des lignes fines séparent, et les boutons `quiet` n'ont pas de bordure.
+- Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes d'un formulaire, `BORDER` entre les parties, les mails et les jours, `EDGE` autour des dialogues et des menus). Le blanc est réservé au texte, aux non lus et au bouton principal d'un dialogue. Les seules couleurs sont les logos de Gmail et de Microsoft (`assets/services`), qui disent de quel compte vient un mail ; une lettre s'ajoute quand deux comptes ont le même service.
 - Geist vient de `fonts/Geist/ttf` du dépôt `vercel/geist-font`, version `v1.10.0`, avec sa licence `OFL.txt`. Les fichiers du paquet npm du même numéro sont différents.
 - Les menus du clic droit passent par `menu.rs`, champs de texte compris : ceux de zgx sont en anglais. `screens/list.rs::for_mail` dit ce qu'ils proposent pour un mail. Rien n'y ouvre le mail.
 - `App::reply`, `archive`, `delete` et les autres prennent le mail en paramètre ; pour le mail ouvert, passer par `App::with_current`.

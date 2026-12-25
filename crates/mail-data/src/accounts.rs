@@ -139,6 +139,12 @@ impl Accounts {
         Ok(MailId { account: from, local })
     }
 
+    /// Keeps a mail about to be sent among the drafts, if it can be.
+    pub fn hold(&self, id: Option<&MailId>, from: u32, draft: Draft) -> Result<MailId, Error> {
+        self.of(from)?.check(&draft)?;
+        self.save_draft(id, from, draft)
+    }
+
     /// Takes the mail to send `from` this account, which was the draft `id`.
     pub fn send(&self, id: Option<&MailId>, from: u32, draft: Draft) -> Result<(), Error> {
         let here = id.filter(|id| id.account == from);

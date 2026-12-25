@@ -2,7 +2,7 @@
 use crate::{
     Home, KIND,
     account::{Account, NAME, is_address},
-    body_text,
+    agents, asks, body_text,
     drafts::{self, Drafts, is_draft},
     google,
     moves::{self, Move, Moves},
@@ -18,7 +18,7 @@ use io_pimdir::{
         search::{PimdirIndex, PimdirSearchOptions},
     },
     codec::{PimdirAction, PimdirActionHandle},
-    intent::PimdirSubmit,
+    intent::{PimdirSubmit, SUBMIT},
     object::PimdirHash,
     placement::{PimdirFlags, PimdirLinkId},
     search::query::PimdirQuery,
@@ -38,8 +38,12 @@ use std::{
         Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, Ordering},
     },
+    thread::sleep,
+    time::{Duration, Instant},
 };
 
+/// How the queue tells the actions of the window from others.
+const PRODUCER: &str = "mail-native";
 const SEEN: &str = "\\Seen";
 const STARRED: &str = "\\Flagged";
 /// More mails than a folder holds.
@@ -48,6 +52,8 @@ const ALL: usize = 1_000_000;
 const RESULTS: usize = 2_000;
 /// Neverest did what it could: what is left waits for the next run.
 const INCOMPLETE: i32 = 4;
+/// The longest an agent keeps a mailbox from the window.
+const AGENT: Duration = Duration::from_secs(10);
 
 /// A mail as the store has it.
 struct Mail {
@@ -101,6 +107,8 @@ pub struct Store {
     /// One exchange at a time. Holds what the last one could not believe,
     /// see [`Store::receive`].
     exchange: Mutex<Vec<Value>>,
+    /// Tells agents that this program has the mailbox, see [`crate::asks`].
+    lock: Mutex<Option<fs::File>>,
 }
 
 fn told(error: PimdirError) -> Error {
@@ -284,6 +292,24 @@ fn show_moved(folders: &mut [Mails], one: &Move) {
 
 impl Store {
     pub fn open(home: Home, account: Account) -> Result<Self, Error> {
+        // An agent has it for the time of a change. Beyond, it is another
+        // window: they lived together before.
+        let start = Instant::now();
+        let mut held = asks::take(&home)?;
+        while held.is_none() && start.elapsed() < AGENT {
+            sleep(Duration::from_millis(100));
+            held = asks::take(&home)?;
+        }
+        Self::open_with(home, account, held)
+    }
+
+    /// The same for an agent: nothing when another program has it.
+    pub fn open_alone(home: Home, account: Account) -> Result<Option<Self>, Error> {
+        let Some(held) = asks::take(&home)? else { return Ok(None) };
+        Self::open_with(home, account, Some(held)).map(Some)
+    }
+
+    fn open_with(home: Home, account: Account, held: Option<fs::File>) -> Result<Self, Error> {
         account.write_configs(&home)?;
         let previews = Previews::open(home.data.join(previews::FILE));
         let drafts = Drafts::open(home.data.join(drafts::FILE), home.number)?;
@@ -296,7 +322,24 @@ impl Store {
             state: Mutex::new(state),
             previews,
             exchange: Mutex::new(Vec::new()),
+            lock: Mutex::new(held),
         })
+    }
+
+    pub(crate) fn home(&self) -> &Home {
+        &self.home
+    }
+
+    /// The id of a mail that Himalaya names by its mailbox and its number.
+    pub(crate) fn named(&self, mailbox: &str, number: &str) -> Result<MailId, Error> {
+        let state = self.state()?;
+        let short = |name: &str| name.rsplit('/').next().unwrap_or(name).to_lowercase();
+        let find = |same: &dyn Fn(&str) -> bool| state.folders.iter().find(|folder| same(&folder.collection));
+        let folder = find(&|name| name == mailbox).or_else(|| find(&|name| short(name) == mailbox.to_lowercase()));
+        let seq = number.trim().parse().map_err(|_| Error::Missing)?;
+        let local = id(seq, &folder.ok_or(Error::Missing)?.collection);
+        state.find(&local)?;
+        Ok(self.id(&local))
     }
 
     pub fn account(&self) -> RwLockReadGuard<'_, Account> {
@@ -327,7 +370,9 @@ impl Store {
         let mut state = lock(&self.state);
         // Its files are open until then.
         (state.reader, state.stamp, state.folders) = (None, None, Vec::new());
-        Account::forget(&self.home)
+        let outcome = Account::forget(&self.home);
+        *lock(&self.lock) = None;
+        outcome
     }
 
     /// The state, as the store is now.
@@ -338,7 +383,7 @@ impl Store {
     }
 
     fn queue(&self) -> Result<PimdirProducer, Error> {
-        Ok(PimdirProducer::open(self.home.store(), "mail-native").map_err(told)?.for_account(NAME))
+        Ok(PimdirProducer::open(self.home.store(), PRODUCER).map_err(told)?.for_account(NAME))
     }
 
     fn enqueue(&self, collection: &str, action: &PimdirAction) -> Result<PimdirActionHandle, Error> {
@@ -537,6 +582,40 @@ impl Store {
         for entry in state.drafts.leaving() {
             if let Some(action) = entry.leaving.as_deref().and_then(|row| row.parse().ok()) {
                 self.withdraw(&state, &action)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes out of the queue what another program put there, an agent with
+    /// Himalaya: Neverest would do it at once, without the person. A mail to
+    /// send becomes a draft, for the person to send or not.
+    fn hold_others(&self) -> Result<(), Error> {
+        let mut state = self.state()?;
+        let Some(reader) = &state.reader else { return Ok(()) };
+        let mut queued = reader.list_pending_actions().map_err(told)?;
+        queued.retain(|queued| queued.producer != PRODUCER);
+        if queued.is_empty() {
+            return Ok(());
+        }
+        let blobs = reader.blobs();
+        for queued in queued {
+            let draft = match &queued.action {
+                PimdirAction::Unknown { kind, payload, object_hash: Some(object) } if kind == SUBMIT => {
+                    let to = PimdirSubmit::from_payload(payload).map(|submit| submit.rcpts.join(", "));
+                    let subject = PimdirSubmit::from_payload(payload).ok().and_then(|submit| submit.subject);
+                    let body = blobs.get(object)?.map(|message| body_text(&message));
+                    let (to, subject, body) =
+                        (to.unwrap_or_default(), subject.unwrap_or_default(), body.unwrap_or_default());
+                    Some(Draft { to, subject, body, answers: None })
+                }
+                _ => None,
+            };
+            if !self.withdraw(&state, &PimdirActionHandle { id: queued.id, store: None })? {
+                return Err(Error::Storage("Une action d'un autre programme n'a pas pu être retenue.".into()));
+            }
+            if let Some(draft) = draft {
+                state.drafts.save(None, draft, Timestamp::now().as_second())?;
             }
         }
         Ok(())
@@ -787,6 +866,10 @@ impl Mailbox for Store {
         lock(&self.state).drafts.save(id, draft, Timestamp::now().as_second())
     }
 
+    fn check(&self, draft: &Draft) -> Result<(), Error> {
+        recipients(&draft.to).map(drop)
+    }
+
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
         let recipients = recipients(&draft.to)?;
         // A draft first: nothing that follows can lose it.
@@ -810,6 +893,7 @@ impl Mailbox for Store {
             return Err(Error::Offline);
         }
         let mut doubts = lock(&self.exchange);
+        self.hold_others()?;
         let refused_moves = if whole { self.move_there()? } else { 0 };
         let answer = match whole {
             true => self.receive(&mut doubts)?,
@@ -827,6 +911,7 @@ impl Mailbox for Store {
         self.home.log("reste", &held.join("\n"));
         exchange.held = held.len() + refused_moves;
         if whole && matches!(answer.code, 0 | 3) {
+            agents::mark_received(&self.home);
             let left = self.state()?.settle_moves()?;
             // A folder just emptied is believed at the next exchange.
             if doubts.is_empty() {

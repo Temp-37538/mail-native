@@ -40,3 +40,182 @@ pub fn outline() {
 
 #[cfg(not(windows))]
 pub fn outline() {}
+
+/// Starts the app out of sight, with Windows.
+pub const HIDDEN: &str = "--arriere-plan";
+
+/// What Windows keeps of the app for the person signed in, and nobody else.
+#[cfg(windows)]
+mod registry {
+    use std::{ffi::c_void, iter::once, ptr::null};
+
+    const CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+    const TEXT: u32 = 1;
+    /// `RRF_RT_REG_SZ`
+    const ONLY_TEXT: u32 = 2;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegSetKeyValueW(
+            key: isize,
+            path: *const u16,
+            name: *const u16,
+            kind: u32,
+            value: *const c_void,
+            bytes: u32,
+        ) -> i32;
+        fn RegDeleteKeyValueW(key: isize, path: *const u16, name: *const u16) -> i32;
+        fn RegGetValueW(
+            key: isize,
+            path: *const u16,
+            name: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            value: *mut c_void,
+            bytes: *mut u32,
+        ) -> i32;
+    }
+
+    pub fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(once(0)).collect()
+    }
+
+    /// Makes the key too. No name: the value of the key itself.
+    pub fn set(path: &str, name: &str, value: &str) -> bool {
+        let (path, name, value) = (wide(path), wide(name), wide(value));
+        // SAFETY: the texts end with a zero and outlive the call, and the size
+        // is the one of the value, in bytes.
+        unsafe {
+            RegSetKeyValueW(
+                CURRENT_USER,
+                path.as_ptr(),
+                name.as_ptr(),
+                TEXT,
+                value.as_ptr().cast(),
+                (value.len() * 2) as u32,
+            ) == 0
+        }
+    }
+
+    pub fn get(path: &str, name: &str) -> Option<String> {
+        let (path, name) = (wide(path), wide(name));
+        let mut value = [0_u16; 1024];
+        let mut bytes = size_of_val(&value) as u32;
+        // SAFETY: Windows writes no more than `bytes`, the size of `value`.
+        let answer = unsafe {
+            RegGetValueW(
+                CURRENT_USER,
+                path.as_ptr(),
+                name.as_ptr(),
+                ONLY_TEXT,
+                null::<u32>().cast_mut(),
+                value.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        let end = value.iter().position(|unit| *unit == 0)?;
+        (answer == 0).then(|| String::from_utf16_lossy(&value[..end]))
+    }
+
+    /// Whether it is gone, or never was.
+    pub fn remove(path: &str, name: &str) -> bool {
+        let (wide_path, wide_name) = (wide(path), wide(name));
+        // SAFETY: both texts end with a zero and outlive the call.
+        let gone = unsafe { RegDeleteKeyValueW(CURRENT_USER, wide_path.as_ptr(), wide_name.as_ptr()) == 0 };
+        gone || get(path, name).is_none()
+    }
+}
+
+#[cfg(windows)]
+mod known {
+    use super::{HIDDEN, registry::*};
+    use std::ptr::null;
+
+    const NAME: &str = "Mail Native";
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const KIND: &str = "MailNative.mailto";
+    const CLASS: &str = r"Software\Classes\MailNative.mailto";
+    const ABLE: &str = r"Software\Clients\Mail\Mail Native\Capabilities";
+    const APPS: &str = r"Software\RegisteredApplications";
+    const CHOSEN: &str = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\mailto\UserChoice";
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            window: isize,
+            verb: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            folder: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+
+    fn program() -> Option<String> {
+        Some(std::env::current_exe().ok()?.to_str()?.to_owned())
+    }
+
+    pub fn start_with_windows(on: bool) -> bool {
+        match (on, program()) {
+            (true, Some(program)) => set(RUN, NAME, &format!("\"{program}\" {HIDDEN}")),
+            (true, None) => false,
+            (false, _) => remove(RUN, NAME),
+        }
+    }
+
+    fn register() -> bool {
+        let Some(program) = program() else { return false };
+        set(CLASS, "", "URL:mailto")
+            && set(CLASS, "URL Protocol", "")
+            && set(&format!(r"{CLASS}\DefaultIcon"), "", &format!("\"{program}\",0"))
+            && set(&format!(r"{CLASS}\shell\open\command"), "", &format!("\"{program}\" \"%1\""))
+            && set(ABLE, "ApplicationName", "Mail")
+            && set(ABLE, "ApplicationDescription", "Tes mails, sur ce PC")
+            && set(&format!(r"{ABLE}\URLAssociations"), "mailto", KIND)
+            && set(APPS, NAME, ABLE)
+    }
+
+    pub fn offer_as_mail_client() -> bool {
+        let page = wide("ms-settings:defaultapps?registeredAppUser=Mail%20Native");
+        // SAFETY: the text ends with a zero and outlives the call; Windows
+        // takes null for what is not given. 1 is `SW_SHOWNORMAL`.
+        register() && unsafe { ShellExecuteW(0, null(), page.as_ptr(), null(), null(), 1) } > 32
+    }
+
+    pub fn is_mail_client() -> bool {
+        get(CHOSEN, "ProgId").as_deref() == Some(KIND)
+    }
+
+    /// Follows the program where it is now.
+    pub fn refresh(background: bool) {
+        if background {
+            start_with_windows(true);
+        }
+        if get(APPS, NAME).is_some() {
+            register();
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use known::{is_mail_client, offer_as_mail_client, refresh, start_with_windows};
+
+#[cfg(not(windows))]
+mod known {
+    pub fn start_with_windows(_: bool) -> bool {
+        true
+    }
+
+    pub fn offer_as_mail_client() -> bool {
+        true
+    }
+
+    pub fn is_mail_client() -> bool {
+        false
+    }
+
+    pub fn refresh(_: bool) {}
+}
+
+#[cfg(not(windows))]
+pub use known::{is_mail_client, offer_as_mail_client, refresh, start_with_windows};

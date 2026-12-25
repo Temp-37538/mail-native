@@ -23,6 +23,12 @@
 
 - Affichés dans WebView2, verrouillés, images d'internet sur demande. Pièces jointes à voir, ouvrir et enregistrer. À confirmer par le propriétaire sur ses vrais mails. Voir `crates/mail-app/README.md`.
 
+## Agents IA
+
+- `Mail.exe agents` (commandes et skill, ou MCP) donne les mails de tous les comptes à un agent, fenêtre ouverte ou fermée. Essayé sur les faux Gmail et Outlook ; à confirmer par le propriétaire avec Claude Code sur son PC. Voir `crates/mail-app/README.md`.
+- L'agent lit seulement, sauf ce que le propriétaire permet, adresse par adresse. L'écran des réglages est fait dans la PR 8.
+- Un envoi mis en file par un autre programme que la fenêtre devient un brouillon.
+
 ## Le code
 
 - `crates/coffre` : lit et enregistre les jetons dans le coffre de Windows. Ortie l'appelle (`coffre lire <nom>`, `coffre ecrire <nom>`). Une entrée du coffre est limitée à 2560 octets : les secrets y sont découpés.

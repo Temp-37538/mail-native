@@ -1,7 +1,7 @@
 //! The window around the parts, and its keys.
-use super::{content, help, list, reader, settings, sidebar, write};
+use super::{content, list, reader, settings, sidebar};
 use crate::{
-    app::{App, Peek},
+    app::{App, Settings},
     toaster,
     ui::*,
     with,
@@ -55,9 +55,7 @@ fn window(app: &App) -> View {
         .on_mount(move |node| *root.borrow_mut() = Some(node))
         .on_event(keys)
         .takes_unfocused_keys()
-        .child(parts)
-        .child(write::dialog(app))
-        .child(help::dialog(app))
+        .child(settings::behind(app, parts))
         .child(settings::dialog(app))
         .child(content::doubt(app))
         .child(content::picture(app))
@@ -71,14 +69,21 @@ pub fn title_strip() -> View {
 
 /// Whether the key was one of the app's.
 fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bool) -> bool {
-    // A dialog is over the rest, and has its own keys.
-    if app.writing.with_untracked(Option::is_some)
-        || app.help.get_untracked()
-        || app.settings.get_untracked()
+    // What is over the rest has its own keys.
+    if app.settings.with_untracked(Option::is_some)
         || app.doubt.with_untracked(Option::is_some)
         || app.picture.with_untracked(Option::is_some)
     {
         return false;
+    }
+    // A letter would leave the mail being written, but for a search.
+    let searching = typing && app.searching.get();
+    if app.writing.with_untracked(Option::is_some) && !searching {
+        let leaves = *key == Key::Escape && !repeat;
+        if leaves {
+            app.stop_writing();
+        }
+        return leaves;
     }
     let Modifiers { control, alt, meta, .. } = modifiers;
     if alt || meta {
@@ -135,7 +140,7 @@ fn letter_down(app: &App, letter: &str, repeat: bool) -> bool {
         "m" => app.with_current(App::edit_draft),
         "/" => focus_search(app),
         "?" => {
-            app.help.set(true);
+            app.settings.set(Some(Settings::Keys));
         }
         _ => return false,
     }

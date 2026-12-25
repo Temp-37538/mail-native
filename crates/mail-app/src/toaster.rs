@@ -76,7 +76,7 @@ impl Toasts {
         Self { all: runtime.signal(Vec::new()), held: runtime.signal(false), last: Rc::default() }
     }
 
-    pub fn show(&self, app: &App, toast: Toast) {
+    pub fn show(&self, app: &App, toast: Toast) -> u64 {
         let id = self.last.get() + 1;
         self.last.set(id);
         let mut left = toast.stays;
@@ -94,10 +94,11 @@ impl Toasts {
             zgx::timer::sleep(LEAVE).await;
             toasts.all.update(|all| all.retain(|shown| shown.id != id));
         });
+        id
     }
 
     /// It fades out; whoever counts its time takes it away.
-    fn leave(&self, id: u64) {
+    pub fn leave(&self, id: u64) {
         self.change(id, |shown| shown.leaving = true);
         // Nothing is left under the pointer to tell when it goes.
         if self.all.with_untracked(|all| all.iter().all(|shown| shown.leaving)) {
