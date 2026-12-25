@@ -5,7 +5,7 @@ use crate::{
     ui::*,
     with,
 };
-use mail_data::{Person, accounts::suggest};
+use mail_data::{Person, accounts::suggest, text::is_address};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -17,6 +17,8 @@ use zgx::{
 };
 
 const MOST: usize = 5;
+/// The address keeps its place beside the longest name.
+const LONGEST_NAME: f32 = 180.;
 
 /// Splits what is typed in the addresses done with, and the one under way.
 fn split(line: &str) -> (&str, &str) {
@@ -31,6 +33,13 @@ fn completed(line: &str, address: &str) -> String {
     }
 }
 
+/// Which one Enter takes. None when the address typed is whole, unless one was
+/// gone to with the arrows: another could look like it.
+fn marked(typed: &str, at: Option<usize>, count: usize) -> Option<usize> {
+    let first = (!is_address(typed)).then_some(0);
+    at.or(first).filter(|_| count > 0).map(|at| at.min(count - 1))
+}
+
 /// What is offered, and which one Enter takes.
 #[derive(Clone)]
 pub struct Suggestions {
@@ -38,18 +47,19 @@ pub struct Suggestions {
     line: Signal<String>,
     /// Nothing is offered until something is typed, nor once one is taken.
     wanted: Signal<bool>,
-    at: Signal<usize>,
+    /// Where the arrows went.
+    at: Signal<Option<usize>>,
     field: Rc<RefCell<Option<NodeHandle>>>,
 }
 
 impl Suggestions {
     pub fn new(app: &App, line: &Signal<String>, cx: &mut Context) -> Self {
-        let (wanted, at) = (cx.state(false), cx.state(0));
+        let (wanted, at) = (cx.state(false), cx.state(None));
         let first = Cell::new(true);
         cx.retain(cx.runtime().effect(with!([line, wanted, at] move || {
             line.with(|_| ());
             if !first.replace(false) {
-                at.set(0);
+                at.set(None);
                 wanted.set(true);
             }
         })));
@@ -66,6 +76,11 @@ impl Suggestions {
         let found = self.app.people.with(|all| suggest(all, typed, MOST).into_iter().cloned().collect::<Vec<_>>());
         // Already whole: there is nothing to add.
         if found.iter().any(|person| person.address.eq_ignore_ascii_case(typed)) { Vec::new() } else { found }
+    }
+
+    /// Follows the signals it reads.
+    fn marked(&self, count: usize) -> Option<usize> {
+        marked(split(&self.line.get()).1.trim(), self.at.get(), count)
     }
 
     fn take(&self, person: &Person) {
@@ -92,12 +107,15 @@ impl Suggestions {
                 return;
             }
             let found = all.app.runtime.untracked(|| all.found());
-            let at = all.at.get_untracked();
+            let at = all.app.runtime.untracked(|| all.marked(found.len()));
             match (key, found.len()) {
                 (_, 0) => return,
-                (Key::ArrowDown, count) => drop(all.at.set((at + 1) % count)),
-                (Key::ArrowUp, count) => drop(all.at.set((at + count - 1) % count)),
-                (Key::Enter | Key::Tab, _) => all.take(&found[at.min(found.len() - 1)]),
+                (Key::ArrowDown, count) => drop(all.at.set(Some(at.map_or(0, |at| (at + 1) % count)))),
+                (Key::ArrowUp, count) => drop(all.at.set(Some((at.unwrap_or(0) + count - 1) % count))),
+                (Key::Enter | Key::Tab, _) => match at {
+                    Some(at) => all.take(&found[at]),
+                    None => return,
+                },
                 (Key::Escape, _) => drop(all.wanted.set(false)),
                 _ => return,
             }
@@ -112,8 +130,9 @@ impl Suggestions {
     pub fn list(&self) -> View {
         let all = self.clone();
         switch_or_none(with!([all] move || all.found()), move |found, _| {
+            let count = found.len();
             let one = |(at, person): (usize, &Person)| {
-                let chosen = with!([all] move || all.at.get() == at);
+                let chosen = with!([all] move || all.marked(count) == Some(at));
                 let name = if person.name.is_empty() { &person.address } else { &person.name };
                 plain(format!("{name}, {}", person.address))
                     .w_full()
@@ -125,7 +144,7 @@ impl Suggestions {
                     .justify_start()
                     .hover(|s| s.bg(RAISED))
                     .reactive_style(move || Styles::new().bg(if chosen() { RAISED_MORE } else { rgba(0) }))
-                    .child(text(name.clone()).font_weight(500).shrink_0())
+                    .child(text(name.clone()).font_weight(500).truncate().max_w(LONGEST_NAME).shrink_0())
                     .when(!person.name.is_empty(), |view| {
                         view.child(filling(text(person.address.clone()).text_color(FAINT).truncate()))
                     })
@@ -142,6 +161,13 @@ impl Suggestions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_address_is_not_replaced() {
+        assert_eq!((marked("lé", None, 3), marked("lé", Some(5), 3)), (Some(0), Some(2)));
+        assert_eq!((marked("lea@c.co", None, 3), marked("lea@c.co", Some(1), 3)), (None, Some(1)));
+        assert_eq!(marked("lé", None, 0), None);
+    }
 
     #[test]
     fn the_address_under_way_is_the_last_one() {

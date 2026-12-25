@@ -7,7 +7,7 @@
 //! and what is asked here waits in a file until Gmail moves the mail, whole.
 use mail_data::Error;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::PathBuf};
 
 pub const FILE: &str = "deplacements.json";
 
@@ -32,12 +32,24 @@ pub struct Moves {
 
 impl Moves {
     pub fn open(file: PathBuf) -> Result<Self, Error> {
-        let moves = match fs::read(&file) {
+        let mut moves = Self { file, moves: Vec::new(), version: 0 };
+        moves.read_again()?;
+        Ok(moves)
+    }
+
+    /// Takes what another program may have written since.
+    pub fn read_again(&mut self) -> Result<(), Error> {
+        let moves = match fs::read(&self.file) {
             Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|_| Error::Storage(format!("Déplacements illisibles : {}", file.display())))?,
-            Err(_) => Vec::new(),
+                .map_err(|_| Error::Storage(format!("Déplacements illisibles : {}", self.file.display())))?,
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            // Held for a moment: taken as empty, the next save would erase it.
+            Err(error) => return Err(error.into()),
         };
-        Ok(Self { file, moves, version: 0 })
+        if moves != self.moves {
+            (self.moves, self.version) = (moves, self.version + 1);
+        }
+        Ok(())
     }
 
     /// Whole or not at all: a cut leaves the previous file.

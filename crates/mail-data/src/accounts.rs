@@ -1,8 +1,8 @@
 //! Several accounts as one: their mails together or apart, each change going
 //! to the account that has the mail.
 use crate::{
-    Before, Blocked, Change, Draft, Error, Folder, MailId, Mailbox, Message, Person, Place, Query, Role, Service,
-    Summary,
+    Before, Blocked, Change, Draft, Error, Folder, MailId, Mailbox, Message, Person, Place, Query, Request, Role,
+    Service, Summary,
     text::{fold, is_address},
 };
 use std::{
@@ -49,7 +49,8 @@ impl Accounts {
         self.of(account).ok()?.service()
     }
 
-    /// Who the mails were exchanged with, those written to most often first.
+    /// Who the mails were exchanged with, those written to most often first:
+    /// whoever only writes here comes after them, however many mails they send.
     /// The trash, the spam and the blocked senders are left out.
     pub fn people(&self) -> Vec<Person> {
         let query = Query {
@@ -60,27 +61,23 @@ impl Accounts {
             blocked: Arc::default(),
         };
         let own: Vec<String> = self.owners().into_iter().map(|(_, owner)| owner.address.to_lowercase()).collect();
-        // By address: the person, and how much they count.
-        let mut known: HashMap<String, (Person, usize)> = HashMap::new();
-        for mail in self.look(None, query).items {
-            let (people, weight) = match mail.folder {
-                Role::Drafts => continue,
-                Role::Sent => (addressees(&mail.to), WRITTEN_TO),
-                _ => (vec![mail.from.clone()], 1),
-            };
-            for person in people {
-                let address = person.address.to_lowercase();
-                // Whoever writes a mail chooses its « From »: one that holds two
-                // addresses would add the second unseen.
-                if !is_address(&address) || own.contains(&address) || is_unread(&address) {
-                    continue;
-                }
-                let (kept, count) = known.entry(address).or_insert_with(|| (person.clone(), 0));
-                *count += weight;
-                // Mails sent to a bare address do not tell the name.
-                if kept.name.is_empty() || kept.name == kept.address {
-                    kept.name = person.name;
-                }
+        // By address: the person, and the mails written to them, then received.
+        let mut known: HashMap<String, (Person, [usize; 2])> = HashMap::new();
+        let written = self.boxes.iter().filter_map(|one| one.written_to().ok()).flatten().map(|person| (person, 0));
+        let mails = self.look(None, query).items;
+        let received = mails.iter().filter(|mail| !matches!(mail.folder, Role::Drafts | Role::Sent));
+        for (person, way) in written.chain(received.map(|mail| (mail.from.clone(), 1))) {
+            let address = person.address.to_lowercase();
+            // Whoever writes a mail chooses its « From »: one that holds two
+            // addresses would add the second unseen.
+            if !is_address(&address) || own.contains(&address) || is_unread(&address) {
+                continue;
+            }
+            let (kept, count) = known.entry(address).or_insert_with(|| (person.clone(), [0; 2]));
+            count[way] += 1;
+            // Mails sent to a bare address do not tell the name.
+            if kept.name.is_empty() || kept.name == kept.address {
+                kept.name = person.name;
             }
         }
         let mut people: Vec<_> = known.into_values().collect();
@@ -152,7 +149,15 @@ impl Accounts {
     pub fn send(&self, id: Option<&MailId>, from: u32, draft: Draft) -> Result<(), Error> {
         let here = id.filter(|id| id.account == from);
         self.of(from)?.send(here.map(|id| &*id.local), draft)?;
-        self.drop_moved(id, from)
+        // It is leaving: a draft left behind is no reason to say otherwise, and
+        // have it sent twice.
+        let _ = self.drop_moved(id, from);
+        Ok(())
+    }
+
+    /// The mails that agents ask to send. Answers at once.
+    pub fn requests(&self) -> Vec<Request> {
+        self.boxes.iter().flat_map(|one| one.requests()).collect()
     }
 
     /// A draft that changed account is no longer in the one it was in.
@@ -189,9 +194,6 @@ impl Accounts {
     }
 }
 
-/// How much a mail written to someone counts, over one received.
-const WRITTEN_TO: usize = 5;
-
 /// Whether it says of itself that no one reads what it gets.
 fn is_unread(address: &str) -> bool {
     let name: String = address.split('@').next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect();
@@ -199,7 +201,7 @@ fn is_unread(address: &str) -> bool {
 }
 
 /// The people of a « To » line: `Léa <lea@a.example>, jean@b.example`.
-fn addressees(line: &str) -> Vec<Person> {
+pub(crate) fn addressees(line: &str) -> Vec<Person> {
     let one = |part: &str| {
         let (name, address) = match part.split_once('<') {
             Some((name, rest)) => (name.trim().trim_matches('"'), rest.trim_end_matches('>').trim()),
