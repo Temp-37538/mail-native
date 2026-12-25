@@ -221,11 +221,23 @@ impl Sheet {
         self.wanted.with_untracked(|wanted| self.drawn.with_untracked(|drawn| wanted == drawn))
     }
 
+    /// What the page says of itself, for the same.
+    #[allow(dead_code)]
+    pub fn says(&self) -> String {
+        self.web.state().with_untracked(|state| {
+            format!("{} loading {} progress {} error {:?}", state.url, state.loading, state.progress, state.error)
+        })
+    }
+
     pub fn view(&self) -> View {
         let (drawn, wanted) = (self.drawn.clone(), self.wanted.clone());
-        // Until the mail is there, not the one before.
-        web_view(&self.web)
-            .reactive_style(move || Styles::new().opacity(if drawn.get() == wanted.get() { 1. } else { 0. }))
+        // Until the mail is there, not the one before. Covered, not faded: zgx
+        // gives a page that is not drawn no place, and WebView2 waits for one.
+        let cover = switch_or_none(
+            move || drawn.get() != wanted.get(),
+            |waiting, _| waiting.then(|| div().w_full().h_full().bg(rgb(0))),
+        );
+        overlay().child(web_view(&self.web).w_full().h_full()).child(cover.w_full().h_full())
     }
 
     /// Where the link under the pointer leads.

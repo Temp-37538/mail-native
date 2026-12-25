@@ -91,7 +91,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     zgx::timer::sleep(Duration::from_millis(1)).await;
                 }
                 if !sheet.is_drawn() {
-                    println!("la page {number} ne s'affiche pas : sans carte graphique, il faut ZGX_RENDERER=gpu");
+                    println!("la page {number} ne s'affiche pas : {}", sheet.says());
+                    println!("(sans carte graphique, il faut ZGX_RENDERER=gpu)");
                     std::process::exit(1);
                 }
                 times.push(began.elapsed().as_millis());

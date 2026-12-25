@@ -43,13 +43,13 @@ jobs:
             gzip -9 -n -c "$file" > "emporte/$(basename "$file").gz"
           done
           ls -la emporte
+      # Un mail piege, pose tel quel sur la page : le verrou seul doit le tenir.
+      - run: cargo run --release --locked -p mail-app --example verrou
+        timeout-minutes: 15
       # Sous Windows, pour voir aussi le code propre a Windows.
       - run: cargo clippy --release --locked -p mail-app -p mail-data --all-targets -- -D warnings
       - run: cargo test --release --locked -p mail-app -p mail-data
       - run: cargo build --release --locked -p mail-app
-      # Un mail piege, pose tel quel sur la page : le verrou seul doit le tenir.
-      - run: cargo run --release --locked -p mail-app --example verrou
-        timeout-minutes: 15
       - name: Name it after its version
         run: |
           mkdir out
