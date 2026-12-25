@@ -1,8 +1,9 @@
 //! What the screens share: the mailbox, what is listed, the mail open.
 use crate::{
-    clock,
+    clock, files,
     layout::Layout,
     reply,
+    sheet::{Sheet, Target},
     toaster::{Kind, Toast, Toasts},
 };
 use mail_data::{
@@ -12,6 +13,7 @@ use mail_data::{
 use std::{
     cell::{Cell, RefCell},
     ops::Deref,
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -19,6 +21,7 @@ use std::{
 use zgx::{
     background::BackgroundPool,
     compose::{NodeHandle, RowAlign},
+    image::ImageData,
     reactive::{Runtime, Signal},
 };
 use zgx_desktop::TaskSpawner;
@@ -175,6 +178,13 @@ pub struct Shared {
 
     pub selected: Signal<Option<MailId>>,
     pub message: Signal<Option<Rc<Message>>>,
+    /// Where the message shows, when it has a page.
+    pub sheet: Sheet,
+    /// Where a link leads that says something else, until it is told whether
+    /// to go there.
+    pub doubt: Signal<Option<String>>,
+    /// An image that came with a mail, seen large: its name, and itself.
+    pub picture: Signal<Option<(String, Arc<ImageData>)>>,
     pub writing: Signal<Option<Shown>>,
     pub help: Signal<bool>,
     pub settings: Signal<bool>,
@@ -246,6 +256,9 @@ impl App {
             turn: Cell::new(0),
             selected: r.signal(None),
             message: r.signal(None),
+            sheet: Sheet::new(r, tasks),
+            doubt: r.signal(None),
+            picture: r.signal(None),
             writing: r.signal(None),
             help: r.signal(false),
             settings: r.signal(false),
@@ -258,6 +271,12 @@ impl App {
             search: RefCell::default(),
             accounts: Arc::new(accounts),
         }));
+        let weak = Rc::downgrade(&app.0);
+        app.sheet.hear(move |link| {
+            if let Some(shared) = weak.upgrade() {
+                App(shared).follow(link);
+            }
+        });
         app.refresh();
         app.keep_up_to_date();
         Ok(app)
@@ -774,14 +793,84 @@ impl App {
         })
     }
 
+    // --------------------------------------------------- links and files --
+
+    /// Goes where a link of a mail leads.
+    fn follow(&self, link: Target) {
+        match link {
+            Target::Site(address) => self.browse(address),
+            Target::Lying(address) => {
+                self.doubt.set(Some(address));
+            }
+            Target::Mail(address) => self.write_to(address),
+        }
+    }
+
+    /// Opens a site in the person's own browser.
+    pub fn browse(&self, address: String) {
+        self.ask(
+            // No command line: an address is whatever a stranger wrote.
+            move |_| open::that_detached(address).map_err(|_| Error::Refused("Le navigateur ne s'ouvre pas.".into())),
+            |_, ()| {},
+        );
+    }
+
+    /// Shows an attachment: here for an image, else in its own program.
+    pub fn open_file(&self, id: &MailId, at: usize, name: String) {
+        let id = id.clone();
+        match files::kind(&name) {
+            files::Kind::Picture => self.ask(
+                move |accounts| {
+                    let bytes = accounts.attachment(&id, at)?;
+                    let drawn = zgx_gpu::assets::decode_image_kept(bytes.into());
+                    drawn.map_err(|_| Error::Refused("Cette image ne se lit pas. Tu peux l'enregistrer.".into()))
+                },
+                move |app, image| {
+                    app.picture.set(Some((name, image)));
+                },
+            ),
+            files::Kind::Document => self.ask(
+                move |accounts| {
+                    let data = crate::data_folder().ok_or(Error::Missing)?;
+                    let bytes = accounts.attachment(&id, at)?;
+                    files::open(&data, &name, &bytes)
+                        .map_err(|error| Error::Refused(format!("Le fichier ne s'ouvre pas : {error}.")))
+                },
+                |_, ()| {},
+            ),
+            files::Kind::Other => self.toast(
+                Kind::Failed,
+                "Ce fichier ne s'ouvre pas d'ici",
+                Some("Il peut lancer un programme. Enregistre-le seulement si tu l'attendais.".into()),
+                None,
+            ),
+        }
+    }
+
+    pub fn save_file(&self, id: &MailId, at: usize, path: PathBuf) {
+        let id = id.clone();
+        self.ask(
+            move |accounts| {
+                let bytes = accounts.attachment(&id, at)?;
+                files::save(&path, &bytes)
+                    .map_err(|error| Error::Refused(format!("Le fichier n'est pas enregistré : {error}.")))
+            },
+            |app, ()| app.tell("Fichier enregistré"),
+        );
+    }
+
     // ------------------------------------------------------------- writing --
 
     pub fn write(&self) {
+        self.write_to(String::new());
+    }
+
+    fn write_to(&self, to: String) {
         let listed = self.only.get_untracked();
         // Not from a mailbox that its service keeps from sending.
         let able = || self.lines.iter().find(|line| !line.blocked.get()).or(self.lines.first());
         if let Some(from) = listed.or_else(|| able().map(|line| line.number)) {
-            self.start_writing("Nouveau mail", None, from, Draft::default());
+            self.start_writing("Nouveau mail", None, from, Draft { to, ..Default::default() });
         }
     }
 

@@ -51,8 +51,8 @@ macro_rules! icons {
 
 icons! {
     Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Block = "thumbs-down", Clip = "paperclip",
-    Closed = "chevron-right", Done = "circle-check", Down = "chevron-down",
-    Draft = "file-pen-line", Failed = "octagon-x", File = "file-text", Forward = "forward", Inbox = "inbox",
+    Closed = "chevron-right", Done = "circle-check", Down = "chevron-down", Download = "download",
+    Draft = "file-pen-line", Failed = "octagon-x", File = "file-text", Forward = "forward", Image = "image", Inbox = "inbox",
     Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
     Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", More = "ellipsis", Plus = "plus", Unblock = "user-check", Write = "square-pen", X = "x",
 }

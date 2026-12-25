@@ -4,12 +4,14 @@
 mod app;
 mod carried;
 mod clock;
+mod files;
 mod layout;
 mod motion;
 mod native;
 mod reply;
 mod screens;
 mod session;
+mod sheet;
 mod toaster;
 mod ui;
 
@@ -142,6 +144,7 @@ fn start(runtime: &Runtime, tasks: &TaskSpawner) -> Result<View, String> {
     }
     let data = data_folder().ok_or("Le dossier de l'appli est introuvable.")?;
     std::fs::create_dir_all(&data).map_err(|error| error.to_string())?;
+    files::forget(&data);
     let session = Session::new(Homes { tools: carried::tools(&data)?, data }, runtime, tasks)?;
     let shown = with!([session] move || session.stage.get());
     let view = switch(shown, move |stage, _| match stage {
@@ -188,7 +191,7 @@ fn register_theme(themes: &Themes) {
     }
 }
 
-fn data_folder() -> Option<PathBuf> {
+pub fn data_folder() -> Option<PathBuf> {
     if let Some(folder) = std::env::var_os("MAIL_DOSSIER") {
         return Some(folder.into());
     }

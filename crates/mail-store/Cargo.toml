@@ -9,6 +9,10 @@ publish = false
 coffre = { path = "../coffre" }
 # Figée avec Neverest et Himalaya, qui partagent ce stockage (outils/telecharger.sh).
 io-pimdir = { version = "=1.0.0", features = ["mail", "search"] }
+# Un lecteur de HTML qui suit les règles des navigateurs, sans en être un.
+lol_html = "3.0.3"
+# Celle de io-pimdir.
+mime-rs = "0.2.1"
 jiff = { version = "1", default-features = false, features = ["std"] }
 mail-data = { path = "../mail-data" }
 serde = { version = "1", features = ["derive"] }

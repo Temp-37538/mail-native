@@ -1,5 +1,6 @@
 //! The parts of the window.
 pub mod connect;
+pub mod content;
 mod help;
 mod list;
 mod reader;

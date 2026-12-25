@@ -47,6 +47,7 @@ mod tests {
             subject: subject.into(),
             date: 0,
             body: "Bonjour,\n\nÀ demain.".into(),
+            page: None,
             attachments: Vec::new(),
         }
     }

@@ -1,7 +1,7 @@
 //! The mail open, and what can be done with it.
-use super::{list::subject, sidebar::place_icon};
+use super::{content, list::subject, sidebar::place_icon};
 use crate::{app::App, clock, ui::*, with};
-use mail_data::{Attachment, Message, Place, Role};
+use mail_data::{Message, Place, Role};
 use std::rc::Rc;
 use zgx::{compose::prelude::*, scene::Insets};
 
@@ -39,14 +39,8 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
             .child(quiet(Some(Icon::Reply), "Répondre").on_click(with!([app] move || app.reply())))
             .child(quiet(Some(Icon::Forward), "Transférer").on_click(with!([app] move || app.forward()))),
     };
-    let content = column()
-        .w_full()
-        .max_w(COLUMN)
-        .px(32.)
-        .pt(28.)
-        .pb(48.)
-        .items_stretch()
-        .child(
+    let head = |view: View| {
+        view.child(
             text(subject(&message.subject))
                 .heading(1)
                 .text_size(22.)
@@ -56,8 +50,34 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
                 .selectable(true),
         )
         .child(people(message))
-        .child(text(message.body.clone()).text_size(14.5).line_height(24.).text_wrap(true).selectable(true))
-        .when(!message.attachments.is_empty(), |view| view.child(attachments(&message.attachments)))
+    };
+    if let Some(page) = &message.page {
+        app.sheet.show(page, false);
+        let bar = toolbar(app, is_draft);
+        let (app, message, page) = (app.clone(), message.clone(), page.clone());
+        // The text, where nothing can show the page.
+        let broken = with!([app] move || app.sheet.broken.get());
+        let top = head(column().w_full().px(32.).pt(28.).items_stretch())
+            .when(!message.attachments.is_empty(), |view| view.child(content::files(&app, &message)));
+        let body = switch(broken, move |broken, cx| match broken {
+            false => content::page(&app, &page),
+            true => scroll(cx.state(0.))
+                .scrollbar_style(edge_bar())
+                .w_full()
+                .flex_grow(1.)
+                .flex_basis(0.)
+                .child(content::plain(&message.body).px(32.).pb(48.).max_w(COLUMN)),
+        });
+        return column()
+            .h_full()
+            .items_stretch()
+            .child(bar)
+            .child(top)
+            .child(body.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.));
+    }
+    let content = head(column().w_full().max_w(COLUMN).px(32.).pt(28.).pb(48.).items_stretch())
+        .child(content::plain(&message.body))
+        .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mt(28.)))
         .child(actions.mt(32.));
     let body = scroll(cx.state(0.))
         .scrollbar_style(edge_bar())
@@ -175,22 +195,4 @@ fn avatar(name: &str) -> View {
         .border_1()
         .border_color(EDGE)
         .child(text(letters.to_uppercase()).text_size(13.).font_weight(600))
-}
-
-fn attachments(files: &[Attachment]) -> View {
-    let card = |file: &Attachment| {
-        row()
-            .h(44.)
-            .px(12.)
-            .gap(10.)
-            .items_center()
-            .rounded(8.)
-            .bg(CARD)
-            .border_1()
-            .border_color(EDGE)
-            .child(icon(Icon::File, 17., MUTED))
-            .child(text(file.name.clone()).text_size(13.))
-            .child(text(weight(file.bytes)).text_size(12.).text_color(FAINT))
-    };
-    row().w_full().mt(28.).gap(8.).flex_wrap().children(files.iter().map(card).collect::<Vec<_>>())
 }

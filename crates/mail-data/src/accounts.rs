@@ -74,6 +74,10 @@ impl Accounts {
         self.of(id.account)?.read(&id.local)
     }
 
+    pub fn attachment(&self, id: &MailId, at: usize) -> Result<Vec<u8>, Error> {
+        self.of(id.account)?.attachment(&id.local, at)
+    }
+
     pub fn change(&self, id: &MailId, change: Change) -> Result<Before, Error> {
         self.of(id.account)?.change(&id.local, change)
     }

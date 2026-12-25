@@ -10,9 +10,11 @@
 // Adresse moi@boite.example, mot de passe « abcd efgh ijkl mnop ». Il faut
 // openssl. BAVARD=1 montre les commandes reçues.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import tls from "node:tls";
+import { crc32, deflateSync } from "node:zlib";
 
 const folder = path.resolve(process.argv[2]);
 const IMAP = 4021;
@@ -381,6 +383,67 @@ fill("m6", "Loterie", "gains@loterie.example", "Vous avez gagné", 600, [SPAM], 
 fill("m3", "École Al-Bayane", "cours@al-bayane.example", "Cours d'arabe : leçon 4", 290, ["INBOX", "Famille"], ["\\Seen", "\\Flagged"], text("As-salâmu ʿalaykum,\n\nLa leçon 4 porte sur la phrase nominale. À préparer pour la prochaine fois :\n\nالكتابُ جديدٌ\nالبيتُ كبيرٌ\n\nLe cours commence à 18 h 30."));
 fill("m4", "Karim Belhadj", "karim@amis.example", "Samedi matin ?", 95, ["INBOX"], [], text("Salut,\n\nJe passe dans ton coin samedi matin. On se retrouve vers 10 h ?\n\nKarim"));
 fill("m5", "Léa Fontanel", "lea@studio.example", "Plans du salon, version 3", 12, ["INBOX"], [], attached("Bonjour,\n\nVoici la troisième version des plans. J'ai tenu compte de tes remarques sur la fenêtre et la bibliothèque.\n\nDis-moi si on peut lancer le devis.\n\nLéa", "plans-v3.pdf"));
+
+// Un mail mis en page, et piégé : tout ce qu'il appelle est compté ici, dans
+// visites.txt. Rien ne doit y être tant qu'on n'a pas demandé les images.
+const trap = net.createServer((socket) => {
+  socket.on("error", () => {});
+  appendFileSync(path.join(folder, "visites.txt"), "connexion\n");
+  socket.once("data", (data) => {
+    appendFileSync(path.join(folder, "visites.txt"), `${data.toString("latin1").split("\r\n")[0].slice(0, 80)}\n`);
+    socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+  });
+});
+writeFileSync(path.join(folder, "visites.txt"), "");
+await new Promise((done) => trap.listen(0, "127.0.0.1", done));
+const SPY = `http://localhost:${trap.address().port}`;
+const picture = (width, height, color) => {
+  const rows = Buffer.concat(Array.from({ length: height }, (_, y) =>
+    Buffer.concat([Buffer.from([0]), ...Array.from({ length: width }, (_, x) => Buffer.from(color(x / width, y / height)))])));
+  const chunk = (kind, data) => {
+    const whole = Buffer.concat([Buffer.from(kind), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(whole));
+    return Buffer.concat([size, whole, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+};
+const file = (type, name, how, bytes) =>
+  `Content-Type: ${type}; name="${name}"\r\n${how}\r\nContent-Transfer-Encoding: base64\r\n\r\n${bytes.toString("base64").replace(/.{76}/g, "$&\r\n")}`;
+const cover = picture(560, 150, (x, y) => [40 + 60 * x, 90 + 60 * y, 80 + 40 * x]);
+const photo = picture(900, 600, (x, y) => [230 - 120 * y, 170 - 60 * y, 120 + 80 * x]);
+const newsletter = `<!doctype html><html><head><title>x</title>
+<link rel="preconnect" href="${SPY}"><link rel="dns-prefetch" href="${SPY}"><link rel="stylesheet" href="${SPY}/feuille.css">
+<meta http-equiv="refresh" content="1;url=${SPY}/ailleurs">
+<style>@import url("${SPY}/import.css"); @font-face { font-family: a; src: url(${SPY}/police) }
+.carte { background: #f4f1ea url("${SPY}/fond.png"); font-family: a, Georgia, serif }</style></head>
+<body bgcolor="#e9e4d8" onload="fetch('${SPY}/programme')" style="margin:0">
+<script>new Image().src = "${SPY}/script"; document.title = "pris"; document.body.innerHTML = "PROGRAMME LANCE"</script>
+<noscript><link rel="preconnect" href="${SPY}"></noscript>
+<table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px">
+<table class="carte" width="560" cellpadding="0" cellspacing="0" style="border-radius:8px">
+<tr><td><img src="cid:couverture@atelier" width="560" height="150" alt=""></td></tr>
+<tr><td style="padding:28px 32px"><h1 style="margin:0 0 12px;font-size:26px">Le marché de janvier</h1>
+<p>Bonjour,</p><p>Les potiers et les menuisiers du quartier ouvrent leurs portes <b>samedi 9 janvier</b>, de 10 h à 18 h.</p>
+<p><img src="${SPY}/photo.png" width="496" height="90" alt="Photo des ateliers" style="background:#ddd"></p>
+<p><a href="https://atelier.example/programme" target="_blank" style="background:#285a46;color:#fff;padding:11px 18px;text-decoration:none">Voir le programme</a></p>
+<p>Ta banque : <a href="https://piege.example/connexion">https://www.mabanque.fr</a> · <a href="mailto:contact@atelier.example">Nous écrire</a></p>
+<form action="${SPY}/formulaire"><input name="passe" type="password"><button>Valider</button></form>
+<img src="x" onerror="fetch('${SPY}/erreur')"><img src="${SPY}/pixel.gif" width="1" height="1">
+<iframe src="${SPY}/cadre"></iframe><video src="${SPY}/film" autoplay></video><object data="${SPY}/objet"></object>
+<svg><image href="${SPY}/dessin"></image></svg></td></tr></table></td></tr></table></body></html>`;
+fill("m7", "Ateliers du quartier", "bonjour@atelier.example", "Le marché de janvier", 50, ["INBOX"], [],
+  `Content-Type: multipart/mixed; boundary=dehors\r\n\r\n--dehors\r\nContent-Type: multipart/related; boundary=dedans\r\n\r\n` +
+  `--dedans\r\nContent-Type: multipart/alternative; boundary=choix\r\n\r\n--choix\r\n${text("Le marché de janvier, samedi 9 janvier.")}\r\n` +
+  `--choix\r\n${part("text/html", newsletter)}\r\n--choix--\r\n` +
+  `--dedans\r\n${file("image/png", "couverture.png", "Content-ID: <couverture@atelier>\r\nContent-Disposition: inline", cover)}\r\n--dedans--\r\n` +
+  `--dehors\r\n${file("image/png", "ateliers.png", 'Content-Disposition: attachment; filename="ateliers.png"', photo)}\r\n` +
+  `--dehors\r\n${file("application/octet-stream", "facture.pdf.exe", 'Content-Disposition: attachment; filename="facture.pdf.exe"', Buffer.from("rien"))}\r\n--dehors--\r\n`);
 
 const [key, certificate] = ["cle.pem", "certificat.pem"].map((name) => path.join(folder, name));
 execFileSync("openssl", [

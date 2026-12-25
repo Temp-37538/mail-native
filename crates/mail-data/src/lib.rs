@@ -89,10 +89,35 @@ pub struct Message {
     pub to: String,
     pub subject: String,
     pub date: i64,
+    /// Its text, for an answer and for a mail without a page.
     pub body: String,
+    pub page: Option<Arc<Page>>,
     pub attachments: Vec<Attachment>,
 }
 
+/// A mail laid out by its sender, made harmless: see `mail_store::page`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub html: String,
+    /// The images that came inside the mail. The page asks for them by their
+    /// place here: `image/0`.
+    pub images: Vec<Picture>,
+    /// Whether it wants images from the internet, which tell its sender that
+    /// it was read.
+    pub remote: bool,
+    /// Where the links lead whose text names another site. The page has their
+    /// place here instead: `lien/0`.
+    pub lying: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// `image/png`
+    pub kind: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A file that came with a mail. Its place in the list names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     pub name: String,
@@ -216,6 +241,8 @@ pub trait Mailbox: Send + Sync {
     /// The latest first.
     fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error>;
     fn read(&self, id: &str) -> Result<Message, Error>;
+    /// What is in the attachment at this place of the list of `read`.
+    fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error>;
     fn change(&self, id: &str, change: Change) -> Result<Before, Error>;
     fn undo(&self, before: Before) -> Result<(), Error>;
     /// Saves over the draft `id`, or a new one. Answers its id.

@@ -26,6 +26,15 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - Archives et Suivis ne sont pas sur sa capture : ils sont dans « Plus ». Un dossier de « Plus » qu'on ouvre passe dans « Récents ». `barre.txt` retient ce qui est déplié et les récents.
 - « Bloqué » est propre à ce PC : les adresses bloquées sont dans `bloques.txt`, et leurs mails de la réception s'affichent à part. Rien ne bouge sur le serveur.
 
+## Les mails mis en page
+
+- Un mail avec du HTML s'affiche dans WebView2, une seule page réutilisée (`sheet.rs`). Un mail en texte simple reste dessiné par zgx. Sans WebView2, le texte s'affiche.
+- Deux barrières. Le nettoyage (`mail-store/src/page.rs`) retire programmes, formulaires, cadres et images espionnes d'un pixel. Le verrou (`sheet::lock`), donné avec la page, interdit au moteur tout programme et tout appel. zgx n'a pas de réglage pour couper JavaScript : c'est ce verrou qui le coupe. `cargo run -p mail-app --example verrou` l'essaie seul, sur un mail piégé.
+- Les images d'internet sont bloquées. Décision du propriétaire : un bouton « Afficher les images ? » en haut, à chaque mail, et rien n'est retenu. Celles qui sont dans le mail s'affichent toujours.
+- Un lien s'ouvre dans le navigateur. Si son texte est l'adresse d'un autre site, une confirmation montre où il mène.
+- Pièces jointes (`files.rs`) : les images se voient dans l'appli, une liste fermée de documents s'ouvre dans son logiciel, le reste s'enregistre seulement. Windows apprend que le fichier vient d'internet. Les fichiers ouverts sont dans `ouverts`, vidé au démarrage.
+- `MAIL_MESURE=<fichier>` y écrit le temps de chaque page.
+
 ## Gmail
 
 - Par IMAP et SMTP, avec un mot de passe d'application : 16 lettres que la personne crée dans son compte Google, une fois la validation en deux étapes activée. L'appli refuse tout ce qui n'a pas cette forme, d'abord le mot de passe du compte.
@@ -47,8 +56,7 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 
 ## Reste à faire
 
-- les mails HTML (WebView2, JavaScript coupé, images distantes bloquées) : leur texte seul s'affiche ;
-- les pièces jointes : elles s'affichent, mais ne s'ouvrent pas et ne s'ajoutent pas ;
+- joindre un fichier à un mail qu'on écrit, et garder les pièces jointes d'un mail qu'on transfère ;
 - les dossiers propres au compte : `Role` n'a que les six habituels ;
 - les brouillons restent sur le PC ;
 - les notifications.

@@ -6,6 +6,7 @@ use crate::{
     drafts::{self, Drafts, is_draft},
     google,
     moves::{self, Move, Moves},
+    parts::{self, Parts},
     previews::{self, Previews},
     tools::{self, Answer},
 };
@@ -25,8 +26,7 @@ use io_pimdir::{
 };
 use jiff::Timestamp;
 use mail_data::{
-    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role,
-    Summary,
+    Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role, Summary,
     text::{fold, words},
 };
 use serde_json::Value;
@@ -689,19 +689,24 @@ impl Mailbox for Store {
                 subject: entry.subject,
                 date: entry.date,
                 body: entry.body,
+                page: None,
                 attachments: Vec::new(),
             });
         }
         let body = self.body(&state, id)?;
         let Summary { id, folder, from, to, subject, date, .. } = (*state.find(id)?.1.summary).clone();
-        let attachments = mail::attachments::attachments(&body)
-            .into_iter()
-            .map(|file| Attachment {
-                name: if file.name.is_empty() { "Sans nom".into() } else { file.name },
-                bytes: file.size.unwrap_or_default(),
-            })
-            .collect();
-        Ok(Message { id, folder, from, to, subject, date, body: body_text(&body), attachments })
+        // The rest is work on this mail alone.
+        drop(state);
+        let Parts { page, attachments } = Parts::of(&body);
+        Ok(Message { id, folder, from, to, subject, date, body: body_text(&body), page, attachments })
+    }
+
+    fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error> {
+        let body = {
+            let state = self.state()?;
+            self.body(&state, id)?
+        };
+        parts::attachment(&body, at).ok_or(Error::Missing)
     }
 
     fn change(&self, id: &str, change: Change) -> Result<Before, Error> {

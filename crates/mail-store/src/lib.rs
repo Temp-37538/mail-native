@@ -8,6 +8,8 @@ mod homes;
 mod microsoft;
 mod moves;
 mod ortie;
+mod page;
+mod parts;
 mod previews;
 mod store;
 mod tools;

@@ -1,5 +1,5 @@
 //! The window around the parts, and its keys.
-use super::{help, list, reader, settings, sidebar, write};
+use super::{content, help, list, reader, settings, sidebar, write};
 use crate::{
     app::{App, Peek},
     toaster,
@@ -52,6 +52,8 @@ pub fn shell(app: &App) -> View {
         .child(write::dialog(app))
         .child(help::dialog(app))
         .child(settings::dialog(app))
+        .child(content::doubt(app))
+        .child(content::picture(app))
         .child(toaster::host(app))
 }
 
@@ -70,7 +72,12 @@ pub fn title_bar() -> View {
 /// Whether the key was one of the app's.
 fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bool) -> bool {
     // A dialog is over the rest, and has its own keys.
-    if app.writing.with_untracked(Option::is_some) || app.help.get_untracked() || app.settings.get_untracked() {
+    if app.writing.with_untracked(Option::is_some)
+        || app.help.get_untracked()
+        || app.settings.get_untracked()
+        || app.doubt.with_untracked(Option::is_some)
+        || app.picture.with_untracked(Option::is_some)
+    {
         return false;
     }
     let Modifiers { control, alt, meta, .. } = modifiers;

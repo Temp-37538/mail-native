@@ -111,8 +111,15 @@ impl Mailbox for Demo {
             subject,
             date,
             body: mail.body.clone(),
+            page: None,
             attachments: mail.attachments.clone(),
         })
+    }
+
+    fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error> {
+        let mut state = self.state();
+        let file = state.find(id)?.attachments.get(at).ok_or(Error::Missing)?;
+        Ok(format!("{} : fichier fictif", file.name).into_bytes())
     }
 
     fn change(&self, id: &str, change: Change) -> Result<Before, Error> {

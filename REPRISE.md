@@ -19,6 +19,10 @@
 
 - L'appli en connecte plusieurs, avec une boîte commune et la barre de gauche de Spark. Essayé sur le faux Gmail et le faux Outlook ensemble, et en repartant d'un compte Outlook connecté avec la version d'avant : à confirmer par le propriétaire. Voir `crates/mail-app/README.md`.
 
+## Mails mis en page et pièces jointes
+
+- Affichés dans WebView2, verrouillés, images d'internet sur demande. Pièces jointes à voir, ouvrir et enregistrer. À confirmer par le propriétaire sur ses vrais mails. Voir `crates/mail-app/README.md`.
+
 ## Le code
 
 - `crates/coffre` : lit et enregistre les jetons dans le coffre de Windows. Ortie l'appelle (`coffre lire <nom>`, `coffre ecrire <nom>`). Une entrée du coffre est limitée à 2560 octets : les secrets y sont découpés.
