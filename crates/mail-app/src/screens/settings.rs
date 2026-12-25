@@ -72,6 +72,7 @@ fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<u32>>) -> View {
     let leave = quiet(None, "Se déconnecter").on_click(with!([leaving] move || {
         leaving.set(Some(number));
     }));
+    let symbol = line.service.map_or_else(|| mark(&line.mark, 24.), |service| service_mark(service, 20.));
     let words = column()
         .gap(2.)
         .items_stretch()
@@ -84,7 +85,7 @@ fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<u32>>) -> View {
         .items_center()
         .border_edges(Insets { bottom: 1., ..Default::default() })
         .border_color(LINE)
-        .child(mark(&line.mark, 28.))
+        .child(row().w(26.).shrink_0().justify_center().child(symbol))
         .child(filling(words))
         .child(again.shrink_0())
         .child(leave)

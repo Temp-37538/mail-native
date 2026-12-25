@@ -26,7 +26,8 @@ use io_pimdir::{
 };
 use jiff::Timestamp;
 use mail_data::{
-    Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role, Summary,
+    Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role, Service,
+    Summary,
     text::{fold, words},
 };
 use serde_json::Value;
@@ -624,6 +625,10 @@ impl Mailbox for Store {
     fn owner(&self) -> Person {
         let address = self.account().address.clone();
         Person { name: address.clone(), address }
+    }
+
+    fn service(&self) -> Option<Service> {
+        self.account().service()
     }
 
     fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error> {

@@ -6,6 +6,7 @@ mod carried;
 mod clock;
 mod files;
 mod layout;
+mod menu;
 mod motion;
 mod native;
 mod reply;
@@ -182,6 +183,8 @@ fn register_theme(themes: &Themes) {
             .with(tok::DANGER, ui::DANGER)
             .with(tok::SCROLLBAR_THUMB, ui::RAISED_MORE)
             .with(tok::SCROLLBAR_THUMB_ACTIVE, ui::FAINT)
+            .with(tok::MENU_BG, ui::CARD)
+            .with(tok::MENU_HOVER, ui::RAISED_MORE)
             .with(tok::SCROLLBAR_TRACK, rgba(0))
             .with(tok::SELECTION, ui::fade(ui::PRIMARY, 0.35))
             .with(tok::FOCUS_RING, ui::fade(ui::PRIMARY, 0.7)),

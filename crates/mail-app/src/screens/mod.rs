@@ -7,4 +7,5 @@ mod reader;
 pub mod settings;
 pub mod shell;
 mod sidebar;
+mod suggest;
 mod write;

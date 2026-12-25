@@ -10,15 +10,25 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use zgx::{
     compose::{NodeHandle, prelude::*},
     input::{InputEvent, Key, Modifiers},
-    scene::Insets,
+    platform::PlatformService,
 };
 
-/// The strip above everything, for the window's own buttons and to move it.
+/// The strip above each part, for the window's own buttons and to move it.
 pub const TITLE_BAR: f32 = 32.;
 /// How many mails Page Up and Page Down pass.
 const PAGE: isize = 8;
 
 pub fn shell(app: &App) -> View {
+    let app = app.clone();
+    component(move |cx| {
+        *app.clipboard.borrow_mut() = cx.try_service::<PlatformService>();
+        window(&app)
+    })
+    .w_full()
+    .h_full()
+}
+
+fn window(app: &App) -> View {
     let root: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
     let keys = with!([app, root] move |event: &mut zgx::input::EventContext| {
         let InputEvent::KeyDown { key, modifiers, repeat } = &event.event else { return };
@@ -30,14 +40,11 @@ pub fn shell(app: &App) -> View {
     });
     let parts = row()
         .w_full()
-        .flex_grow(1.)
-        .flex_basis(0.)
-        .min_h(0.)
+        .h_full()
         .items_stretch()
         .child(sidebar::sidebar(app))
         .child(list::list(app))
         .child(reader::reader(app));
-    let window = column().w_full().h_full().items_stretch().child(title_bar()).child(parts);
     overlay()
         .w_full()
         .h_full()
@@ -48,7 +55,7 @@ pub fn shell(app: &App) -> View {
         .on_mount(move |node| *root.borrow_mut() = Some(node))
         .on_event(keys)
         .takes_unfocused_keys()
-        .child(window)
+        .child(parts)
         .child(write::dialog(app))
         .child(help::dialog(app))
         .child(settings::dialog(app))
@@ -58,15 +65,8 @@ pub fn shell(app: &App) -> View {
 }
 
 /// Empty: Windows draws its buttons over it.
-pub fn title_bar() -> View {
-    div()
-        .w_full()
-        .h(TITLE_BAR)
-        .shrink_0()
-        .bg(BACKGROUND)
-        .border_edges(Insets { bottom: 1., ..Default::default() })
-        .border_color(BORDER)
-        .window_drag()
+pub fn title_strip() -> View {
+    div().w_full().h(TITLE_BAR).shrink_0().window_drag()
 }
 
 /// Whether the key was one of the app's.
@@ -110,7 +110,7 @@ fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bo
         Key::PageUp => app.step(-PAGE),
         Key::Home => app.open_at(0),
         Key::End => app.open_at(usize::MAX),
-        Key::Delete | Key::Backspace => app.delete(),
+        Key::Delete | Key::Backspace => app.with_current(App::delete),
         Key::Escape if !app.query.with_untracked(String::is_empty) => app.clear_search(),
         Key::Character(letter) => return letter_down(app, &letter.to_lowercase(), repeat),
         _ => return false,
@@ -122,17 +122,17 @@ fn letter_down(app: &App, letter: &str, repeat: bool) -> bool {
     match letter {
         "j" => app.step(1),
         "k" => app.step(-1),
-        "e" => app.archive(),
+        "e" => app.with_current(App::archive),
         // Held down, the others would go back and forth.
         _ if repeat => return false,
-        "u" => app.toggle_seen(),
-        "s" => app.toggle_star(),
-        "b" => app.block(),
+        "u" => app.with_current(App::toggle_seen),
+        "s" => app.with_current(App::toggle_star),
+        "b" => app.with_current(App::block),
         "z" => app.undo_last(),
         "c" => app.write(),
-        "r" => app.reply(),
-        "f" => app.forward(),
-        "m" => app.edit_draft(),
+        "r" => app.with_current(App::reply),
+        "f" => app.with_current(App::forward),
+        "m" => app.with_current(App::edit_draft),
         "/" => focus_search(app),
         "?" => {
             app.help.set(true);

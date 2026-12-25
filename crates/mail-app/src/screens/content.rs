@@ -15,7 +15,7 @@ use zgx::{
 
 /// A mail that is only text.
 pub fn plain(body: &str) -> View {
-    text(body.to_owned()).text_size(14.5).line_height(24.).text_wrap(true).selectable(true)
+    text(body.to_owned()).text_size(15.).line_height(25.).text_wrap(true).selectable(true)
 }
 
 /// A mail as its sender laid it out, with what to do about its images.
@@ -41,10 +41,10 @@ fn banner(app: &App, page: &Arc<Page>) -> View {
     let show = with!([app, page] move || app.sheet.show(&page, true));
     row()
         .w_full()
-        .h(44.)
+        .h(40.)
         .pl(14.)
         .pr(5.)
-        .mb(12.)
+        .mb(18.)
         .gap(12.)
         .shrink_0()
         .items_center()
@@ -114,7 +114,6 @@ pub fn files(app: &App, message: &Rc<Message>) -> View {
         };
         row()
             .w_full()
-            .mb(16.)
             .gap(8.)
             .flex_wrap()
             .children(message.attachments.iter().enumerate().map(card).collect::<Vec<_>>())

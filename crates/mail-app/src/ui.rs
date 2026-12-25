@@ -3,6 +3,7 @@ use crate::{
     motion::{on_hover, opening},
     with,
 };
+use mail_data::Service;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 use zgx::{
     compose::{ScrollbarStyle, prelude::*},
@@ -17,17 +18,17 @@ const fn gray(level: u8) -> Color {
 }
 
 pub const BACKGROUND: Color = gray(0);
-pub const CARD: Color = gray(12);
-pub const RAISED: Color = gray(26);
+pub const CARD: Color = gray(15);
+pub const RAISED: Color = gray(28);
 pub const RAISED_MORE: Color = gray(42);
-/// Between the lines of a list or of a form.
+/// Between the lines of a form.
 pub const LINE: Color = gray(24);
 /// Between the parts of the window.
-pub const BORDER: Color = gray(44);
+pub const BORDER: Color = gray(34);
 /// Around what can be pressed or typed in, and what lies over the rest.
-pub const EDGE: Color = gray(64);
+pub const EDGE: Color = gray(54);
 pub const TEXT: Color = gray(237);
-pub const MUTED: Color = gray(165);
+pub const MUTED: Color = gray(161);
 pub const FAINT: Color = gray(125);
 pub const PRIMARY: Color = gray(255);
 pub const PRIMARY_HOVER: Color = gray(208);
@@ -50,8 +51,8 @@ macro_rules! icons {
 }
 
 icons! {
-    Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Block = "thumbs-down", Clip = "paperclip",
-    Closed = "chevron-right", Done = "circle-check", Down = "chevron-down", Download = "download",
+    Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
+    Done = "circle-check", Down = "chevron-down", Download = "download",
     Draft = "file-pen-line", Failed = "octagon-x", File = "file-text", Forward = "forward", Image = "image", Inbox = "inbox",
     Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
     Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", More = "ellipsis", Plus = "plus", Unblock = "user-check", Write = "square-pen", X = "x",
@@ -61,7 +62,9 @@ fn drawing(icon: Icon, filled: bool) -> Arc<SvgData> {
     thread_local!(static DRAWINGS: RefCell<HashMap<(Icon, bool), Arc<SvgData>>> = RefCell::default());
     DRAWINGS.with_borrow_mut(|drawings| {
         let make = || {
-            let mut source = String::from_utf8_lossy(icon.bytes()).into_owned();
+            // Finer than drawn, for the strokes of Geist.
+            let source = String::from_utf8_lossy(icon.bytes());
+            let mut source = source.replace("stroke-width=\"2\"", "stroke-width=\"1.75\"");
             if filled {
                 source = source.replace("fill=\"none\"", "fill=\"currentColor\"");
             }
@@ -180,6 +183,20 @@ pub fn primary(symbol: Option<Icon>, label: &str) -> View {
     tinted(worded(symbol, label).text_color(ON_PRIMARY), PRIMARY, PRIMARY_HOVER)
 }
 
+/// The mark of who keeps a mailbox: the one touch of colour of the app, so
+/// that it tells at a glance where a mail is from.
+pub fn service_mark(service: Service, size: f32) -> View {
+    thread_local!(static MARKS: [Arc<SvgData>; 2] = [
+        include_bytes!("../assets/services/gmail.svg").as_slice(),
+        include_bytes!("../assets/services/microsoft.svg").as_slice(),
+    ].map(|bytes| Arc::new(SvgData::new(bytes.to_vec()).expect("bundled mark"))));
+    let at = match service {
+        Service::Google => 0,
+        Service::Microsoft => 1,
+    };
+    svg("", MARKS.with(|marks| marks[at].clone())).size(size, size).shrink_0()
+}
+
 /// The letter of an account, in a circle.
 pub fn mark(letter: &str, size: f32) -> View {
     row()
@@ -201,7 +218,12 @@ pub fn quiet(symbol: Option<Icon>, label: &str) -> View {
 /// A square button with an icon, named by its tooltip. Its click is given here:
 /// what is added after a tooltip goes to the tooltip, not to the button.
 pub fn icon_button(symbol: View, label: &str, hint: &str, click: impl FnMut() + 'static) -> View {
-    let view = plain(label).size(32., 32.).shrink_0().rounded(8.).items_center().justify_center().child(symbol);
+    square_button(symbol, 32., label, hint, click)
+}
+
+pub fn square_button(symbol: View, side: f32, label: &str, hint: &str, click: impl FnMut() + 'static) -> View {
+    let view =
+        plain(label).size(side, side).shrink_0().rounded(side / 4.).items_center().justify_center().child(symbol);
     tinted(view, fade(RAISED, 0.), RAISED).on_click(click).tooltip(hint)
 }
 

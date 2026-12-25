@@ -66,7 +66,13 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 - `App::ask` fait le travail de la boîte sur un autre fil, dans l'ordre demandé. `App::exchange` attend le serveur sur un deuxième : chaque minute, après un changement, après un envoi et sur F5.
 - Un mail compte comme lu après 0,6 s : ceux que les flèches traversent restent non lus.
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
-- Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes, `BORDER` entre les parties, `EDGE` autour des boutons, des champs et des dialogues). Le blanc est réservé au texte, au mail ouvert, aux non lus et au bouton principal. Des bordures blanches ont été essayées et jugées trop fortes. Sous Windows 11, `native.rs` donne la même couleur au bord de la fenêtre.
+- Le style : police Geist, fond noir, trois gris de bordure choisis dans `ui.rs` (`LINE` entre les lignes d'un formulaire, `BORDER` entre les parties, `EDGE` autour des boutons, des champs et des dialogues). Pas de trait entre les mails : les jours les séparent. Le blanc est réservé au texte, aux non lus et au bouton principal d'un dialogue. Les seules couleurs sont les logos de Gmail et de Microsoft (`assets/services`), qui disent de quel compte vient un mail ; une lettre s'ajoute quand deux comptes ont le même service.
+- Geist vient de `fonts/Geist/ttf` du dépôt `vercel/geist-font`, version `v1.10.0`, avec sa licence `OFL.txt`. Les fichiers du paquet npm du même numéro sont différents.
+- Les menus du clic droit passent par `menu.rs`, champs de texte compris : ceux de zgx sont en anglais. `screens/list.rs::for_mail` dit ce qu'ils proposent pour un mail. Rien n'y ouvre le mail.
+- `App::reply`, `archive`, `delete` et les autres prennent le mail en paramètre ; pour le mail ouvert, passer par `App::with_current`.
+- Les animations sont dans `motion.rs` et répondent toutes à un geste (déplier, ouvrir, survoler), sauf la flèche de réception, qui tourne pendant l'échange. Changer de mail n'est pas animé : la vitesse d'abord. Le réglage de Windows qui réduit les animations est suivi.
+- Les adresses proposées en écrivant viennent des mails déjà là (`Accounts::people`), sans carnet ni réseau.
+- Des bordures blanches ont été essayées et jugées trop fortes. Sous Windows 11, `native.rs` donne la même couleur au bord de la fenêtre.
 - Les pièges de zgx sont dans `REPRISE.md` d'`iptv-native`.
 - Dans zgx, `.tooltip` se met en dernier : un clic ajouté après va à l'info-bulle, et le bouton ne fait rien à la souris. `icon_button` prend donc son clic en paramètre. Essayer aussi à la souris, pas seulement au clavier.
 

@@ -1,17 +1,19 @@
 //! The folders, for all the accounts or for one, and the way to write.
+use super::shell::title_strip;
 use crate::{
     app::{App, Line, Link},
     clock,
     layout::MORE,
+    motion::{QUICK, follow, turning, unfold},
     ui::*,
     with,
 };
 use mail_data::{Place, Role};
-use std::rc::Rc;
+use std::{f32::consts::FRAC_PI_2, rc::Rc};
 use zgx::{compose::prelude::*, scene::Insets};
 
 /// Wide enough for an address under its folder.
-const WIDTH: f32 = 248.;
+const WIDTH: f32 = 252.;
 /// The room of the scrollbar, beside the folders.
 const BAR: f32 = 8.;
 /// The room of the arrow that unfolds a folder.
@@ -57,7 +59,20 @@ pub fn place_icon(place: Place) -> Icon {
 pub fn sidebar(app: &App) -> View {
     let app = app.clone();
     component(move |cx| {
-        let write = primary(Some(Icon::Write), "Nouveau mail").on_click(with!([app] move || app.write()));
+        // Seen all day: it stands back, and leaves the white to what is new.
+        let write = tinted(plain("Nouveau mail"), CARD, RAISED)
+            .h(34.)
+            .px(11.)
+            .gap(10.)
+            .shrink_0()
+            .rounded(8.)
+            .items_center()
+            .border_1()
+            .border_color(EDGE)
+            .child(icon_plain(Icon::Write, 15.))
+            .child(filling(text("Nouveau mail").text_size(13.).font_weight(500)))
+            .child(text("C").text_size(12.).text_color(FAINT))
+            .on_click(with!([app] move || app.write()));
         let places = column()
             .w_full()
             .gap(2.)
@@ -84,14 +99,14 @@ pub fn sidebar(app: &App) -> View {
             .shrink_0()
             .pl(10.)
             .pr(10. - BAR)
-            .pt(12.)
             .pb(12.)
             .gap(2.)
             .items_stretch()
             .bg(BACKGROUND)
             .border_edges(Insets { right: 1., ..Default::default() })
             .border_color(BORDER)
-            .child(write.mb(14.).mr(BAR))
+            .child(title_strip())
+            .child(column().w_full().mt(2.).mb(14.).pr(BAR).items_stretch().shrink_0().child(write))
             .child(places)
             .child(column().pr(BAR).gap(2.).items_stretch().child(settings).child(state(&app)))
     })
@@ -131,7 +146,10 @@ fn state(app: &App) -> View {
         .items_center()
         .child(filling(text_signal(words).text_size(12.).text_color(FAINT)))
         .child(icon_button(
-            icon(Icon::Refresh, 13., MUTED),
+            turning(
+                icon(Icon::Refresh, 13., MUTED),
+                with!([app] move || app.lines.iter().any(|line| line.exchanging.get())),
+            ),
             "Recevoir",
             "Recevoir les nouveaux mails (F5)",
             with!([app] move || app.exchange(true)),
@@ -171,10 +189,9 @@ fn more(app: &App) -> View {
         true => head.w_auto().ml(ARROW),
         false => head,
     };
-    let places = switch_or_none(
+    let places = unfold(
         with!([app] move || app.layout.more.get()),
-        with!([app] move |shown, _| {
-            shown.then(|| {
+        with!([app] move || {
                 let one = |place: Place| {
                     let link = with!([app] move |shown: bool, _: &mut Context| {
                         let open = with!([app] move || app.go(place, None));
@@ -184,10 +201,9 @@ fn more(app: &App) -> View {
                     wide(switch_or_none(shown, link))
                 };
                 column().pl(if app.several() { ARROW + 16. } else { 16. }).items_stretch().children(MORE.map(one))
-            })
         }),
     );
-    column().w_full().shrink_0().items_stretch().child(head).child(wide(places))
+    column().w_full().shrink_0().items_stretch().child(head).child(places)
 }
 
 /// The places of « Plus » opened lately.
@@ -232,22 +248,25 @@ fn whole(app: &App, place: Place) -> View {
         return all;
     }
     let unfolded = with!([app] move || app.layout.unfolded.with(|places| places.contains(&place)));
-    let arrow = switch(
-        unfolded.clone(),
-        with!([app] move |unfolded, _| {
-            let (symbol, verb) = if unfolded { (Icon::Down, "Replier") } else { (Icon::Closed, "Déplier") };
-            plain(format!("{verb} {}", place_name(place)))
-                .size(ARROW, 32.)
-                .items_center()
-                .justify_center()
-                .child(icon(symbol, 14., FAINT))
-                .on_click(with!([app] move || app.layout.fold_or_unfold(place)))
-        }),
-    );
-    let accounts = switch_or_none(
+    let arrow = component(with!([app, unfolded] move |cx| {
+        // Down when unfolded, to the right otherwise.
+        let down = with!([unfolded] move || if unfolded() { 0. } else { 1. });
+        let from = cx.runtime().untracked(&down);
+        let turn = follow(cx, from, QUICK, down);
+        plain(format!("Déplier ou replier {}", place_name(place)))
+            .size(ARROW, 32.)
+            .items_center()
+            .justify_center()
+            .expanded_when(unfolded)
+            .child(
+                icon(Icon::Down, 14., FAINT)
+                    .reactive_style(move || Styles::new().rotate(-FRAC_PI_2 * turn.get())),
+            )
+            .on_click(with!([app] move || app.layout.fold_or_unfold(place)))
+    }));
+    let accounts = unfold(
         unfolded,
-        with!([app] move |unfolded, _| {
-            unfolded.then(|| {
+        with!([app] move || {
                 let one = |line: &Rc<Line>| {
                     let number = line.number;
                     let shown = with!([app] move || is_there(&app, place, Some(number)));
@@ -256,15 +275,30 @@ fn whole(app: &App, place: Place) -> View {
                     });
                     wide(switch_or_none(shown, view))
                 };
-                column().w_full().pl(ARROW).gap(2.).items_stretch().children(app.lines.iter().map(one).collect::<Vec<_>>())
-            })
+                column().w_full().pl(ARROW).pt(2.).gap(2.).items_stretch().children(app.lines.iter().map(one).collect::<Vec<_>>())
         }),
     );
     column()
         .w_full()
         .items_stretch()
         .child(row().w_full().items_center().child(arrow.shrink_0()).child(filling(all)))
-        .child(wide(accounts))
+        .child(accounts)
+}
+
+/// Whose mail it is: its service, and a letter where two accounts share it.
+pub fn account_mark(line: &Line, size: f32) -> View {
+    let service = line.service.map(|service| service_mark(service, size));
+    row()
+        .gap(5.)
+        .shrink_0()
+        .items_center()
+        .when_some(service, |view, service| view.child(service))
+        .when(!line.alone, |view| view.child(mark(&line.mark, size + 3.)))
+}
+
+/// Beside its address, the service of an account is enough.
+pub fn symbol_of(line: &Line) -> View {
+    line.service.map_or_else(|| mark(&line.mark, 16.), |service| service_mark(service, 14.).mx(1.))
 }
 
 /// Opens a place, for all the accounts or for one.
@@ -290,7 +324,7 @@ fn link(app: &App, place: Place, line: Option<&Rc<Line>>) -> View {
         (count > 0).then(|| text(thousands(count)).text_size(12.).font_weight(500).text_color(MUTED))
     });
     let (label, symbol, size) = match line {
-        Some(line) => (line.owner.address.clone(), mark(&line.mark, 18.), 12.5),
+        Some(line) => (line.owner.address.clone(), symbol_of(line), 12.5),
         None => (place_name(place).to_owned(), icon_plain(place_icon(place), 16.), 13.),
     };
     let spoken = if line.is_some() { format!("{}, {label}", place_name(place)) } else { label.clone() };

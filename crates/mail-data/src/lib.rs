@@ -46,6 +46,13 @@ pub struct Person {
     pub address: String,
 }
 
+/// Who keeps a mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Service {
+    Google,
+    Microsoft,
+}
+
 /// A mail as a list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Summary {
@@ -236,6 +243,8 @@ pub trait Mailbox: Send + Sync {
     fn number(&self) -> u32;
     /// Whose mails these are.
     fn owner(&self) -> Person;
+    /// None for those of the tests.
+    fn service(&self) -> Option<Service>;
     /// The inbox is counted without the blocked mails.
     fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error>;
     /// The latest first.
