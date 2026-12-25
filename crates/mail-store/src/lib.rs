@@ -4,6 +4,7 @@
 mod account;
 pub mod agents;
 pub mod asks;
+pub mod commands;
 mod drafts;
 mod google;
 mod homes;

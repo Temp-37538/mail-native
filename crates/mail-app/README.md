@@ -22,15 +22,13 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 
 ## Les agents IA
 
-`Mail.exe agents` est un serveur MCP, sans fenêtre, que le programme de l'agent lance lui-même. Pour Claude Code, une seule fois, dans PowerShell (avec le vrai chemin de l'exe) :
+Un agent qui a un terminal, comme Claude Code, utilise les commandes de `Mail.exe` : `Mail.exe agents chercher "lampe"`, et `Mail.exe agents` pour les voir toutes. Un skill les lui apprend. `commands::install_skill` l'écrit dans `~/.claude/skills/mail-native`, `remove_skill` l'enlève, et la fenêtre le met à jour à son ouverture s'il est là.
 
-```
-claude mcp add --scope user mail "$env:USERPROFILE\Downloads\Mail.exe" agents
-```
+Pour les programmes sans terminal, les mêmes outils par MCP : `Mail.exe agents mcp`.
 
-Ensuite, demander à Claude Code : « Cherche dans mes mails quand arrive ma lampe. »
+Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 
-- Le code est dans `mail-store/src/agents.rs`. Himalaya répond (`himalaya mcp`, lancé pour une seule question) ; l'appli ajoute tous les comptes à la fois et la recherche dans tous les dossiers (`mail_search`, sur `himalaya pimdir search`).
+- Le code est dans `mail-store/src/agents.rs`, et `commands.rs` pour les commandes, qui passent par les mêmes contrôles. Himalaya répond (`himalaya mcp`, lancé pour une seule question) ; l'appli ajoute tous les comptes à la fois et la recherche dans tous les dossiers (`mail_search`, sur `himalaya pimdir search`).
 - Les droits sont dans `droits-agents.json` (`mail-store/src/rights.rs`), adresse par adresse : lire, pièces jointes, brouillons, ranger, envoyer. Les deux premiers sont permis au départ, les autres non. Relu à chaque demande ; un fichier abîmé interdit tout.
 - Les changements passent par `mail-store/src/asks.rs`. Un seul programme à la fois a les brouillons et les déplacements d'une boîte : celui qui a le verrou (`fenetre.verrou`). Fenêtre ouverte, l'agent dépose sa demande dans `demandes` et la fenêtre la fait ; fermée, il la fait lui-même et l'envoie au serveur. Les droits sont vérifiés des deux côtés, au moment de faire.
 - Himalaya est toujours lancé sans `--allow-write` ni `--allow-send`.

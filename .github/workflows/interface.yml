@@ -177,9 +177,24 @@ jobs:
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
             '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mail_search","arguments":{"query":"plans"}}}' \
             '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mail_send","arguments":{}}}' |
-            "out/Mail-$VERSION.exe" agents | tee agent.txt
+            "out/Mail-$VERSION.exe" agents mcp | tee agent.txt
           jq -se '(.[1].result.tools | length == 7) and (.[2].result.content[0].text | contains("Plans du salon"))
             and (.[3].result.isError and (.[3].result.content[0].text | contains("does not allow")))' agent.txt
+      # Les memes par les commandes, dans les deux terminaux de Claude Code.
+      - name: Check the commands in Git Bash
+        run: |
+          "out/Mail-$VERSION.exe" agents chercher plans > trouve.txt
+          cat trouve.txt
+          grep -q "Léa Fontanel" trouve.txt
+          if "out/Mail-$VERSION.exe" agents envoyer --a a@b.example --objet x --texte x > refus.txt; then exit 1; fi
+          grep -q "does not allow" refus.txt
+      - name: Check the commands in PowerShell
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $found = & "out/Mail-$env:VERSION.exe" agents chercher "plans" | Out-String
+          $found
+          if (-not $found.Contains("Léa Fontanel")) { exit 1 }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
