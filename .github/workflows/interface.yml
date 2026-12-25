@@ -272,7 +272,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Provisoire : filme les notifications sous Windows, avant et apres.
   # Telechargeable sans compte GitHub, toujours a la meme adresse :
   # /releases/download/maquette/Mail.exe, et pour l'essai de tout ensemble,
   # avant fusion, /releases/download/essai/Mail-essai.exe
