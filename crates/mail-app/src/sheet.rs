@@ -28,9 +28,9 @@ const PATIENCE: Duration = Duration::from_secs(8);
 
 /// Before the mail. Its own styles come after, and win.
 fn head(original: bool, remote: bool) -> String {
-    let (scheme, back, text, link, rule) = match original {
-        true => ("light", "#fff", "#111", "#0b57d0", "#ddd"),
-        false => ("dark", "#000", "#e8e8e8", "#8ab4f8", "#444"),
+    let (scheme, back, text, link, rule, thumb) = match original {
+        true => ("light", "#fff", "#111", "#0b57d0", "#ddd", "#bbb"),
+        false => ("dark", "#000", "#e8e8e8", "#8ab4f8", "#444", "#2a2a2a"),
     };
     // Around what a picture has of see-through: a black logo is made out. A
     // photo has none, nor the frame of a picture that is held back.
@@ -50,6 +50,12 @@ fn head(original: bool, remote: bool) -> String {
          body {{ margin: 0; padding: 20px; font: 15px/1.6 \"Segoe UI\", sans-serif; overflow-wrap: break-word }}\
          a {{ color: {link} }}\
          img {{ max-width: 100% }} {glow}\
+         ::-webkit-scrollbar {{ width: 10px !important; height: 10px !important; background: {back} !important }}\
+         ::-webkit-scrollbar-button {{ display: none !important }}\
+         ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner {{ background: {back} !important }}\
+         ::-webkit-scrollbar-thumb {{ background: {thumb} !important; border: 2px solid {back} !important;\
+         border-radius: 5px !important }}\
+         ::-webkit-scrollbar-thumb:hover {{ background-color: #7d7d7d !important }}\
          blockquote {{ margin: 0 0 0 8px; padding-left: 12px; border-left: 2px solid {rule} }}\
          </style></head><body>"
     )
@@ -322,7 +328,7 @@ impl Sheet {
             // It takes a moment: the settings may be closed already.
             if needed() {
                 if let Err(error) = &image {
-                    eprintln!("{error}");
+                    measure(&format!("pas d'image de la page : {error}\n"));
                 }
                 still.set(image.map_or(Still::Hidden, Still::Image));
                 aside.set(true);
@@ -365,12 +371,12 @@ impl Sheet {
             },
         );
         let still = still.w_full().h_full().pointer_events(false);
-        let aside = self.aside.clone();
-        let page = web_view(&self.web)
-            .w_full()
-            .h_full()
-            .reactive_style(move || Styles::new().opacity(if aside.get() { 0. } else { 1. }));
-        overlay().child(page).child(cover).child(still)
+        let (aside, web) = (self.aside.clone(), self.web.clone());
+        // Taken away, not faded: as long as it has a place, what is over it is
+        // drawn apart.
+        let page =
+            switch_or_none(move || aside.get(), move |aside, _| (!aside).then(|| web_view(&web).w_full().h_full()));
+        overlay().child(page.w_full().h_full()).child(cover).child(still)
     }
 
     /// Where the link under the pointer leads.
