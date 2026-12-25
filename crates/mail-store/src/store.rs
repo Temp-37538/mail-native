@@ -8,8 +8,10 @@ use crate::{
     moves::{self, Move, Moves},
     parts::{self, Parts},
     previews::{self, Previews},
+    told,
     tools::{self, Answer},
 };
+use chrono::{DateTime, Utc};
 use io_pimdir::{
     client::{
         PimdirError,
@@ -102,6 +104,8 @@ pub struct Store {
     account: RwLock<Account>,
     /// The person is giving the access again: nothing is exchanged meanwhile.
     renewing: AtomicBool,
+    /// An agent waits for the new mails.
+    wanted: AtomicBool,
     state: Mutex<State>,
     previews: Previews,
     /// One exchange at a time. Holds what the last one could not believe,
@@ -357,6 +361,7 @@ impl Store {
             home,
             account: RwLock::new(account),
             renewing: AtomicBool::new(false),
+            wanted: AtomicBool::new(false),
             state: Mutex::new(state),
             previews,
             exchange: Mutex::new(Vec::new()),
@@ -371,13 +376,20 @@ impl Store {
     /// The id of a mail that Himalaya names by its mailbox and its number.
     pub(crate) fn named(&self, mailbox: &str, number: &str) -> Result<MailId, Error> {
         let state = self.state()?;
+        let known = || state.folders.iter().map(|folder| &*folder.collection).collect::<Vec<_>>().join(", ");
         let short = |name: &str| name.rsplit('/').next().unwrap_or(name).to_lowercase();
         let find = |same: &dyn Fn(&str) -> bool| state.folders.iter().find(|folder| same(&folder.collection));
         let folder = find(&|name| name == mailbox).or_else(|| find(&|name| short(name) == mailbox.to_lowercase()));
-        let seq = number.trim().parse().map_err(|_| Error::Missing)?;
-        let local = id(seq, &folder.ok_or(Error::Missing)?.collection);
-        state.find(&local)?;
+        let folder = folder.ok_or_else(|| Error::Refused(told::no_folder(mailbox, &known())))?;
+        let missing = || Error::Refused(told::no_mail(mailbox, number));
+        let local = id(number.trim().parse().map_err(|_| missing())?, &folder.collection);
+        state.find(&local).map_err(|_| missing())?;
         Ok(self.id(&local))
+    }
+
+    /// Has the window receive the new mails now, see [`Mailbox::is_wanted`].
+    pub(crate) fn want(&self) {
+        self.wanted.store(true, Ordering::Relaxed);
     }
 
     /// Puts what an agent wrote among the drafts.
@@ -975,7 +987,24 @@ impl Mailbox for Store {
         }
     }
 
+    fn is_wanted(&self) -> bool {
+        self.wanted.swap(false, Ordering::Relaxed)
+    }
+
     fn exchange(&self, whole: bool) -> Result<Exchange, Error> {
+        let began = Utc::now();
+        let outcome = self.exchange_since(began, whole);
+        if let Err(error) = &outcome
+            && whole
+        {
+            agents::mark_failed(&self.home, began, &error.to_string());
+        }
+        outcome
+    }
+}
+
+impl Store {
+    fn exchange_since(&self, began: DateTime<Utc>, whole: bool) -> Result<Exchange, Error> {
         if self.renewing.load(Ordering::Relaxed) {
             return Err(Error::Offline);
         }
@@ -1005,7 +1034,7 @@ impl Mailbox for Store {
         self.home.log("reste", &held.join("\n"));
         exchange.held = held.len() + refused_moves;
         if whole && matches!(answer.code, 0 | 3) {
-            agents::mark_received(&self.home);
+            agents::mark_received(&self.home, began);
             let left = self.state()?.settle_moves()?;
             // A folder just emptied is believed at the next exchange.
             if doubts.is_empty() {

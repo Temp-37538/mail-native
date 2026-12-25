@@ -41,6 +41,8 @@ const READ_AFTER: Duration = Duration::from_millis(600);
 const TELL_AFTER: Duration = Duration::from_millis(1500);
 /// How often new mails are asked for.
 const ASK_EVERY: Duration = Duration::from_secs(60);
+/// How often agents that ask for them too are looked for.
+const HEAR_EVERY: Duration = Duration::from_secs(1);
 /// Why Microsoft takes no mail from here, for a recent account mostly.
 const BLOCKED: &str =
     "Microsoft n'autorise pas cette boîte à envoyer depuis une autre appli que la sienne. Envoie depuis outlook.com.";
@@ -416,6 +418,17 @@ impl App {
             while !app.closed.get() {
                 app.exchange(true);
                 zgx::timer::sleep(ASK_EVERY).await;
+            }
+        });
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            while !app.closed.get() {
+                for line in &app.lines {
+                    if app.accounts.of(line.number).is_ok_and(|mailbox| mailbox.is_wanted()) {
+                        app.exchange_of(line, true);
+                    }
+                }
+                zgx::timer::sleep(HEAR_EVERY).await;
             }
         });
     }

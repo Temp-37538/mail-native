@@ -17,6 +17,7 @@ mod pending;
 mod previews;
 pub mod rights;
 mod store;
+mod told;
 mod tools;
 pub mod vault;
 

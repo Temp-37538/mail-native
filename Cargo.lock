@@ -1986,6 +1986,7 @@ version = "0.1.0"
 name = "mail-store"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "coffre",
  "io-pimdir",
  "jiff",

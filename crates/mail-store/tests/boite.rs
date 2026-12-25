@@ -11,6 +11,7 @@ use mail_data::{Accounts, Change, Draft, Error, Mailbox, Place, Query, Role, Sum
 use mail_store::{
     Account, Home, Homes, Right, Rights, Store, Tools,
     asks::{self, Ask, Named, Sorting, Written},
+    commands,
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,8 +19,10 @@ use std::{
     fs,
     path::PathBuf,
     process::Command,
-    sync::atomic::AtomicBool,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{sleep, spawn},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -681,7 +684,7 @@ fn agents_change_only_what_is_allowed() {
     let count = || (list(Place::Folder(Role::Drafts)).len(), list(Place::Starred).len());
     let before = count();
     for ask in asks("Interdit") {
-        assert!(asks::ask(&home, &account, ask).unwrap_err().contains("does not allow"));
+        assert!(asks::ask(&home, &account, ask).unwrap_err().contains("ne permet pas"));
     }
     assert_eq!(count(), before);
     for right in [Right::Draft, Right::Sort, Right::Send] {
@@ -692,8 +695,6 @@ fn agents_change_only_what_is_allowed() {
     }
     assert_eq!(count(), (before.0 + 1, before.1 + 1));
 
-    // It deletes the draft it wrote, not the one the person did.
-    let kept = store.save_draft(None, Draft { subject: "À moi".into(), ..Draft::default() }).unwrap();
     let homes = Homes { data: home.data.clone(), tools: home.tools.clone() };
     homes.write_agents().unwrap();
     let call = |name: &str, arguments: Value| {
@@ -705,10 +706,36 @@ fn agents_change_only_what_is_allowed() {
         let text = answer["result"]["content"][0]["text"].as_str().unwrap();
         serde_json::from_str::<Value>(text).unwrap_or_else(|_| text.into())
     };
+
+    // What does not exist is told in a sentence.
+    for (name, arguments, told) in [
+        ("envelope_list", json!({"mailbox": "Rien"}), "Le dossier « Rien » n'existe pas. Les dossiers : "),
+        ("envelope_list", json!({"page": 0}), "la première est la page 1"),
+        ("message_read", json!({"mailbox": mailbox, "message-id": "999999"}), "Aucun mail « 999999 » dans le dossier"),
+        ("attachment_list", json!({"mailbox": mailbox, "message-id": "999999"}), "Aucun mail « 999999 »"),
+        ("mail_search", json!({"query": "date:zz"}), "« zz » n'est pas une date"),
+        ("mail_search", json!({"query": " "}), "Il manque ce qu'il faut chercher"),
+        ("mail_search", json!({"query": "a", "account": "x@y.example"}), "Aucun compte n'a cette adresse"),
+        ("mail_sort", json!({"mailbox": "Rien", "message-id": seq, "action": "read"}), "Le dossier « Rien » n'existe"),
+        ("mail_sort", json!({"mailbox": mailbox, "message-id": "0", "action": "read"}), "Aucun mail « 0 »"),
+    ] {
+        let answer = call(name, arguments);
+        assert!(answer.as_str().is_some_and(|text| text.contains(told)), "{name} : {answer}");
+    }
+    let to = home.data.to_string_lossy();
+    for (to, told) in [(&*to, "Ce mail n'a pas de pièce"), ("nulle-part", "Le répertoire nulle-part n'existe pas.")] {
+        let words = ["telecharger", "--dossier", mailbox, "--id", seq, "--piece", "99", "--vers", to];
+        let mut output = Vec::new();
+        assert!(!commands::run(&homes, &words.map(str::to_owned), &mut output).unwrap());
+        assert!(String::from_utf8_lossy(&output).starts_with(told), "{}", String::from_utf8_lossy(&output));
+    }
+
+    // It deletes the draft it wrote, not the one the person did.
+    let kept = store.save_draft(None, Draft { subject: "À moi".into(), ..Draft::default() }).unwrap();
     let drafts = call("draft_list", json!({}))["accounts"][0]["drafts"].clone();
     assert_eq!((drafts.as_array().unwrap().len(), &drafts[0]["subject"]), (1, &json!("Permis fenêtre ouverte")));
     let delete = |id: &str| asks::ask(&home, &account, Ask::Discard { draft: id.into() });
-    assert!(delete(&kept).unwrap_err().contains("No draft of yours"));
+    assert!(delete(&kept).unwrap_err().contains("Aucun brouillon d'agent"));
     delete(drafts[0]["id"].as_str().unwrap()).unwrap();
     assert_eq!(list(Place::Folder(Role::Drafts)).iter().map(|draft| &*draft.subject).collect::<Vec<_>>(), ["À moi"]);
 
@@ -740,21 +767,42 @@ fn agents_change_only_what_is_allowed() {
     assert!(asks::ask(&home, &account, back).unwrap().contains("INBOX"));
     store.exchange(true).unwrap();
 
+    // An agent that expects a mail has the window receive it at once.
+    let goes_on = AtomicBool::new(true);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while goes_on.load(Ordering::Relaxed) {
+                if store.is_wanted() {
+                    store.exchange(true).expect("exchanged");
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        let began = SystemTime::now();
+        let received = call("mail_receive", json!({}));
+        goes_on.store(false, Ordering::Relaxed);
+        assert!(received.as_str().unwrap().contains("mails relevés à"), "{received}");
+        assert!(fs::metadata(home.data.join("recu.txt")).unwrap().modified().unwrap() >= began);
+    });
+
     // The window closed.
     drop(store);
-    // It then receives by itself, once the last reception is old. Not while
-    // something waits: the move above was taken by the server.
+    // It then receives by itself, once the last reception is old, and answers
+    // meanwhile. Not while something waits: the move above was taken by the
+    // server.
     fs::remove_file(home.data.join("recu.txt")).unwrap();
     let base = rusqlite::Connection::open(home.data.join("mails").join("pimdir.db")).unwrap();
     base.execute("UPDATE sources SET covered_at = '2020-01-01T00:00:00.000Z' WHERE covered_at IS NOT NULL", [])
         .unwrap();
     drop(base);
     call("mail_search", json!({"query": "bonjour"}));
-    assert!(home.data.join("recu.txt").exists(), "l'agent reçoit quand la fenêtre ne le fait pas");
+    assert!(home.data.join("reception.txt").exists(), "l'agent reçoit quand la fenêtre ne le fait pas");
+    assert!(call("mail_receive", json!({})).as_str().unwrap().contains("mails relevés à"));
+    assert!(home.data.join("recu.txt").exists());
     asks::ask(&home, &account, star(Sorting::Unstar)).unwrap();
-    assert_eq!(asks::ask(&home, &account, Ask::Send(written("Permis fenêtre fermée"))).unwrap(), "The mail was sent.");
+    assert_eq!(asks::ask(&home, &account, Ask::Send(written("Permis fenêtre fermée"))).unwrap(), "Le mail est envoyé.");
     allow(Right::Send, false);
-    assert!(asks::ask(&home, &account, Ask::Send(written("Interdit"))).unwrap_err().contains("does not allow"));
+    assert!(asks::ask(&home, &account, Ask::Send(written("Interdit"))).unwrap_err().contains("ne permet pas"));
     let trial = Trial { store: Store::open(home.clone(), account).unwrap(), home };
     trial.wait_for(Role::Inbox, "Permis fenêtre ouverte");
     trial.wait_for(Role::Inbox, "Permis fenêtre fermée");

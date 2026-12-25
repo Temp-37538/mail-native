@@ -1,7 +1,7 @@
 //! The same as [`crate::agents`] by the command line, for an agent that has a
 //! terminal, and the skill that teaches it. What the person allows is looked
 //! at in the same place.
-use crate::{Homes, Right, agents, pending::Pending, tools};
+use crate::{Homes, Right, agents, pending::Pending, told, tools};
 use mail_data::Error;
 use serde_json::{Map, Value, json};
 use std::{
@@ -16,6 +16,7 @@ Les mails du PC, pour un agent IA. Ce que la personne n'a pas permis (Réglages,
 
   comptes                                  les adresses, et ce qui est permis pour chacune
   chercher <requête> [--limite <n>]        dans tous les dossiers, de toutes les adresses
+  relever                                  va chercher les nouveaux mails tout de suite, et les attend
   dossiers                                 les dossiers d'une adresse
   lister [--dossier <d>] [--page <n>]      les mails d'un dossier, la réception sinon
   lire --dossier <d> --id <id>             un mail
@@ -27,7 +28,7 @@ Les mails du PC, pour un agent IA. Ce que la personne n'a pas permis (Réglages,
   envoyer --a <adresses> --objet <texte> --texte-fichier <fichier>
   ranger <action> --dossier <d> --id <id>  lu, non-lu, suivre, ne-plus-suivre, archiver, corbeille, reception
 
-Partout : --compte <adresse>, nécessaire s'il y en a plusieurs, sauf pour comptes, chercher et brouillons.
+Partout : --compte <adresse>, nécessaire s'il y en a plusieurs, sauf pour comptes, chercher, relever et brouillons.
 Un mail marqué « pending » vient d'être changé : il est montré où il va, le serveur l'apprend bientôt.
 Pour brouillon et envoyer : --texte <texte> à la place du fichier (en UTF-8) ; --reponse-dossier <d> et
 --reponse-id <id> pour répondre à un mail.";
@@ -90,6 +91,7 @@ fn answer(homes: &Homes, name: &str, words: &[String]) -> Result<(String, bool),
     let (tool, known): (_, &[&str]) = match name {
         "comptes" => ("account_list", &[]),
         "chercher" => ("mail_search", &["limite"]),
+        "relever" => ("mail_receive", &[]),
         "dossiers" => ("mailbox_list", &[]),
         "lister" => ("envelope_list", &["dossier", "page"]),
         "lire" => ("message_read", &MAIL),
@@ -132,7 +134,7 @@ fn answer(homes: &Homes, name: &str, words: &[String]) -> Result<(String, bool),
             give("to", options.take("a")?.into());
             give("subject", options.take("objet")?.into());
             let text = match options.named.remove("texte-fichier") {
-                Some(file) => fs::read_to_string(&file).map_err(|error| format!("{file} : {error}"))?,
+                Some(file) => fs::read_to_string(&file).map_err(|error| unread(&file, &error))?,
                 None => options.take("texte")?,
             };
             give("body", text.trim_start_matches('\u{feff}').into());
@@ -168,10 +170,22 @@ fn answer(homes: &Homes, name: &str, words: &[String]) -> Result<(String, bool),
     Ok((texts.join("\n\n"), outcome["isError"] != true))
 }
 
+fn unread(file: &str, error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::NotFound => format!("Le fichier {file} n'existe pas."),
+        io::ErrorKind::InvalidData => format!("Le fichier {file} n'est pas un texte en UTF-8."),
+        _ => format!("Le fichier {file} ne se lit pas : {error}"),
+    }
+}
+
 /// Himalaya writes the file itself, beside those of the same name.
 fn download(homes: &Homes, arguments: &Map<String, Value>, part: &str, to: &str) -> Result<(String, bool), String> {
     let mut arguments = Value::Object(arguments.clone());
     let (home, account) = agents::only(homes, &arguments, Right::Files)?;
+    if !Path::new(to).is_dir() {
+        return Err(format!("Le répertoire {to} n'existe pas."));
+    }
+    let asked = arguments.clone();
     if let Some(pending) = Pending::open(&home) {
         agents::place(&pending, &mut arguments);
     }
@@ -179,7 +193,13 @@ fn download(homes: &Homes, arguments: &Map<String, Value>, part: &str, to: &str)
     let mut command = tools::command(&homes.tools.himalaya, &homes.agents_config(), &["attachment", "download"]);
     command.args(["-a", &account.address, "-m", text("mailbox"), "-d", to, "--json", "--", text("message-id"), part]);
     let answer = tools::Answer::new(&command.output().map_err(|error| error.to_string())?);
-    Ok((answer.json.to_string(), answer.code == 0))
+    match answer.code {
+        0 => Ok((answer.json.to_string(), true)),
+        _ if told::is_no_file(&answer.json) => {
+            Err(told::no_file(part, &agents::files(homes, &account.address, &arguments)))
+        }
+        _ => Err(told::refused(&answer.json, &asked)),
+    }
 }
 
 /// Where Claude Code looks for the skills of the person.
@@ -251,7 +271,9 @@ Dans PowerShell, écrire d'abord `[Console]::OutputEncoding = [Text.Encoding]::U
 
 `ranger` dit dans quel dossier est le mail ensuite. `lister` et `chercher` l'y montrent aussitôt, avec `"pending": true` tant que le serveur ne le sait pas : c'est fait, ne pas recommencer.
 
-La fin de la réponse dit de quand date la dernière réception. Si de nouveaux mails arrivent et que l'utilisateur attend un mail récent, redemander un peu plus tard.
+La fin de la réponse donne l'heure de la dernière relève. Un mail arrivé depuis n'y est pas : si l'utilisateur attend un mail récent, lancer `relever`, puis chercher à nouveau. Ne pas dire qu'un mail n'est pas arrivé sans l'avoir fait.
+
+Si elle dit que la recherche est incomplète, `lister` montre déjà les mails qui y manquent.
 
 Une requête : des mots, tous exigés ; `"une phrase"` ; `debut*` ; `from:`, `to:`, `subject:`, `is:unread`, `has:attachment`, `date:2026-01..2026-03`, `or`, `not`. Si elle commence par un tiret, mettre `--` devant.
 

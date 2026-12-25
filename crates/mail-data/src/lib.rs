@@ -282,6 +282,11 @@ pub trait Mailbox: Send + Sync {
     /// Takes the mail to send, which was the draft `id`. It leaves at the
     /// next exchange, even after a restart.
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error>;
+    /// Whether an agent asked for the new mails since the last time this was
+    /// asked. Answers at once.
+    fn is_wanted(&self) -> bool {
+        false
+    }
     /// Sends what waits, and with `whole` brings the rest up to date. Long:
     /// on a thread of its own, while the other calls go on.
     fn exchange(&self, whole: bool) -> Result<Exchange, Error>;

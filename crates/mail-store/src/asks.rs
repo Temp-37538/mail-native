@@ -4,7 +4,8 @@
 //! time, which holds its lock. With the window open, the server of the agents
 //! leaves its asks in a folder and the window does them; otherwise it does them
 //! itself. Either way [`Store::grant`] looks at the rights first.
-use crate::{Account, Home, Right, Rights, Store};
+use crate::{Account, Home, Right, Rights, Store, agents, told};
+use chrono::Utc;
 use mail_data::{Change, Draft, Error, Mailbox, Role};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,6 +21,8 @@ const FOLDER: &str = "demandes";
 const EVERY: Duration = Duration::from_millis(400);
 /// How long an agent waits for the window.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How long it waits for the mails that the window receives.
+const RECEPTION: Duration = Duration::from_secs(90);
 /// An ask older than this was given up: doing it now would surprise.
 const OLD: Duration = Duration::from_secs(60);
 
@@ -65,6 +68,8 @@ pub enum Ask {
         mail: Named,
         action: Sorting,
     },
+    /// Asks the server for the new mails now.
+    Receive,
 }
 
 impl Ask {
@@ -73,6 +78,7 @@ impl Ask {
             Self::Draft(_) | Self::Discard { .. } => Right::Draft,
             Self::Send(_) => Right::Send,
             Self::Sort { .. } => Right::Sort,
+            Self::Receive => Right::Read,
         }
     }
 
@@ -110,21 +116,26 @@ impl Store {
             Ask::Draft(written) => {
                 let id = self.save_of_agent(draft(written)?)?;
                 Ok(format!(
-                    "Saved as {id} in the drafts of the Mail window. Nothing was sent: the user sends it or not."
+                    "Enregistré sous {id} dans les brouillons de la fenêtre Mail. Rien n'est parti : c'est \
+                     l'utilisateur qui l'enverra, ou pas."
                 ))
             }
             Ask::Discard { draft } => match self.drop_of_agent(&draft) {
-                Ok(()) => Ok("The draft is deleted.".into()),
+                Ok(()) => Ok("Le brouillon est supprimé.".into()),
                 Err(Error::Missing) => Err(Error::Refused(
-                    "No draft of yours has this id. One that the user wrote, corrected or sent is theirs: only they \
-                     can delete it."
+                    "Aucun brouillon d'agent n'a cet id. Ceux que l'utilisateur a écrits, corrigés ou envoyés sont à \
+                     lui : lui seul peut les supprimer."
                         .into(),
                 )),
                 Err(error) => Err(error),
             },
             Ask::Send(written) => {
                 self.send(None, draft(written)?)?;
-                Ok("The mail is leaving.".into())
+                Ok("Le mail part.".into())
+            }
+            Ask::Receive => {
+                self.want();
+                Ok(String::new())
             }
             Ask::Sort { mail, action } => {
                 let change = match action {
@@ -138,7 +149,7 @@ impl Store {
                 };
                 let before = self.change(&self.named(&mail.mailbox, &mail.message_id)?.local, change)?;
                 let folder = before.now.local.split_once('@').map_or("", |(_, folder)| folder);
-                Ok(format!("Done. The mail is in the mailbox `{folder}`."))
+                Ok(format!("C'est fait. Le mail est dans le dossier « {folder} »."))
             }
         }
     }
@@ -146,8 +157,8 @@ impl Store {
 
 pub fn refusal(right: Right, address: &str) -> String {
     format!(
-        "The user does not allow this for {address}. Only they can, in the Mail window: Réglages, IA, « {} ». Tell \
-         them, and do not look for another way.",
+        "L'utilisateur ne permet pas ça pour {address}. Lui seul le peut, dans la fenêtre Mail : Réglages, IA, « {} ». \
+         Dis-le-lui, sans chercher un autre moyen.",
         right.name()
     )
 }
@@ -183,7 +194,8 @@ fn answer_all(store: &Store) {
             continue;
         }
         let ask = fs::read(&taken).ok().and_then(|bytes| serde_json::from_slice::<Ask>(&bytes).ok());
-        let answer = ask.map_or_else(|| Err("Unreadable.".into()), |ask| store.grant(ask).map_err(|e| e.to_string()));
+        let answer =
+            ask.map_or_else(|| Err("Demande illisible.".into()), |ask| store.grant(ask).map_err(|e| e.to_string()));
         let partial = asked.with_extension("partiel");
         let written = serde_json::to_vec(&answer).map(|bytes| fs::write(&partial, bytes));
         if matches!(written, Ok(Ok(()))) {
@@ -195,11 +207,12 @@ fn answer_all(store: &Store) {
 
 /// Has it done, by the window or here. Answers the agent.
 pub fn ask(home: &Home, account: &Account, ask: Ask) -> Result<String, String> {
-    let told = |error: std::io::Error| format!("This computer refuses: {error}");
+    let told = |error: std::io::Error| format!("Ce PC refuse : {error}");
     if let Some(store) = Store::open_alone(home.clone(), account.clone()).map_err(|error| error.to_string())? {
         return alone(&store, ask);
     }
     fs::create_dir_all(folder(home)).map_err(told)?;
+    let began = Utc::now();
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
     let asked = folder(home).join(format!("{}-{}.json", std::process::id(), now.as_nanos()));
     let answered = asked.with_extension("reponse");
@@ -211,13 +224,17 @@ pub fn ask(home: &Home, account: &Account, ask: Ask) -> Result<String, String> {
         if let Ok(bytes) = fs::read(&answered) {
             let _ = fs::remove_file(&answered);
             let answer = serde_json::from_slice::<Result<String, String>>(&bytes);
-            return answer.map_err(|error| error.to_string())?.map(|done| {
+            let answer = answer.map_err(|error| error.to_string())?;
+            if matches!((&ask, &answer), (Ask::Receive, Ok(_))) {
+                return received(home, began);
+            }
+            return answer.map(|done| {
                 if ask.is_local() {
                     return done;
                 }
                 let sending = matches!(ask, Ask::Send(_));
-                let then = "The mail server learns it within a minute.";
-                let failure = " The Mail window tells the user if the mail is refused.";
+                let then = "Le serveur le saura dans la minute.";
+                let failure = " S'il le refuse, la fenêtre Mail le dira à l'utilisateur.";
                 format!("{done} {then}{}", if sending { failure } else { "" })
             });
         }
@@ -229,30 +246,54 @@ pub fn ask(home: &Home, account: &Account, ask: Ask) -> Result<String, String> {
         }
         if start.elapsed() > PATIENCE {
             return Err(match fs::remove_file(&asked) {
-                Ok(()) => "The Mail window does not answer. Nothing was done.".into(),
-                Err(_) => "The Mail window took it but has not answered: look before asking again.".into(),
+                Ok(()) => "La fenêtre Mail ne répond pas. Rien n'a été fait.".into(),
+                Err(_) => {
+                    "La fenêtre Mail a pris la demande sans répondre : regarde ce qu'il en est avant de redemander."
+                        .into()
+                }
             });
         }
         sleep(EVERY / 4);
     }
 }
 
+/// Waits for the window to receive all that was there `since` then.
+fn received(home: &Home, since: chrono::DateTime<Utc>) -> Result<String, String> {
+    let start = Instant::now();
+    while start.elapsed() < RECEPTION {
+        if let Some(outcome) = agents::outcome(home, since) {
+            return outcome.map(done);
+        }
+        sleep(EVERY / 4);
+    }
+    Err("La relève n'est pas finie : il y a beaucoup de mails à recevoir. Ils arrivent, redemande dans un moment."
+        .into())
+}
+
+fn done(began: chrono::DateTime<Utc>) -> String {
+    format!("mails relevés {}.", told::when(began))
+}
+
 /// With the window closed: nobody else would tell the server.
 fn alone(store: &Store, ask: Ask) -> Result<String, String> {
+    let (receiving, began) = (matches!(ask, Ask::Receive), Utc::now());
     let (sending, local) = (matches!(ask, Ask::Send(_)), ask.is_local());
     let done = store.grant(ask).map_err(|error| error.to_string())?;
     if local {
         return Ok(done);
     }
+    if receiving {
+        return store.exchange(true).map(|_| self::done(began)).map_err(|error| error.to_string());
+    }
     Ok(match store.exchange(!sending) {
         Ok(exchange) if sending && !exchange.refused.is_empty() => {
-            return Err("The mail server refused the mail. It is in the drafts of the Mail window.".into());
+            return Err("Le serveur a refusé le mail. Il est dans les brouillons de la fenêtre Mail.".into());
         }
-        Ok(exchange) if sending && exchange.waiting == 0 => "The mail was sent.".into(),
+        Ok(exchange) if sending && exchange.waiting == 0 => "Le mail est envoyé.".into(),
         Ok(exchange) if !sending && exchange.held == 0 => done,
         Ok(_) | Err(_) => format!(
-            "{done} But the mail server did not take it yet: it waits, and will be tried again when the user opens the \
-             Mail window."
+            "{done} Mais le serveur ne l'a pas encore pris : il attend, et repartira quand l'utilisateur ouvrira la \
+             fenêtre Mail."
         ),
     })
 }
