@@ -28,7 +28,7 @@ Tout est dans `%LOCALAPPDATA%\mail-native` : `outils`, le stockage, `brouillons.
 
 ## Les mails mis en page
 
-- Un mail avec du HTML s'affiche dans WebView2, une seule page réutilisée (`sheet.rs`). Un mail en texte simple reste dessiné par zgx. Sans WebView2, le texte s'affiche.
+- Un mail avec du HTML s'affiche dans WebView2, une seule page réutilisée (`sheet.rs`). Un mail en texte simple reste dessiné par zgx. Sans WebView2, ou sur un PC sans carte graphique (zgx n'y montre pas WebView2, sauf avec `ZGX_RENDERER=gpu`), le texte s'affiche au bout de 8 secondes.
 - Deux barrières. Le nettoyage (`mail-store/src/page.rs`) retire programmes, formulaires, cadres et images espionnes d'un pixel. Le verrou (`sheet::lock`), donné avec la page, interdit au moteur tout programme et tout appel. zgx n'a pas de réglage pour couper JavaScript : c'est ce verrou qui le coupe. `cargo run -p mail-app --example verrou` l'essaie seul, sur un mail piégé.
 - Les images d'internet sont bloquées. Décision du propriétaire : un bouton « Afficher les images ? » en haut, à chaque mail, et rien n'est retenu. Celles qui sont dans le mail s'affichent toujours.
 - Un lien s'ouvre dans le navigateur. Si son texte est l'adresse d'un autre site, une confirmation montre où il mène.
