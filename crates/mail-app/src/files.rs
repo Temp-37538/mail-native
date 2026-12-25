@@ -188,6 +188,31 @@ mod tests {
         assert!(is_light(b"\x89PNG"));
     }
 
+    /// A white image, as any program writes them.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        use std::io::Write;
+        let mut lines = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        let line = [vec![0], vec![255; width as usize]].concat();
+        (0..height).for_each(|_| lines.write_all(&line).unwrap());
+        let header = [&width.to_be_bytes()[..], &height.to_be_bytes(), &[8, 0, 0, 0, 0]].concat();
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (kind, bytes) in [(b"IHDR", header), (b"IDAT", lines.finish().unwrap()), (b"IEND", Vec::new())] {
+            let named = [&kind[..], &bytes].concat();
+            let mut sum = flate2::Crc::new();
+            sum.update(&named);
+            png.extend([&(bytes.len() as u32).to_be_bytes()[..], &named, &sum.sum().to_be_bytes()].concat());
+        }
+        png
+    }
+
+    #[test]
+    fn an_image_too_large_is_refused_and_not_drawn() {
+        use zgx_gpu::assets::decode_image;
+        assert!(decode_image(&png(4000, 3000)).is_ok(), "une photo de téléphone");
+        assert!(decode_image(&png(9000, 2)).is_err() && decode_image(&png(2, 9000)).is_err());
+        assert!(decode_image(&png(6000, 6000)).is_err(), "plus de 64 Mo une fois ouverte");
+    }
+
     #[test]
     fn a_file_is_saved_whole() {
         let path = std::env::temp_dir().join(format!("mail-app-{}.txt", std::process::id()));

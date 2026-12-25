@@ -278,3 +278,30 @@ impl PartialEq for Seen {
         Arc::ptr_eq(&self.1, &other.1)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trial::Trial;
+
+    #[test]
+    fn the_site_of_a_link_shows_by_itself() {
+        let here = Trial::new();
+        let words = |view: View| here.laid_out(560., view);
+        let target = Target::Lying("https://un-nom@www.boutique.example/panier?page=2".into());
+        let texts = words(destination(&target));
+        assert_eq!(texts[0].0, "www.boutique.example");
+        assert!(texts[0].1.width > 60. && texts[1].1.x > texts[0].1.x + texts[0].1.width, "{texts:?}");
+
+        // The end of a site says whose it is, however long the rest.
+        let long = format!("https://{}boutique.example/{}", "un.".repeat(40), "a".repeat(3000));
+        let texts = words(destination(&Target::Site(long)));
+        assert!(texts[0].0.starts_with('…') && texts[0].0.ends_with(".boutique.example"), "{}", texts[0].0);
+        assert!(texts[1].0.chars().count() <= LONGEST_ADDRESS + 1);
+        assert!(texts[0].1.x + texts[0].1.width <= 560., "{:?}", texts[0].1);
+
+        here.app.doubt.set(Some("https://un-nom@www.boutique.example/panier".into()));
+        let texts = words(doubt(&here.app));
+        assert!(texts.iter().any(|(text, _)| text == "www.boutique.example"), "{texts:?}");
+    }
+}

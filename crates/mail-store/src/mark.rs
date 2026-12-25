@@ -62,3 +62,24 @@ fn mark(path: &Path) -> io::Result<()> {
 fn mark(_: &Path) -> io::Result<()> {
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_knows_where_a_file_comes_from() {
+        let path = std::env::temp_dir().join(format!("mail-marque-{}.pdf", std::process::id()));
+        let zone = format!("{}:Zone.Identifier", path.display());
+        save(&path, b"%PDF").unwrap();
+        assert!(fs::read_to_string(&zone).unwrap().contains("ZoneId=3"));
+        // One that another program wrote.
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"%PDF").unwrap();
+        assert!(fs::read_to_string(&zone).is_err());
+        or_remove(&path).unwrap();
+        assert!(fs::read_to_string(&zone).unwrap().contains("ZoneId=3"));
+        assert_eq!(fs::read(&path).unwrap(), b"%PDF");
+        fs::remove_file(path).unwrap();
+    }
+}

@@ -12,6 +12,8 @@ macro_rules! with {
 #[allow(dead_code, unused_imports)]
 #[path = "../src/sheet.rs"]
 mod sheet;
+#[path = "../src/tasks.rs"]
+mod tasks;
 
 use mail_data::Page;
 use sheet::Sheet;
@@ -71,7 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }));
     let window = WindowOptions { title: "Verrou".into(), width: 900., height: 600., ..Default::default() };
     Application::new().window(window).run(move |cx| {
-        let (runtime, tasks) = (cx.ui.runtime.clone(), cx.tasks.clone());
+        let (runtime, tasks) = (cx.ui.runtime.clone(), tasks::Tasks::from(&cx.tasks));
         let sheet = std::rc::Rc::new(Sheet::new(&runtime, &tasks));
         let open = SchemeHandler::new(
             "ouvert",

@@ -325,6 +325,76 @@ fn failure(reason: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Tools, tools::Answer};
+    use std::path::PathBuf;
+
+    fn home(name: &str) -> Home {
+        let none = PathBuf::new;
+        let tools = Tools { neverest: none(), himalaya: none(), ortie: none(), microsoft: none(), vault: Vec::new() };
+        let data = std::env::temp_dir().join(format!("mail-{name}-{}", std::process::id()));
+        fs::create_dir_all(data.join("mails/objets")).unwrap();
+        Home { data, tools, number: 900_000 + std::process::id() }
+    }
+
+    fn outlook() -> Account {
+        Account { address: "moi@boite.example".into(), access: Access::Outlook, blocked: false }
+    }
+
+    #[test]
+    fn an_account_not_taken_off_whole_is_still_there() {
+        let home = home("retrait");
+        outlook().save(&home).unwrap();
+        let of_it = ["mails/pimdir.db", crate::drafts::FILE, "journal-envoi.txt"].map(|name| home.data.join(name));
+        of_it.iter().for_each(|file| fs::write(file, "x").unwrap());
+        // Something keeps one of its files.
+        let held = home.data.join("journal-acces.txt");
+        fs::create_dir(&held).unwrap();
+        assert!(Account::remove_files(&home).is_err());
+        assert_eq!(Account::saved(&home), Some(outlook()), "la personne peut recommencer");
+
+        fs::remove_dir(held).unwrap();
+        Account::remove_files(&home).unwrap();
+        assert_eq!(fs::read_dir(&home.data).unwrap().count(), 0);
+        fs::remove_dir_all(home.data).unwrap();
+    }
+
+    #[test]
+    fn a_new_account_finds_nothing_of_the_one_before() {
+        let home = home("reste");
+        let left = [home.data.join("mails/pimdir.db"), home.data.join(crate::drafts::FILE)];
+        let leave = || left.iter().for_each(|file| fs::write(file, "x").unwrap());
+        let there = || left.iter().filter(|file| file.exists()).count();
+        leave();
+        let mut found = None;
+        let refused = with_access(&home, || {
+            found = Some(there());
+            Err(Error::SignIn)
+        });
+        assert_eq!((refused, found), (Err(Error::SignIn), Some(0)));
+
+        // The same account again keeps its mails.
+        fs::create_dir_all(home.store()).unwrap();
+        leave();
+        outlook().save(&home).unwrap();
+        with_access(&home, || Ok(outlook())).unwrap();
+        assert_eq!(there(), 2);
+        fs::remove_dir_all(home.data).unwrap();
+    }
+
+    #[test]
+    fn only_a_refused_sending_says_that_an_address_may_not_send() {
+        let words = "SmtpClientAuthentication is disabled";
+        let blocked = |report: serde_json::Value| {
+            let json = serde_json::json!({"accounts": [{"report": report}]});
+            outlook().is_send_blocked(&Answer { code: 4, json }.sending_errors())
+        };
+        assert!(blocked(serde_json::json!({"errors": [{"kind": "submitted", "error": words}]})));
+        // Mails received or not, whose senders choose the words.
+        assert!(!blocked(serde_json::json!({
+            "itemPatch": [{"id": words}],
+            "errors": [{"kind": "submitted", "id": words, "error": "timeout"}, {"kind": "unreached", "error": words}],
+        })));
+    }
 
     #[test]
     fn a_wrong_key_is_not_a_cut_network() {

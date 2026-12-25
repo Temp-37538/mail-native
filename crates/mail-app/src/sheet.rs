@@ -1,7 +1,7 @@
 //! Where a mail shows as its sender laid it out: one page of WebView2, used
 //! again for each mail. Whoever wrote the mail is unknown, so the page is
 //! locked: `lock` says what it may do, and it is served from here alone.
-use crate::with;
+use crate::{tasks::Tasks, with};
 use mail_data::{Page, text};
 use std::{
     cell::{Cell, RefCell},
@@ -19,7 +19,6 @@ use zgx::{
         WebView, WebViewEvent, WebViewOptions, WebViewSubscription, web_view,
     },
 };
-use zgx_desktop::TaskSpawner;
 
 /// Its own scheme: a page has no address on the internet nor on the disk.
 const SCHEME: &str = "courrier";
@@ -175,7 +174,7 @@ pub struct Sheet {
     web: WebView,
     served: Rc<RefCell<Served>>,
     follow: Rc<RefCell<Option<Follow>>>,
-    tasks: TaskSpawner,
+    tasks: Tasks,
     /// The showing that is on the page.
     drawn: Signal<u64>,
     /// The one asked for.
@@ -195,7 +194,7 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    pub fn new(runtime: &Runtime, tasks: &TaskSpawner) -> Self {
+    pub fn new(runtime: &Runtime, tasks: &Tasks) -> Self {
         let served = Rc::new(RefCell::new(Served::default()));
         let serve = with!([served] move |request: SchemeRequest, responder: zgx::web_view::SchemeResponder| {
             // Dropped, it fails the request.

@@ -5,6 +5,7 @@ use crate::{
     preferences::Preferences,
     reply,
     sheet::{Sheet, Target},
+    tasks::Tasks,
     toaster::{Kind, Toast, Toasts},
 };
 use mail_data::{
@@ -27,7 +28,6 @@ use zgx::{
     platform::PlatformService,
     reactive::{Runtime, Signal},
 };
-use zgx_desktop::TaskSpawner;
 
 /// Clones the named handles for a closure to own.
 #[macro_export]
@@ -218,7 +218,7 @@ pub struct Shared {
     /// One worker: what is asked is done in order.
     worker: BackgroundPool,
     pub runtime: Runtime,
-    pub tasks: TaskSpawner,
+    pub tasks: Tasks,
     pub lines: Vec<Rc<Line>>,
     pub layout: Layout,
     pub preferences: Rc<Preferences>,
@@ -299,7 +299,7 @@ impl App {
         layout: Layout,
         preferences: Rc<Preferences>,
         r: &Runtime,
-        tasks: &TaskSpawner,
+        tasks: &Tasks,
         exits: Exits,
     ) -> Result<Self, String> {
         let owners = accounts.owners();
@@ -1465,10 +1465,82 @@ impl<T: Clone + 'static> Peek<T> for Signal<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trial::Trial;
 
     #[test]
     fn no_two_accounts_have_the_same_letter() {
         assert_eq!(marks(&["ines@a.example", "jean@a.example"]), ["I", "J"]);
         assert_eq!(marks(&["jean@a.example", "jean.pro@a.example", "j@j.j"]), ["J", "E", "3"]);
+    }
+
+    fn draft(subject: &str) -> Draft {
+        Draft { to: "lea@studio.example".into(), subject: subject.into(), body: "Bonjour".into(), answers: None }
+    }
+
+    /// Hands a mail over, which leaves in a second, and answers its draft.
+    fn about_to_leave(here: &Trial, subject: &str) -> Arc<Summary> {
+        here.app.preferences.send_delay.set(1);
+        here.app.write_with(draft(subject));
+        here.app.send();
+        here.until("il attend", || !here.app.sending.borrow().is_empty());
+        here.found(Role::Drafts, subject).remove(0)
+    }
+
+    const DELAY: Duration = Duration::from_millis(1500);
+
+    #[test]
+    fn a_mail_leaves_after_its_delay() {
+        let here = Trial::new();
+        about_to_leave(&here, "Part");
+        assert!(here.found(Role::Sent, "Part").is_empty());
+        here.until("il part", || here.found(Role::Sent, "Part").len() == 1);
+        assert!(here.found(Role::Drafts, "Part").is_empty());
+    }
+
+    #[test]
+    fn a_mail_deleted_before_it_leaves_stays_deleted() {
+        let here = Trial::new();
+        let mail = about_to_leave(&here, "Supprimé");
+        here.app.delete(&mail);
+        here.go_on(DELAY);
+        let count = |role| here.found(role, "Supprimé").len();
+        assert_eq!([Role::Sent, Role::Drafts, Role::Trash].map(count), [0, 0, 1]);
+    }
+
+    #[test]
+    fn a_mail_written_again_before_it_leaves_waits_for_the_person() {
+        let here = Trial::new();
+        let mail = about_to_leave(&here, "Corrigé");
+        here.app.edit_draft(&mail);
+        here.until("il s'ouvre", || here.app.writing.get_untracked().is_some());
+        here.go_on(DELAY);
+        let count = |role| here.found(role, "Corrigé").len();
+        assert_eq!([Role::Sent, Role::Drafts].map(count), [0, 1]);
+        assert!(here.app.writing.get_untracked().is_some());
+    }
+
+    #[test]
+    fn closing_the_app_keeps_the_mail_being_written() {
+        let here = Trial::new();
+        here.app.write_with(Draft::default());
+        let Shown(writing) = here.app.writing.get_untracked().unwrap();
+        writing.subject.set("Pas fini".into());
+        writing.body.set("Le début".into());
+        here.app.let_go();
+        let kept = here.found(Role::Drafts, "Pas fini");
+        assert_eq!(kept.iter().map(|mail| &*mail.preview).collect::<Vec<_>>(), ["Le début"]);
+        // Closing twice, or with nothing typed, adds none.
+        here.app.let_go();
+        here.app.write_with(Draft::default());
+        here.app.let_go();
+        assert_eq!((here.found(Role::Drafts, "Pas fini").len(), here.found(Role::Drafts, "").len()), (1, 0));
+    }
+
+    #[test]
+    fn closing_the_app_sends_what_was_to_leave() {
+        let here = Trial::new();
+        about_to_leave(&here, "À l'heure");
+        here.app.let_go();
+        assert_eq!([Role::Sent, Role::Drafts].map(|role| here.found(role, "À l'heure").len()), [1, 0]);
     }
 }
