@@ -65,3 +65,28 @@ function Test-That($what, $ok) {
   "$what : $ok"
   if (-not $ok) { Save-Screen echec; Write-Error $what; exit 1 }
 }
+# Combien d'images differentes un cran de molette donne : une seule, il saute.
+function Measure-Wheel($x, $y) {
+  $point = [int[]]($x, $y)
+  [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
+  [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
+  # Une premiere fois a vide : le temps de se preparer ne compte pas.
+  foreach ($notch in 0, -120) {
+    Start-Sleep -Milliseconds 500
+    $pictures = [Collections.Generic.List[System.Drawing.Bitmap]]::new()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    [Win.Mouse]::mouse_event(0x800, 0, 0, $notch, [IntPtr]::Zero)
+    while ($clock.ElapsedMilliseconds -lt 700) {
+      $picture = [System.Drawing.Bitmap]::new(60, 160)
+      [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($point[0], $point[1], 0, 0, $picture.Size)
+      $pictures.Add($picture)
+    }
+  }
+  $seen = $pictures | ForEach-Object {
+    $stream = [IO.MemoryStream]::new()
+    $_.Save($stream, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream.ToArray()))
+  } | Select-Object -Unique
+  Write-Host "Molette : $($pictures.Count) captures, $(@($seen).Count) images"
+  @($seen).Count
+}
