@@ -99,6 +99,14 @@ jobs:
             [Win.Mouse]::mouse_event($(if ($right) { 16 } else { 4 }), 0, 0, 0, [IntPtr]::Zero)
             Start-Sleep -Seconds $seconds
           }
+          # La couleur d'un point de la fenetre.
+          function Get-Color($x, $y) {
+            $point = [int[]]($x, $y)
+            [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
+            $picture = New-Object System.Drawing.Bitmap 1, 1
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($point[0], $point[1], 0, 0, $picture.Size)
+            $picture.GetPixel(0, 0)
+          }
           function Test-Alive($app) {
             $app.Refresh()
             $reason = "$env:LOCALAPPDATA/mail-native/erreur.txt"
@@ -159,8 +167,15 @@ jobs:
           1..6 | ForEach-Object { [Win.Mouse]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero); Start-Sleep -Milliseconds 150 }
           Start-Sleep -Seconds 1
           Save-Screen 22-bas-du-mail
+          # L'image verte du haut est partie : la souris atteint la page.
+          $color = Get-Color 800 420
+          if ($color.G - $color.R -gt 50) { Write-Error "La molette ne fait pas defiler le mail"; exit 1 }
           Click-At $app 737 225 2
+          # Sans carte graphique, elle peut tarder.
+          foreach ($i in 1..20) { if ((Get-Color 512 420).R -gt 60) { break }; Start-Sleep -Seconds 1 }
+          "Image jointe : $i s"
           Save-Screen 23-image-jointe
+          if ((Get-Color 512 420).R -le 60) { Write-Error "L'image jointe reste noire"; exit 1 }
           Press "{ESC}" 1
           # D'un mail mis en page a un autre, pour le temps.
           Press "{DOWN 3}" 3

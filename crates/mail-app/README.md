@@ -115,6 +115,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Les adresses proposées en écrivant viennent des mails déjà là (`Accounts::people`), sans carnet ni réseau.
 - Des bordures blanches ont été essayées et jugées trop fortes. Sous Windows 11, `native.rs` donne la même couleur au bord de la fenêtre.
 - Les pièges de zgx sont dans `REPRISE.md` d'`iptv-native`.
+- Ce qui est posé sur la page d'un mail, même vide, arrête la souris (molette, liens) : lui mettre `pointer_events(false)`.
 - Dans zgx, `.tooltip` se met en dernier : un clic ajouté après va à l'info-bulle, et le bouton ne fait rien à la souris. `icon_button` prend donc son clic en paramètre. Essayer aussi à la souris, pas seulement au clavier.
 
 ## Vérifier son travail
