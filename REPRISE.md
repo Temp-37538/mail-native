@@ -21,7 +21,8 @@
 
 ## Agents IA
 
-- `Mail.exe agents` donne les mails de tous les comptes à un agent, en lecture seule, fenêtre ouverte ou fermée. Essayé sur les faux Gmail et Outlook ; à confirmer par le propriétaire avec Claude Code sur son PC. Voir `crates/mail-app/README.md`.
+- `Mail.exe agents` donne les mails de tous les comptes à un agent, fenêtre ouverte ou fermée. Essayé sur les faux Gmail et Outlook ; à confirmer par le propriétaire avec Claude Code sur son PC. Voir `crates/mail-app/README.md`.
+- L'agent lit seulement, sauf ce que le propriétaire permet, adresse par adresse. L'écran des réglages est fait dans la PR 8.
 - Un envoi mis en file par un autre programme que la fenêtre devient un brouillon.
 
 ## Le code

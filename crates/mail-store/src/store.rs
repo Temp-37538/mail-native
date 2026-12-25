@@ -2,7 +2,7 @@
 use crate::{
     Home, KIND,
     account::{Account, NAME, is_address},
-    agents, body_text,
+    agents, asks, body_text,
     drafts::{self, Drafts, is_draft},
     google,
     moves::{self, Move, Moves},
@@ -37,6 +37,8 @@ use std::{
         Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, Ordering},
     },
+    thread::sleep,
+    time::{Duration, Instant},
 };
 
 /// How the queue tells the actions of the window from others.
@@ -49,6 +51,8 @@ const ALL: usize = 1_000_000;
 const RESULTS: usize = 2_000;
 /// Neverest did what it could: what is left waits for the next run.
 const INCOMPLETE: i32 = 4;
+/// The longest an agent keeps a mailbox from the window.
+const AGENT: Duration = Duration::from_secs(10);
 
 /// A mail as the store has it.
 struct Mail {
@@ -102,6 +106,8 @@ pub struct Store {
     /// One exchange at a time. Holds what the last one could not believe,
     /// see [`Store::receive`].
     exchange: Mutex<Vec<Value>>,
+    /// Tells agents that this program has the mailbox, see [`crate::asks`].
+    lock: Mutex<Option<fs::File>>,
 }
 
 fn told(error: PimdirError) -> Error {
@@ -285,6 +291,24 @@ fn show_moved(folders: &mut [Mails], one: &Move) {
 
 impl Store {
     pub fn open(home: Home, account: Account) -> Result<Self, Error> {
+        // An agent has it for the time of a change. Beyond, it is another
+        // window: they lived together before.
+        let start = Instant::now();
+        let mut held = asks::take(&home)?;
+        while held.is_none() && start.elapsed() < AGENT {
+            sleep(Duration::from_millis(100));
+            held = asks::take(&home)?;
+        }
+        Self::open_with(home, account, held)
+    }
+
+    /// The same for an agent: nothing when another program has it.
+    pub fn open_alone(home: Home, account: Account) -> Result<Option<Self>, Error> {
+        let Some(held) = asks::take(&home)? else { return Ok(None) };
+        Self::open_with(home, account, Some(held)).map(Some)
+    }
+
+    fn open_with(home: Home, account: Account, held: Option<fs::File>) -> Result<Self, Error> {
         account.write_configs(&home)?;
         let previews = Previews::open(home.data.join(previews::FILE));
         let drafts = Drafts::open(home.data.join(drafts::FILE), home.number)?;
@@ -297,7 +321,24 @@ impl Store {
             state: Mutex::new(state),
             previews,
             exchange: Mutex::new(Vec::new()),
+            lock: Mutex::new(held),
         })
+    }
+
+    pub(crate) fn home(&self) -> &Home {
+        &self.home
+    }
+
+    /// The id of a mail that Himalaya names by its mailbox and its number.
+    pub(crate) fn named(&self, mailbox: &str, number: &str) -> Result<MailId, Error> {
+        let state = self.state()?;
+        let short = |name: &str| name.rsplit('/').next().unwrap_or(name).to_lowercase();
+        let find = |same: &dyn Fn(&str) -> bool| state.folders.iter().find(|folder| same(&folder.collection));
+        let folder = find(&|name| name == mailbox).or_else(|| find(&|name| short(name) == mailbox.to_lowercase()));
+        let seq = number.trim().parse().map_err(|_| Error::Missing)?;
+        let local = id(seq, &folder.ok_or(Error::Missing)?.collection);
+        state.find(&local)?;
+        Ok(self.id(&local))
     }
 
     pub fn account(&self) -> RwLockReadGuard<'_, Account> {
@@ -328,7 +369,9 @@ impl Store {
         let mut state = lock(&self.state);
         // Its files are open until then.
         (state.reader, state.stamp, state.folders) = (None, None, Vec::new());
-        Account::forget(&self.home)
+        let outcome = Account::forget(&self.home);
+        *lock(&self.lock) = None;
+        outcome
     }
 
     /// The state, as the store is now.

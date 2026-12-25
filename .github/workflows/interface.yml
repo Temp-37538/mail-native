@@ -176,10 +176,10 @@ jobs:
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
             '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mail_search","arguments":{"query":"plans"}}}' \
-            '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"message_send","arguments":{}}}' |
+            '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mail_send","arguments":{}}}' |
             "out/Mail-$VERSION.exe" agents | tee agent.txt
           jq -se '(.[1].result.tools | length == 7) and (.[2].result.content[0].text | contains("Plans du salon"))
-            and (.[3].error.code == -32602)' agent.txt
+            and (.[3].result.isError and (.[3].result.content[0].text | contains("does not allow")))' agent.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The addresses not named, once what was said of them is lost.
+const OTHERS: &str = "*";
 const FILE: &str = "droits-agents.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -76,8 +78,9 @@ impl Rights {
     /// read it first.
     pub fn allows(&self, address: &str, right: Right) -> bool {
         let Some(said) = &self.said else { return false };
-        let said = said.get(&address.to_lowercase());
-        let on = |right: Right| said.and_then(|said| said.get(&right).copied()).unwrap_or(right.at_first());
+        let of = |name: &str, right: Right| said.get(name)?.get(&right).copied();
+        let address = address.to_lowercase();
+        let on = |right| of(&address, right).or_else(|| of(OTHERS, right)).unwrap_or(right.at_first());
         on(right) && (!matches!(right, Right::Files | Right::Sort) || on(Right::Read))
     }
 
@@ -85,12 +88,8 @@ impl Rights {
         // Others were set since this was read, by another window maybe.
         let mut said = Self::open(self.file.parent().unwrap_or(Path::new(""))).said;
         // What could not be read stays forbidden, but for what is said now.
-        let unreadable = said.is_none();
-        let mine = said.get_or_insert_default().entry(address.to_lowercase()).or_default();
-        if unreadable {
-            mine.extend(Right::ALL.map(|right| (right, false)));
-        }
-        mine.insert(right, on);
+        let nothing = || Said::from([(OTHERS.to_owned(), Right::ALL.map(|right| (right, false)).into())]);
+        said.get_or_insert_with(nothing).entry(address.to_lowercase()).or_default().insert(right, on);
         let bytes = serde_json::to_vec_pretty(&said).map_err(|error| Error::Storage(error.to_string()))?;
         // Whole or not at all: a cut leaves the previous file.
         let partial = self.file.with_extension("partiel");
@@ -123,6 +122,7 @@ mod tests {
         assert_eq!(allowed("b@x.example"), [false; 5], "un fichier abîmé ne permet rien");
         Rights::open(&data).set("b@x.example", Right::Read, true).unwrap();
         assert_eq!(allowed("b@x.example"), [true, false, false, false, false]);
+        assert_eq!(allowed("a@x.example"), [false; 5]);
         fs::remove_dir_all(data).unwrap();
     }
 }
