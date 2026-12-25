@@ -82,14 +82,14 @@ jobs:
           }
           Add-Type -Namespace Win -Name Mouse -MemberDefinition @'
           [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, int[] point);
+          [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
           [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
           [DllImport("user32.dll")] public static extern void mouse_event(int what, int x, int y, int data, IntPtr extra);
           '@
           # Reste d'abord sur le bouton, comme une personne : l'info-bulle s'ouvre.
           function Click-At($app, $x, $y, $seconds, $right) {
-            $app.Refresh()
             $point = [int[]]($x, $y)
-            [Win.Mouse]::ClientToScreen($app.MainWindowHandle, $point) | Out-Null
+            [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
             [Win.Mouse]::SetCursorPos($point[0] - 3, $point[1]) | Out-Null
             Start-Sleep -Milliseconds 100
             [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
@@ -113,6 +113,8 @@ jobs:
             $app = Start-Process "out/Mail-$env:VERSION.exe" -PassThru
             Start-Sleep -Seconds 12
             Test-Alive $app
+            # Gardee : cachee, Windows en donnerait une autre, interne.
+            $script:window = $app.MainWindowHandle
             Show-App $app
             $app
           }
@@ -174,7 +176,7 @@ jobs:
             "$what : $ok"
             if (-not $ok) { Save-Screen echec; Write-Error $what; exit 1 }
           }
-          function Test-Shown($app) { $app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero }
+          function Test-Shown { [Win.Mouse]::IsWindowVisible($script:window) }
           $run = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Run"
           Click-At $app 72 666 1
           Click-At $app 130 188 1
@@ -185,11 +187,11 @@ jobs:
           $app.CloseMainWindow() | Out-Null
           Start-Sleep -Seconds 2
           Test-Alive $app
-          Test-That "Fenetre cachee" (-not (Test-Shown $app))
+          Test-That "Fenetre cachee" (-not (Test-Shown))
           $second = Start-Process "out/Mail-$env:VERSION.exe" "mailto:lea@atelier.example?subject=Salon" -PassThru
           Start-Sleep -Seconds 4
           Test-That "Une seule appli" $second.HasExited
-          Test-That "Fenetre revenue" (Test-Shown $app)
+          Test-That "Fenetre revenue" (Test-Shown)
           Show-App $app
           Save-Screen 14-lien
           Press "{ESC}" 1
