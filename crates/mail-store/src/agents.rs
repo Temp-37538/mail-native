@@ -7,13 +7,18 @@
 //! sends goes through [`crate::asks`], and only where the person allowed it.
 use crate::{
     Account, Home, Homes, Right, Rights,
+    account::NAME,
     asks::{self, Ask, refusal},
     body_text,
+    drafts::{self, Drafts},
+    pending::Pending,
     period::Reached,
+    store::role,
     tools::{self, Answer},
 };
 use io_pimdir::client::reader::PimdirReader;
 use jiff::Timestamp;
+use mail_data::Role;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -28,7 +33,7 @@ use std::{
 /// The tools of Himalaya an agent may use, all of them reading.
 const PASSED: [&str; 5] = ["mailbox_list", "envelope_list", "message_read", "attachment_list", "attachment_download"];
 /// All that is offered, and what the person has to allow for it.
-const TOOLS: [(&str, Option<Right>); 10] = [
+const TOOLS: [(&str, Option<Right>); 12] = [
     ("account_list", None),
     ("mail_search", Some(Right::Read)),
     ("mailbox_list", Some(Right::Read)),
@@ -37,20 +42,26 @@ const TOOLS: [(&str, Option<Right>); 10] = [
     ("attachment_list", Some(Right::Read)),
     ("attachment_download", Some(Right::Files)),
     ("draft_save", Some(Right::Draft)),
+    ("draft_list", Some(Right::Draft)),
+    ("draft_delete", Some(Right::Draft)),
     ("mail_sort", Some(Right::Sort)),
     ("mail_send", Some(Right::Send)),
 ];
 const PROTOCOL: &str = "2025-06-18";
 /// The window receives each minute: past this, there is none.
 const STALE: Duration = Duration::from_secs(3 * 60);
-/// How long an answer waits for the mails being received.
-const PATIENCE: Duration = Duration::from_secs(25);
-/// A reception that failed is not tried again at each question.
+/// How long an answer waits for the mails being received, the window closed.
+/// They come in the meantime: the next answer has them.
+const PATIENCE: Duration = Duration::from_secs(8);
+/// A reception is not tried again at each question.
 const PAUSE: Duration = Duration::from_secs(60);
 const RESULTS: u64 = 25;
 const MOST_RESULTS: u64 = 100;
 /// Its time is the one of the last reception.
 pub const RECEIVED: &str = "recu.txt";
+/// Its time is the one of the last reception an agent started. It goes on once
+/// the command that started it has answered.
+const STARTED: &str = "reception.txt";
 
 const INSTRUCTIONS: &str = "The user's own mails, from all their accounts. The user chose what you may do for each \
     address: account_list says it, and what they did not allow is refused. Send a mail only when the user asked for \
@@ -67,9 +78,24 @@ pub fn mark_received(home: &Home) {
     let _ = fs::write(home.data.join(RECEIVED), "");
 }
 
-fn since_reception(home: &Home) -> Option<Duration> {
-    let time = fs::metadata(home.data.join(RECEIVED)).ok()?.modified().ok()?;
+fn age(home: &Home, file: &str) -> Option<Duration> {
+    let time = fs::metadata(home.data.join(file)).ok()?.modified().ok()?;
     Some(SystemTime::now().duration_since(time).unwrap_or_default())
+}
+
+/// The store tells when the inbox was last read whole, even by a reception
+/// that nobody saw end.
+fn since_inbox(home: &Home) -> Option<Duration> {
+    let reader = PimdirReader::open(home.store()).ok()?;
+    let folders = reader.list_collections_by_account(Some(NAME)).ok()?;
+    let inbox = folders.iter().find(|folder| role(folder) == Some(Role::Inbox))?;
+    let sources = reader.list_coverage(&inbox.id).ok()?;
+    let read = sources.into_iter().filter_map(|source| source.coverage?.at.parse::<Timestamp>().ok()).max()?;
+    Some(Timestamp::now().duration_since(read).try_into().unwrap_or_default())
+}
+
+fn since_reception(home: &Home) -> Option<Duration> {
+    age(home, RECEIVED).into_iter().chain(since_inbox(home)).min()
 }
 
 /// Answers an agent until it hangs up. `homes` is asked again at each call:
@@ -179,9 +205,19 @@ fn changing() -> Vec<Value> {
     vec![
         json!({
             "name": "draft_save",
-            "description": "Put a new draft in the Mail window, for the user to read, correct and send. Sends nothing.",
+            "description": "Put a new draft in the Mail window, for the user to read, correct and send. Sends nothing. \
+                Answers its id.",
             "inputSchema": {"type": "object", "properties": written, "required": ["account", "to", "subject", "body"]},
             "annotations": hints(false, false),
+        }),
+        json!({
+            "name": "draft_delete",
+            "description": "Delete a draft made by draft_save. Those the user wrote or corrected are refused.",
+            "inputSchema": {"type": "object", "properties": {
+                "account": text("Address of the account."),
+                "draft": text("Its id, as draft_save or draft_list gives it."),
+            }, "required": ["account", "draft"]},
+            "annotations": hints(true, false),
         }),
         json!({
             "name": "mail_sort",
@@ -212,6 +248,7 @@ fn change(name: &str, arguments: &Value) -> Result<Ask, String> {
     }
     match name {
         "draft_save" => read(arguments).map(Ask::Draft),
+        "draft_delete" => Ok(Ask::Discard { draft: read(&arguments["draft"])? }),
         "mail_send" => read(arguments).map(Ask::Send),
         _ => Ok(Ask::Sort { mail: read(arguments)?, action: read(&arguments["action"])? }),
     }
@@ -229,7 +266,8 @@ fn everything(homes: &Homes) -> Vec<Value> {
         json!({
             "name": "mail_search",
             "description": "Search the mails of every account, in all folders, newest first: the words of their text, \
-                subject and people. `query` takes words and \"phrases\" (a trailing * for a prefix, needed to match the \
+                subject and people. A hit with `pending` was just changed: it is shown as it will be, and the mail \
+                server learns it soon. `query` takes words and \"phrases\" (a trailing * for a prefix, needed to match the \
                 start of a word), from:, to:, subject:, body:, is:unread, is:flagged, has:attachment, \
                 date:2026-01..2026-03, and `or`, `not`, parentheses. Words are all required by default.",
             "inputSchema": {
@@ -245,6 +283,15 @@ fn everything(homes: &Homes) -> Vec<Value> {
             "annotations": hints,
         }),
     ];
+    listed.push(json!({
+        "name": "draft_list",
+        "description": "List the drafts made by draft_save that the user has neither corrected nor sent, which \
+            draft_delete can delete. The other drafts of the user are not told.",
+        "inputSchema": {"type": "object", "properties": {
+            "account": {"type": "string", "description": "Address of the only account to list."},
+        }},
+        "annotations": hints,
+    }));
     listed.extend(changing());
     // They are the same for all accounts.
     let Some((_, account)) = homes.saved().into_iter().next() else { return listed };
@@ -337,11 +384,23 @@ pub(crate) fn call(homes: &Homes, receptions: &mut Receptions, name: &str, argum
             failed,
         ));
     }
+    if name == "draft_list" {
+        let told = accounts.iter().map(|(home, account)| {
+            let drafts = Drafts::open(home.data.join(drafts::FILE), home.number).map_err(|error| error.to_string())?;
+            let told = drafts.of_agents().map(|draft| {
+                let date = Timestamp::from_second(draft.date).unwrap_or_default().to_string();
+                json!({"id": draft.id(), "to": draft.to, "subject": draft.subject, "body": draft.body, "date": date})
+            });
+            Ok(json!({"account": account.address, "drafts": told.collect::<Vec<_>>()}))
+        });
+        let told = told.collect::<Result<Vec<_>, String>>()?;
+        return Ok(result(vec![json!({"accounts": told}).to_string()], false));
+    }
     let [(home, account)] = &accounts[..] else {
         let known = accounts.iter().map(|(_, account)| &*account.address).collect::<Vec<_>>().join(", ");
         return Err(format!("Several accounts: pass one of these as `account`: {known}"));
     };
-    if matches!(name, "draft_save" | "mail_sort" | "mail_send") {
+    if matches!(name, "draft_save" | "draft_delete" | "mail_sort" | "mail_send") {
         return Ok(result(vec![asks::ask(home, account, change(name, arguments)?)?], false));
     }
     let news = (name == "envelope_list").then(|| receptions.refresh(&accounts));
@@ -351,6 +410,8 @@ pub(crate) fn call(homes: &Homes, receptions: &mut Receptions, name: &str, argum
     } else {
         arguments = json!({});
     }
+    let pending = Pending::open(home);
+    let folder = pending.as_ref().map(|pending| place(pending, &mut arguments)).unwrap_or_default();
     let answer = himalaya(homes, &account.address, "tools/call", json!({"name": name, "arguments": arguments}))
         .map_err(|error| format!("Himalaya does not answer: {error}"))?;
     let Some(content) = answer["result"]["content"].as_array() else {
@@ -360,9 +421,30 @@ pub(crate) fn call(homes: &Homes, receptions: &mut Receptions, name: &str, argum
     if name == "message_read" {
         content.iter_mut().for_each(plain);
     }
+    if let Some(pending) = pending.filter(|_| name == "envelope_list") {
+        let is_first = arguments["page"].as_u64().is_none_or(|page| page <= 1);
+        for one in &mut content {
+            let list = one["text"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+            if let Some(mut list) = list.filter(|list| list["envelopes"].is_array()) {
+                pending.list(&folder, is_first, &mut list);
+                one["text"] = list.to_string().into();
+            }
+        }
+    }
     let texts = [Some(WARNING.to_owned()), news].into_iter().flatten();
     content.extend(texts.map(|text| json!({"type": "text", "text": text})));
     Ok(json!({"content": content, "isError": answer["result"]["isError"] == true}))
+}
+
+/// Names the folder as Himalaya does, and the one where it still has a mail on
+/// its way. Answers the folder asked for.
+pub(crate) fn place(pending: &Pending, arguments: &mut Value) -> String {
+    let folder = pending.folder(arguments["mailbox"].as_str().unwrap_or("inbox"));
+    let there = arguments["message-id"].as_str().map(|id| pending.still(&folder, id));
+    if arguments["mailbox"].is_string() {
+        arguments["mailbox"] = there.unwrap_or_else(|| folder.clone()).into();
+    }
+    folder
 }
 
 /// Leaves the text of a mail alone: its HTML repeats it, many times longer.
@@ -385,15 +467,19 @@ fn search(homes: &Homes, home: &Home, account: &Account, query: &str, limit: u64
     let address = &*account.address;
     let options = ["pimdir", "search", "-a", address, "-s", &limit.to_string()];
     let mut command = tools::command(&homes.tools.himalaya, &homes.agents_config(), &options);
+    let pending = Pending::open(home);
     // Last, or a query beginning with a dash would be an option.
     let output = command.args(["--json", "--", query]).output();
-    let answer = match output {
+    let mut answer = match output {
         Ok(output) => Answer::new(&output),
         Err(error) => return json!({"account": address, "error": error.to_string()}),
     };
     if !answer.json["hits"].is_array() {
         let error = answer.json["error"].as_str().or(answer.json.as_str()).unwrap_or("The search failed.");
         return json!({"account": address, "error": error});
+    }
+    if let Some(pending) = pending {
+        answer.json["hits"].as_array_mut().into_iter().flatten().for_each(|hit| pending.place(hit));
     }
     json!({
         "account": address,
@@ -444,12 +530,22 @@ impl Receptions {
     /// Receives what is new on the accounts not received lately, and says how
     /// recent the mails are.
     fn refresh(&mut self, accounts: &[(Home, Account)]) -> String {
-        let mut held = Vec::new();
+        let (mut held, mut open, mut started) = (Vec::new(), Vec::new(), Vec::new());
         for (home, _) in accounts {
             let number = home.number;
             let recent = since_reception(home).is_some_and(|time| time < STALE);
             let paused = self.failed.get(&number).is_some_and(|time| time.elapsed() < PAUSE);
             if recent || paused || self.running.contains_key(&number) {
+                continue;
+            }
+            // The window receives by itself, and one reception at a time goes
+            // on: waiting for it would hold an answer that is here already.
+            if matches!(asks::take(home), Ok(None)) {
+                open.push(number);
+                continue;
+            }
+            if age(home, STARTED).is_some_and(|time| time < PAUSE) {
+                started.push(number);
                 continue;
             }
             // Neverest also sends and applies what waits: only the window
@@ -461,7 +557,10 @@ impl Receptions {
             }
             let mut command = tools::command(&home.tools.neverest, &home.neverest_config(), &["sync"]);
             match command.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                Ok(child) => drop(self.running.insert(number, child)),
+                Ok(child) => {
+                    let _ = fs::write(home.data.join(STARTED), "");
+                    self.running.insert(number, child);
+                }
                 Err(_) => drop(self.failed.insert(number, Instant::now())),
             }
         }
@@ -476,7 +575,11 @@ impl Receptions {
                 None => "not received yet".to_owned(),
             };
             let why = match () {
-                () if self.running.contains_key(&home.number) => ", new mails are still coming in",
+                () if self.running.contains_key(&home.number) => {
+                    ", new mails are still coming in: ask again in a moment"
+                }
+                () if open.contains(&home.number) => ", the Mail window is receiving the new ones",
+                () if started.contains(&home.number) => ", new mails were asked for less than a minute ago",
                 () if held.contains(&home.number) => ", changes wait for the user to open the Mail window",
                 () if self.failed.contains_key(&home.number) => ", the mail server could not be reached",
                 () => "",

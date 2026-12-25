@@ -1992,6 +1992,7 @@ dependencies = [
  "lol_html",
  "mail-data",
  "mime-rs",
+ "rusqlite",
  "serde",
  "serde_json",
 ]

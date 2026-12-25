@@ -13,6 +13,7 @@ mod moves;
 mod ortie;
 mod page;
 mod parts;
+mod pending;
 pub mod period;
 mod previews;
 pub mod rights;
