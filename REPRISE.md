@@ -6,10 +6,10 @@
 
 - Répétition sur un faux serveur mail (IMAP et SMTP) : réussie sous Linux, et avec les exe Windows sous Wine, coffre compris. Réussie aussi sur un vrai Windows, celui de GitHub Actions.
 - Le workflow `Base` la refait sous Linux et Windows. Une étiquette `essai-*` publie en plus le dossier d'essai en préversion sur GitHub.
-- Reste à faire par le propriétaire : l'essai sur une boîte Gmail d'essai, avec `essai.exe`. Puis le même avec Outlook.
-- Outlook se connecte dans l'appli, par IMAP et SMTP, essayé sur un faux Microsoft seulement : voir `crates/mail-app/README.md`.
-- Gmail se connecte dans l'appli par IMAP et SMTP, avec un mot de passe d'application : Google bloque l'application de Pimalaya (24 décembre). `essai.exe` passe encore par elle et ne marche donc plus sur Gmail.
-- La répétition ne couvre ni l'API de Gmail, ni la connexion Google : seul l'essai réel les prouve.
+- Décidé par le propriétaire le 24 décembre : un seul exe, pas de zip. L'essai Gmail avec `essai.exe` est abandonné : Gmail et Outlook se connectent dans l'appli.
+- Outlook se connecte par IMAP et SMTP : voir `crates/mail-app/README.md`.
+- Gmail se connecte par IMAP et SMTP, avec un mot de passe d'application : Google bloque l'application de Pimalaya (24 décembre).
+- La répétition ne couvre ni l'API de Gmail, ni la connexion Google : seule une vraie connexion dans l'appli les prouve.
 
 - Essai réel réussi le 24 décembre, par internet, sur l'adresse AgentMail réservée à Claude (`essai imap`, depuis un vrai Windows) : synchro, lecture et recherche serveurs coupés, envoi mis en file, parti une seule fois et reçu. Le workflow le refait à chaque changement du code, avec le secret `AGENTMAIL_CLE`.
 - AgentMail ne garde pas les brouillons par IMAP : ils n'y sont pas essayés. Il refuse aussi la recherche par date (`SENTSINCE`) : pas de `mail.filter.since` avec lui.
@@ -34,7 +34,7 @@
 ## Agents IA
 
 - `Mail.exe agents` (commandes et skill, ou MCP) donne les mails de tous les comptes à un agent, fenêtre ouverte ou fermée. Essayé sur les faux Gmail et Outlook. Voir `crates/mail-app/README.md`.
-- L'agent lit seulement, sauf ce que le propriétaire permet, adresse par adresse. L'écran des réglages est fait dans la PR 8.
+- L'agent lit seulement, sauf ce que le propriétaire permet, adresse par adresse. L'écran est dans les réglages, « IA ».
 - Essayé par le propriétaire avec Claude Code (25/12/2026). Corrigé ensuite : jusqu'à 25 s d'attente pendant une synchro, l'ancien dossier montré après un rangement, pas de commande pour supprimer un brouillon d'agent.
 - Un envoi mis en file par un autre programme que la fenêtre devient un brouillon.
 
