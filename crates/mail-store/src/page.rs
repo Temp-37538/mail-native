@@ -8,7 +8,10 @@ use lol_html::{
     html_content::{ContentType, Element},
     rewrite_str, text,
 };
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+};
 
 pub struct Made {
     pub html: String,
@@ -21,6 +24,10 @@ pub struct Made {
 const GONE: &str = "script, noscript, noembed, noframes, xmp, plaintext, template, title, iframe, frame, object, \
                     embed, applet, param, portal, link, meta, base, svg, math, audio, video, source, track, \
                     input, select, textarea, dialog";
+
+/// More attributes than any page needs. Each one is looked for among the
+/// others: thousands would hold the window for minutes.
+const MOST_ATTRIBUTES: usize = 200;
 
 /// The page, or none when it cannot be read for sure. `image` tells the place
 /// of an image inside the mail, by its id. `lying` takes the links that lead
@@ -177,6 +184,10 @@ fn attributes(
     remote: &Cell<bool>,
     image: &mut dyn FnMut(&str) -> Option<usize>,
 ) -> Result<(), RewritingError> {
+    if part.attributes().len() > MOST_ATTRIBUTES {
+        part.remove_and_keep_content();
+        return Ok(());
+    }
     let names: Vec<String> = part.attributes().iter().map(|one| one.name()).collect();
     for name in names {
         let Some(value) = part.get_attribute(&name) else { continue };
@@ -301,14 +312,18 @@ fn undecided(css: String) -> String {
     out
 }
 
-/// Whether a page shows the image of this id.
-pub fn names(html: &str, wanted: &str) -> bool {
+/// The ids of the images a page shows, read in one go.
+pub fn ids(html: &str) -> HashSet<String> {
     let lower = html.to_ascii_lowercase();
-    lower.match_indices("cid:").any(|(at, _)| {
-        let rest = &html[at + 4..];
-        let end = rest.find(['"', '\'', ')', ' ', '>', '\n', '\r']).unwrap_or(rest.len());
-        id(&rest[..end]) == wanted
-    })
+    let mut found = HashSet::new();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("cid:") {
+        let start = from + at + 4;
+        let end = html[start..].find(['"', '\'', ')', ' ', '>', '\n', '\r']).map_or(html.len(), |end| start + end);
+        found.insert(id(&html[start..end]));
+        from = end;
+    }
+    found
 }
 
 /// An id as the part writes it: the page may have it percent-encoded.
@@ -429,6 +444,7 @@ mod tests {
 
     #[test]
     fn ids_are_found_as_written() {
-        assert!(names("<img src=\"cid:a%40b\">", "a@b") && !names("<img src=\"cid:a@bc\">", "a@b"));
+        let found = ids("<img src=\"cid:a%40b\"><img src='CID:a@bc'>");
+        assert_eq!(found, HashSet::from(["a@b".to_owned(), "a@bc".to_owned()]));
     }
 }

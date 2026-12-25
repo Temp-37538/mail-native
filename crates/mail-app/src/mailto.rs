@@ -1,5 +1,8 @@
 //! A « mailto: » link, pressed in a browser once this app is the one for mails.
-use mail_data::Draft;
+use mail_data::{
+    Draft,
+    text::{address_of, one_line, people},
+};
 
 /// The mail a link asks for, or none if it is another kind of link. It only
 /// fills in the page: the person sends. Any site can write such a link, so
@@ -10,24 +13,20 @@ pub fn draft(url: &str) -> Option<Draft> {
         return None;
     }
     let (to, fields) = rest.split_once('?').unwrap_or((rest, ""));
-    let mut people = vec![decoded(to)];
+    let mut to = vec![decoded(to)];
     let mut draft = Draft::default();
     for (name, value) in fields.split('&').filter_map(|field| field.split_once('=')) {
         let value = decoded(value);
         match name.to_ascii_lowercase().as_str() {
-            "to" => people.push(value),
+            "to" => to.push(value),
             "subject" => draft.subject = one_line(&value),
             "body" => draft.body = value.replace("\r\n", "\n").replace('\r', "\n"),
             _ => {}
         }
     }
-    people.retain(|person| !person.trim().is_empty());
-    draft.to = one_line(&people.join(", "));
+    // Whole addresses alone: nothing that could push one out of sight.
+    draft.to = to.iter().flat_map(|line| people(line)).filter_map(address_of).collect::<Vec<_>>().join(", ");
     Some(draft)
-}
-
-fn one_line(text: &str) -> String {
-    text.split(['\r', '\n']).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// `%C3%A9` is é. A `+` is one: only forms write spaces so.
@@ -73,7 +72,16 @@ mod tests {
         let draft =
             super::draft("mailto:a@x.example%0D%0ABcc:b@x.example?subject=x%0AY:%20z&attach=C:\\secret&body=%é%2")
                 .unwrap();
-        assert!(!draft.to.contains(['\r', '\n']) && !draft.subject.contains('\n'));
-        assert_eq!(draft.body, "%é%2");
+        assert_eq!((&*draft.to, &*draft.subject, &*draft.body), ("a@x.example", "x Y: z", "%é%2"));
+    }
+
+    #[test]
+    fn a_link_hides_no_one() {
+        let blanks = "%20".repeat(300);
+        let link =
+            format!("mailto:a@x.example?to={blanks}b@x.example&to=c@x.example{blanks}d@x.example,e%E2%80%AE@x.example");
+        assert_eq!(super::draft(&link).unwrap().to, "a@x.example, b@x.example");
+        let link = format!("mailto:a@x.example?subject=Bonjour{blanks}caché");
+        assert_eq!(super::draft(&link).unwrap().subject, "Bonjour caché");
     }
 }

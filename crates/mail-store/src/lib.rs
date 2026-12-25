@@ -81,6 +81,9 @@ impl Home {
 
 /// The text of a mail, from its HTML when it has no other.
 fn body_text(message: &[u8]) -> String {
+    if !parts::is_readable(message) {
+        return parts::REFUSED.into();
+    }
     let text = PimdirExtract::text(KIND, message).unwrap_or_default().body;
     text.replace("\r\n", "\n").trim().to_owned()
 }

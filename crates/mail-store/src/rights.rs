@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
 
@@ -55,6 +55,16 @@ impl Right {
 
 type Said = BTreeMap<String, BTreeMap<Right, bool>>;
 
+/// What is allowed at first, written down so that no other file can take that
+/// name. Nothing is lost if it cannot be.
+fn first(file: &Path) -> Said {
+    let said = Said::from([(OTHERS.to_owned(), Right::ALL.map(|right| (right, right.at_first())).into())]);
+    if let Ok(mut file) = fs::File::create_new(file) {
+        let _ = file.write_all(&serde_json::to_vec_pretty(&said).unwrap_or_default());
+    }
+    said
+}
+
 #[derive(Debug, Clone)]
 pub struct Rights {
     file: PathBuf,
@@ -68,7 +78,7 @@ impl Rights {
         let file = data.join(FILE);
         let said = match fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-            Err(error) if error.kind() == ErrorKind::NotFound => Some(Said::new()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Some(first(&file)),
             Err(_) => None,
         };
         Self { file, said }
@@ -109,6 +119,8 @@ mod tests {
         let data = std::env::temp_dir().join(format!("mail-droits-{}", std::process::id()));
         fs::create_dir_all(&data).unwrap();
         let allowed = |address: &str| Right::ALL.map(|right| Rights::open(&data).allows(address, right));
+        assert_eq!(allowed("a@x.example"), [true, true, false, false, false]);
+        assert!(data.join(FILE).exists(), "aucun autre fichier ne peut prendre ce nom");
         assert_eq!(allowed("a@x.example"), [true, true, false, false, false]);
 
         let mut rights = Rights::open(&data);
