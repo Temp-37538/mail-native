@@ -6,8 +6,8 @@ use crate::{
     toaster::{Kind, Toast, Toasts},
 };
 use mail_data::{
-    Accounts, Before, Change, Draft, Error, Exchange, Folder, MailId, Message, Person, Place, Query, Role, Summary,
-    accounts::Look,
+    Accounts, Before, Change, Draft, Error, Exchange, Folder, MailId, Message, Person, Place, Query, Role, Service,
+    Summary, accounts::Look,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -19,6 +19,7 @@ use std::{
 use zgx::{
     background::BackgroundPool,
     compose::{NodeHandle, RowAlign},
+    platform::PlatformService,
     reactive::{Runtime, Signal},
 };
 use zgx_desktop::TaskSpawner;
@@ -76,8 +77,11 @@ pub struct Exits {
 pub struct Line {
     pub number: u32,
     pub owner: Person,
+    pub service: Option<Service>,
     /// A letter that no other account has.
     pub mark: String,
+    /// Whether its service is enough to tell it from the others.
+    pub alone: bool,
     /// For what waits on its server.
     courier: BackgroundPool,
     pub link: Signal<Link>,
@@ -168,6 +172,8 @@ pub struct Shared {
     pub query: Signal<String>,
     pub unread_only: Signal<bool>,
     pub items: Signal<Vec<Arc<Summary>>>,
+    /// Those of the addresses to suggest, read as a mail is begun.
+    pub people: Signal<Vec<Person>>,
     pub loaded: Signal<bool>,
     pub offset: Signal<f32>,
     /// Answers to an earlier question are dropped.
@@ -190,7 +196,10 @@ pub struct Shared {
     changes: Cell<u64>,
 
     pub list: RefCell<Option<NodeHandle>>,
+    /// The first mail of each day listed: a line of its own is above it.
+    pub days: RefCell<Vec<usize>>,
     pub search: RefCell<Option<NodeHandle>>,
+    pub clipboard: RefCell<Option<Rc<PlatformService>>>,
 }
 
 #[derive(Clone)]
@@ -213,11 +222,15 @@ impl App {
     ) -> Result<Self, String> {
         let owners = accounts.owners();
         let marks = marks(&owners.iter().map(|(_, owner)| &*owner.address).collect::<Vec<_>>());
+        let services: Vec<_> = owners.iter().map(|(number, _)| accounts.service(*number)).collect();
         let line = |((number, owner), mark)| {
+            let service = accounts.service(number);
             Ok(Rc::new(Line {
                 number,
                 owner,
+                service,
                 mark,
+                alone: service.is_some() && services.iter().filter(|one| **one == service).count() == 1,
                 courier: BackgroundPool::new(1, 4)?,
                 link: r.signal(Link::Starting),
                 exchanging: r.signal(false),
@@ -241,6 +254,7 @@ impl App {
             query: r.signal(String::new()),
             unread_only: r.signal(false),
             items: r.signal(Vec::new()),
+            people: r.signal(Vec::new()),
             loaded: r.signal(false),
             offset: r.signal(0.),
             turn: Cell::new(0),
@@ -255,7 +269,9 @@ impl App {
             undos: RefCell::default(),
             changes: Cell::new(0),
             list: RefCell::default(),
+            days: RefCell::default(),
             search: RefCell::default(),
+            clipboard: RefCell::default(),
             accounts: Arc::new(accounts),
         }));
         app.refresh();
@@ -373,18 +389,13 @@ impl App {
         );
     }
 
-    fn line(&self, number: u32) -> Option<&Rc<Line>> {
+    pub fn line(&self, number: u32) -> Option<&Rc<Line>> {
         self.lines.iter().find(|line| line.number == number)
     }
 
     /// Whether the account of a mail has to be told.
     pub fn several(&self) -> bool {
         self.lines.len() > 1
-    }
-
-    /// The letter of the account.
-    pub fn mark(&self, number: u32) -> String {
-        self.line(number).map(|line| line.mark.clone()).unwrap_or_default()
     }
 
     /// Shows what the first exchange brings while it goes on.
@@ -544,6 +555,22 @@ impl App {
         self.refresh();
     }
 
+    /// Lists the mails of an address, those sent to it too.
+    pub fn search_for(&self, address: &str) {
+        self.query.set(address.to_owned());
+    }
+
+    pub fn copy(&self, address: &str) {
+        let copied =
+            self.clipboard.borrow().as_ref().is_some_and(|platform| platform.0.set_clipboard_text(address.into()));
+        self.toast(
+            if copied { Kind::Done } else { Kind::Failed },
+            if copied { "Adresse copiée" } else { "L'adresse n'a pas pu être copiée" },
+            Some(address.to_owned()),
+            None,
+        );
+    }
+
     pub fn clear_search(&self) {
         self.query.set(String::new());
         self.relist();
@@ -559,8 +586,15 @@ impl App {
     // ----------------------------------------------------------- open mail --
 
     fn position(&self) -> Option<usize> {
-        let id = self.selected.get_untracked()?;
-        self.items.with_untracked(|items| items.iter().position(|item| item.id == id))
+        self.position_of(&self.selected.get_untracked()?)
+    }
+
+    fn position_of(&self, id: &MailId) -> Option<usize> {
+        self.items.with_untracked(|items| items.iter().position(|item| item.id == *id))
+    }
+
+    fn is_open(&self, id: &MailId) -> bool {
+        self.selected.with_untracked(|now| now.as_ref() == Some(id))
     }
 
     /// The mail open, as the list has it.
@@ -621,7 +655,9 @@ impl App {
         let Some(id) = id else { return };
         self.open(&id);
         if let (Some(list), Some(at)) = (&*self.list.borrow(), self.position()) {
-            list.scroll_to_row(at, RowAlign::Nearest);
+            // The very first shows its day too.
+            let above = self.days.borrow().iter().filter(|first| **first <= at).count();
+            list.scroll_to_row(if at == 0 { 0 } else { at + above }, RowAlign::Nearest);
         }
     }
 
@@ -663,17 +699,23 @@ impl App {
         }
     }
 
-    pub fn toggle_seen(&self) {
-        self.toggle(|mail| Change::Seen(!mail.seen));
+    /// Does something with the mail open, if there is one.
+    pub fn with_current(&self, act: impl FnOnce(&Self, &Arc<Summary>)) {
+        if let Some(mail) = self.runtime.untracked(|| self.current()) {
+            act(self, &mail);
+        }
     }
 
-    pub fn toggle_star(&self) {
-        self.toggle(|mail| Change::Starred(!mail.starred));
+    pub fn toggle_seen(&self, mail: &Arc<Summary>) {
+        self.change(mail, Change::Seen(!mail.seen));
     }
 
-    fn toggle(&self, change: impl FnOnce(&Summary) -> Change) {
-        let Some(mail) = self.runtime.untracked(|| self.current()) else { return };
-        let (id, change) = (mail.id.clone(), change(&mail));
+    pub fn toggle_star(&self, mail: &Arc<Summary>) {
+        self.change(mail, Change::Starred(!mail.starred));
+    }
+
+    fn change(&self, mail: &Summary, change: Change) {
+        let id = mail.id.clone();
         self.ask(
             move |accounts| accounts.change(&id, change),
             |app, before| {
@@ -684,10 +726,9 @@ impl App {
         );
     }
 
-    /// Archives the mail open, or brings it back to the inbox when it is
-    /// already put away.
-    pub fn archive(&self) {
-        let Some(mail) = self.runtime.untracked(|| self.current()) else { return };
+    /// Archives a mail, or brings it back to the inbox when it is already put
+    /// away.
+    pub fn archive(&self, mail: &Arc<Summary>) {
         match mail.folder {
             Role::Archive | Role::Trash | Role::Spam => self.take(mail, Role::Inbox, "Mail remis en réception"),
             Role::Drafts => self.tell("Un brouillon ne s'archive pas"),
@@ -697,25 +738,25 @@ impl App {
         }
     }
 
-    pub fn delete(&self) {
-        let Some(mail) = self.runtime.untracked(|| self.current()) else { return };
+    pub fn delete(&self, mail: &Arc<Summary>) {
         match mail.folder {
             Role::Trash => self.tell("Ce mail est déjà dans la corbeille"),
             _ => self.take(mail, Role::Trash, "Mail mis à la corbeille"),
         }
     }
 
-    /// Moves a mail. It leaves the list at once and the next one opens: the
-    /// same key again takes the next mail.
-    fn take(&self, mail: Arc<Summary>, to: Role, message: &'static str) {
+    /// Moves a mail. It leaves the list at once. When it was open the next one
+    /// opens: the same key again takes the next mail.
+    fn take(&self, mail: &Arc<Summary>, to: Role, message: &'static str) {
         let leaves = to == Role::Trash || matches!(self.runtime.untracked(|| self.listed()), Place::Folder(_));
-        if let (true, Some(at)) = (leaves, self.position()) {
+        if let (true, Some(at)) = (leaves, self.position_of(&mail.id)) {
             // An answer on its way still has it.
             self.turn.set(self.turn.get() + 1);
             self.items.update(|items| {
                 items.remove(at);
             });
             match self.items.with_untracked(Vec::is_empty) {
+                _ if !self.is_open(&mail.id) => {}
                 true => self.close(),
                 false => self.open_at(at),
             }
@@ -738,10 +779,9 @@ impl App {
         );
     }
 
-    /// Keeps the sender of the mail open out of the inbox, or no longer when
-    /// the blocked mails are listed.
-    pub fn block(&self) {
-        let Some(mail) = self.runtime.untracked(|| self.current()) else { return };
+    /// Keeps the sender of a mail out of the inbox, or no longer when the
+    /// blocked mails are listed.
+    pub fn block(&self, mail: &Arc<Summary>) {
         if mail.folder != Role::Inbox {
             return self.tell("On bloque un expéditeur depuis la boîte de réception");
         }
@@ -754,7 +794,10 @@ impl App {
         self.ask(
             move |accounts| accounts.block(&asked, on),
             move |app, ()| {
-                app.close();
+                let shown = app.runtime.untracked(|| app.current());
+                if shown.is_some_and(|mail| mail.from.address.eq_ignore_ascii_case(&address)) {
+                    app.close();
+                }
                 app.refresh();
                 let (title, about) = match on {
                     true => ("Expéditeur bloqué", format!("Les mails de {address} vont dans « Bloqué ».")),
@@ -785,32 +828,54 @@ impl App {
         }
     }
 
-    pub fn reply(&self) {
-        self.answer(ANSWER, reply::reply);
+    /// Answers a mail, or goes on with it when it is a draft.
+    pub fn reply(&self, mail: &Arc<Summary>) {
+        self.answer(mail, ANSWER, reply::reply);
     }
 
-    pub fn forward(&self) {
-        self.answer("Transférer", reply::forward);
+    pub fn forward(&self, mail: &Arc<Summary>) {
+        self.answer(mail, "Transférer", reply::forward);
     }
 
-    fn answer(&self, title: &'static str, draft: fn(&Message) -> Draft) {
-        match self.message.get_untracked() {
-            Some(message) if message.folder == Role::Drafts => self.edit_draft(),
-            Some(message) => {
-                let answers = (title == ANSWER).then(|| message.id.clone());
-                self.start_writing(title, None, message.id.account, Draft { answers, ..draft(&message) });
+    fn answer(&self, mail: &Summary, title: &'static str, draft: fn(&Message) -> Draft) {
+        self.with_message(mail, move |app, message| {
+            if message.folder == Role::Drafts {
+                return app.edit(message);
             }
-            None => {}
+            let answers = (title == ANSWER).then(|| message.id.clone());
+            app.start_writing(title, None, message.id.account, Draft { answers, ..draft(message) });
+        });
+    }
+
+    /// Goes on with a draft.
+    pub fn edit_draft(&self, mail: &Arc<Summary>) {
+        if mail.folder == Role::Drafts {
+            self.with_message(mail, |app, message| app.edit(message));
         }
     }
 
-    /// Goes on with the draft open.
-    pub fn edit_draft(&self) {
-        let Some(message) = self.message.get_untracked().filter(|message| message.folder == Role::Drafts) else {
-            return;
-        };
-        let Message { id, to, subject, body, .. } = (*message).clone();
+    fn edit(&self, message: &Message) {
+        let Message { id, to, subject, body, .. } = message.clone();
         self.start_writing("Brouillon", Some(id.clone()), id.account, Draft { to, subject, body, answers: None });
+    }
+
+    /// Does something with the whole of a mail, read first unless it is open.
+    fn with_message(&self, mail: &Summary, act: impl FnOnce(&Self, &Message) + 'static) {
+        match self.message.get_untracked() {
+            Some(message) if message.id == mail.id => act(self, &message),
+            _ => {
+                let id = mail.id.clone();
+                self.ask(
+                    move |accounts| accounts.read(&id),
+                    // Another mail may have been begun meanwhile.
+                    |app, message| {
+                        if app.writing.with_untracked(Option::is_none) {
+                            act(app, &message);
+                        }
+                    },
+                );
+            }
+        }
     }
 
     fn start_writing(&self, title: &'static str, id: Option<MailId>, from: u32, start: Draft) {
@@ -828,6 +893,12 @@ impl App {
             leaving: Cell::new(false),
         };
         self.writing.set(Some(Shown(Rc::new(writing))));
+        self.ask(
+            |accounts| Ok(accounts.people()),
+            |app, people| {
+                app.people.set(people);
+            },
+        );
     }
 
     /// Puts the mail aside, among the drafts if anything was typed.

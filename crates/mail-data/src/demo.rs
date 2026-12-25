@@ -4,7 +4,7 @@ mod mails;
 
 use crate::{
     Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role,
-    Summary,
+    Service, Summary,
     text::{fold, preview, words},
 };
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -73,6 +73,11 @@ impl Mailbox for Demo {
 
     fn owner(&self) -> Person {
         mails::owner(self.number)
+    }
+
+    /// Two of the same one, as anyone can have.
+    fn service(&self) -> Option<Service> {
+        Some(if self.number == 2 { Service::Microsoft } else { Service::Google })
     }
 
     fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error> {

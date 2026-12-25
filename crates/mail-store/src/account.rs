@@ -5,7 +5,7 @@ use crate::{
     tools::{self, command_line, quoted},
     vault,
 };
-use mail_data::Error;
+use mail_data::{Error, Service};
 use serde::{Deserialize, Serialize};
 use std::{fs, sync::atomic::AtomicBool};
 
@@ -137,6 +137,15 @@ impl Account {
 
     pub fn is_outlook(&self) -> bool {
         self.access == Access::Outlook
+    }
+
+    /// None for those of the trials, on another server.
+    pub fn service(&self) -> Option<Service> {
+        match self.access {
+            Access::Gmail { .. } => Some(Service::Google),
+            Access::Outlook => Some(Service::Microsoft),
+            Access::Servers { .. } => None,
+        }
     }
 
     /// Whether the server files what is sent by itself.

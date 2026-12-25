@@ -83,7 +83,7 @@ jobs:
           [DllImport("user32.dll")] public static extern void mouse_event(int what, int x, int y, int data, IntPtr extra);
           '@
           # Reste d'abord sur le bouton, comme une personne : l'info-bulle s'ouvre.
-          function Click-At($app, $x, $y, $seconds) {
+          function Click-At($app, $x, $y, $seconds, $right) {
             $app.Refresh()
             $point = [int[]]($x, $y)
             [Win.Mouse]::ClientToScreen($app.MainWindowHandle, $point) | Out-Null
@@ -91,9 +91,9 @@ jobs:
             Start-Sleep -Milliseconds 100
             [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
             Start-Sleep -Milliseconds 1200
-            [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+            [Win.Mouse]::mouse_event($(if ($right) { 8 } else { 2 }), 0, 0, 0, [IntPtr]::Zero)
             Start-Sleep -Milliseconds 80
-            [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+            [Win.Mouse]::mouse_event($(if ($right) { 16 } else { 4 }), 0, 0, 0, [IntPtr]::Zero)
             Start-Sleep -Seconds $seconds
           }
           function Test-Alive($app) {
@@ -135,7 +135,7 @@ jobs:
           Press "^{ENTER}" 3
           Save-Screen 6-envoye
           # Archiver, a la souris.
-          Click-At $app 656 56 2
+          Click-At $app 684 53 2
           Save-Screen 7-archive
           Start-Sleep -Seconds 8
           Test-Alive $app
@@ -149,9 +149,13 @@ jobs:
           $env:MAIL_DEMO = "1"
           $app = Open-App
           Save-Screen 9-comptes
-          Click-At $app 120 178 1
-          Click-At $app 440 180 2
+          Click-At $app 120 170 1
+          Click-At $app 440 200 2
           Save-Screen 10-un-compte
+          # Le menu du clic droit, sur un mail qui n'est pas ouvert.
+          Click-At $app 440 280 1 $true
+          Save-Screen 12-clic-droit
+          Press "{ESC}" 1
           Click-At $app 72 766 2
           Save-Screen 11-reglages
           Press "{ESC}" 1

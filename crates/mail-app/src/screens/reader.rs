@@ -1,15 +1,30 @@
 //! The mail open, and what can be done with it.
-use super::{list::subject, sidebar::place_icon};
-use crate::{app::App, clock, ui::*, with};
+use super::{
+    list::{for_mail, subject},
+    shell::title_strip,
+    sidebar::{account_mark, place_icon},
+};
+use crate::{
+    app::App,
+    clock,
+    menu::{Item, entry, on_right_click},
+    ui::*,
+    with,
+};
 use mail_data::{Attachment, Message, Place, Role};
-use std::rc::Rc;
-use zgx::{compose::prelude::*, scene::Insets};
+use std::{cell::RefCell, rc::Rc};
+use zgx::{
+    compose::{NodeHandle, prelude::*},
+    platform::PlatformService,
+};
 
 /// The widest a line of text is comfortable to read.
-const COLUMN: f32 = 720.;
+const COLUMN: f32 = 760.;
+/// Between the mail and the list: the icons above start there too.
+const SIDE: f32 = 36.;
 
 pub fn reader(app: &App) -> View {
-    filling(
+    let shown = filling(
         switch(
             with!([app] move || {
                 let message = app.message.get();
@@ -26,37 +41,46 @@ pub fn reader(app: &App) -> View {
         )
         .flex_col()
         .items_stretch()
-        .h_full(),
-    )
+        .flex_grow(1.)
+        .flex_basis(0.)
+        .min_h(0.)
+        .w_full(),
+    );
+    filling(column().h_full().items_stretch().child(title_strip()).child(shown.w_full()))
 }
 
 fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
     let is_draft = message.folder == Role::Drafts;
     let actions = match is_draft {
-        true => row().child(primary(Some(Icon::Pencil), "Modifier").on_click(with!([app] move || app.edit_draft()))),
+        true => row().child(
+            primary(Some(Icon::Pencil), "Modifier").on_click(with!([app] move || app.with_current(App::edit_draft))),
+        ),
         false => row()
             .gap(8.)
-            .child(quiet(Some(Icon::Reply), "Répondre").on_click(with!([app] move || app.reply())))
-            .child(quiet(Some(Icon::Forward), "Transférer").on_click(with!([app] move || app.forward()))),
+            .child(quiet(Some(Icon::Reply), "Répondre").on_click(with!([app] move || app.with_current(App::reply))))
+            .child(
+                quiet(Some(Icon::Forward), "Transférer").on_click(with!([app] move || app.with_current(App::forward))),
+            ),
     };
     let content = column()
         .w_full()
         .max_w(COLUMN)
-        .px(32.)
-        .pt(28.)
-        .pb(48.)
+        .px(SIDE)
+        .pt(22.)
+        .pb(56.)
         .items_stretch()
         .child(
             text(subject(&message.subject))
                 .heading(1)
-                .text_size(22.)
+                .text_size(26.)
                 .font_weight(600)
-                .line_height(30.)
+                .letter_spacing(-0.6)
+                .line_height(33.)
                 .text_wrap(true)
                 .selectable(true),
         )
-        .child(people(message))
-        .child(text(message.body.clone()).text_size(14.5).line_height(24.).text_wrap(true).selectable(true))
+        .child(people(app, message))
+        .child(text(message.body.clone()).text_size(15.).line_height(25.).text_wrap(true).selectable(true))
         .when(!message.attachments.is_empty(), |view| view.child(attachments(&message.attachments)))
         .child(actions.mt(32.));
     let body = scroll(cx.state(0.))
@@ -64,8 +88,8 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
         .w_full()
         .flex_grow(1.)
         .flex_basis(0.)
-        .child(column().w_full().items_center().child(content));
-    column().h_full().items_stretch().child(toolbar(app, is_draft)).child(body)
+        .child(column().w_full().items_start().child(readable(app, content)));
+    column().flex_grow(1.).flex_basis(0.).min_h(0.).items_stretch().child(toolbar(app, is_draft)).child(body)
 }
 
 fn toolbar(app: &App, is_draft: bool) -> View {
@@ -84,11 +108,15 @@ fn toolbar(app: &App, is_draft: bool) -> View {
                 true => (Icon::Back, "Remettre en réception", "Remettre en réception (E)"),
                 false => (Icon::Archive, "Archiver", "Archiver (E)"),
             };
-            Some(icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.archive())))
+            Some(icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.with_current(App::archive))))
         }),
     );
-    let delete =
-        icon_button(icon(Icon::Trash, 17., MUTED), "Supprimer", "Supprimer (Suppr)", with!([app] move || app.delete()));
+    let delete = icon_button(
+        icon(Icon::Trash, 17., MUTED),
+        "Supprimer",
+        "Supprimer (Suppr)",
+        with!([app] move || app.with_current(App::delete)),
+    );
     let seen = switch(
         with!([app] move || app.current().is_none_or(|mail| mail.seen)),
         with!([app] move |seen, _| {
@@ -96,7 +124,7 @@ fn toolbar(app: &App, is_draft: bool) -> View {
                 true => (Icon::Mail, "Marquer comme non lu", "Marquer comme non lu (U)"),
                 false => (Icon::MailOpen, "Marquer comme lu", "Marquer comme lu (U)"),
             };
-            icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.toggle_seen()))
+            icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.with_current(App::toggle_seen)))
         }),
     );
     let star = switch(
@@ -106,7 +134,7 @@ fn toolbar(app: &App, is_draft: bool) -> View {
                 true => (icon_filled(Icon::Star, 17., TEXT), "Ne plus suivre", "Ne plus suivre (S)"),
                 false => (icon(Icon::Star, 17., MUTED), "Suivre", "Suivre (S)"),
             };
-            icon_button(symbol, label, hint, with!([app] move || app.toggle_star()))
+            icon_button(symbol, label, hint, with!([app] move || app.with_current(App::toggle_star)))
         }),
     );
     let block = switch_or_none(
@@ -119,18 +147,18 @@ fn toolbar(app: &App, is_draft: bool) -> View {
                 true => (Icon::Unblock, "Débloquer l'expéditeur", "Débloquer l'expéditeur (B)"),
                 false => (Icon::Block, "Bloquer l'expéditeur", "Bloquer l'expéditeur (B)"),
             };
-            Some(icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.block())))
+            Some(icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.with_current(App::block))))
         }),
     );
     row()
         .w_full()
-        .h(48.)
-        .px(20.)
+        .h(42.)
+        // The first icon, not its button, is over the text.
+        .pl(SIDE - 8.)
+        .pr(16.)
         .gap(4.)
         .shrink_0()
         .items_center()
-        .border_edges(Insets { bottom: 1., ..Default::default() })
-        .border_color(BORDER)
         .when(!is_draft, |view| view.child(archive))
         .child(delete)
         .when(!is_draft, |view| view.child(seen))
@@ -138,43 +166,58 @@ fn toolbar(app: &App, is_draft: bool) -> View {
         .when(!is_draft, |view| view.child(block))
         .child(div().flex_grow(1.))
         .when(!is_draft, |view| {
-            let reply = with!([app] move || app.reply());
-            let forward = with!([app] move || app.forward());
+            let reply = with!([app] move || app.with_current(App::reply));
+            let forward = with!([app] move || app.with_current(App::forward));
             view.child(icon_button(icon(Icon::Reply, 17., MUTED), "Répondre", "Répondre (R)", reply))
                 .child(icon_button(icon(Icon::Forward, 17., MUTED), "Transférer", "Transférer (F)", forward))
         })
 }
 
+/// The mail itself. A right click copies what is selected, then offers what the
+/// list offers for it.
+fn readable(app: &App, content: View) -> View {
+    let app = app.clone();
+    component(move |cx| {
+        let platform = cx.try_service::<PlatformService>();
+        let node: Rc<RefCell<Option<NodeHandle>>> = Rc::default();
+        let content =
+            content.selectable(true).on_mount(with!([node] move |mounted| *node.borrow_mut() = Some(mounted)));
+        on_right_click(content, move || {
+            let ui = node.borrow().as_ref().and_then(NodeHandle::ui);
+            let mut items = Vec::new();
+            if let (Some(ui), Some(platform)) = (ui, platform.clone())
+                && !ui.selected_text().is_empty()
+            {
+                items.push(entry(Icon::Copy, "Copier le texte", "Ctrl C", move || {
+                    ui.copy_selection(&platform);
+                }));
+                items.push(Item::Rule);
+            }
+            app.with_current(|app, mail| items.extend(for_mail(app, mail)));
+            items
+        })
+    })
+    .w_full()
+}
+
 /// From whom, to whom and when.
-fn people(message: &Message) -> View {
+fn people(app: &App, message: &Message) -> View {
     let name = row()
         .w_full()
         .gap(8.)
         .items_center()
         .child(text(message.from.name.clone()).text_size(14.).font_weight(600).shrink_0())
-        .child(filling(text(message.from.address.clone()).text_size(12.5).text_color(FAINT).truncate()));
-    let to = if message.to.trim().is_empty() { "Sans destinataire".into() } else { format!("À : {}", message.to) };
-    row().w_full().py(20.).gap(12.).items_center().child(avatar(&message.from.name)).child(filling(
-        column()
-            .gap(4.)
-            .items_stretch()
-            .child(name)
-            .child(muted(format!("{to} · {}", clock::long(message.date)), 12.5).truncate()),
-    ))
-}
-
-/// The first letters of a name, in a circle.
-fn avatar(name: &str) -> View {
-    let letters: String = name.split_whitespace().take(2).filter_map(|word| word.chars().next()).collect();
-    row()
-        .size(38., 38.)
-        .shrink_0()
-        .rounded(19.)
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(EDGE)
-        .child(text(letters.to_uppercase()).text_size(13.).font_weight(600))
+        .child(filling(text(message.from.address.clone()).text_size(13.).text_color(FAINT).truncate()))
+        .child(text(clock::long(message.date)).text_size(12.5).text_color(FAINT).shrink_0());
+    let to = if message.to.trim().is_empty() { "Sans destinataire".into() } else { format!("À {}", message.to) };
+    let account = app.line(message.id.account).filter(|_| app.several());
+    column().w_full().pt(16.).pb(26.).gap(5.).items_stretch().child(name).child(
+        row()
+            .gap(7.)
+            .items_center()
+            .when_some(account, |view, line| view.child(account_mark(line, 13.)))
+            .child(filling(muted(to, 13.).truncate())),
+    )
 }
 
 fn attachments(files: &[Attachment]) -> View {

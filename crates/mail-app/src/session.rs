@@ -3,7 +3,7 @@ use crate::{
     app::{App, Exits, Peek},
     layout::Layout,
 };
-use mail_data::{Accounts, Error, Mailbox};
+use mail_data::{Accounts, Error, Mailbox, Service};
 use mail_store::{Account, Home, Homes, Store};
 use std::{
     cell::RefCell,
@@ -20,13 +20,6 @@ use zgx::{
     reactive::{Runtime, Signal},
 };
 use zgx_desktop::TaskSpawner;
-
-/// Who keeps the mailbox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Service {
-    Google,
-    Microsoft,
-}
 
 /// What the window shows.
 #[derive(Clone)]
@@ -124,11 +117,7 @@ impl Session {
 
     /// Has the person start from the same account, should they reconnect.
     fn remember(&self, account: &Account) {
-        self.service.set(match () {
-            () if account.is_outlook() => Some(Service::Microsoft),
-            () if account.is_gmail() => Some(Service::Google),
-            () => None,
-        });
+        self.service.set(account.service());
         self.password.set(String::new());
         self.address.set(account.address.clone());
     }
@@ -209,10 +198,7 @@ impl Session {
         // One already here keeps its place and its mails.
         let typed = address.trim().to_lowercase();
         let known = self.stores.borrow().iter().find(|store| store.account().address == typed).cloned();
-        let same = |store: &Arc<Store>| match service {
-            Service::Google => store.account().is_gmail(),
-            Service::Microsoft => store.account().is_outlook(),
-        };
+        let same = |store: &Arc<Store>| store.service() == Some(service);
         if known.as_ref().is_some_and(|store| !same(store)) {
             self.problem.set(Some("Cette adresse est déjà dans l'appli, avec l'autre service.".into()));
             return;

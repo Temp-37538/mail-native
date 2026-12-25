@@ -1,11 +1,9 @@
 //! What shows before an account is there. Google wants a password made for
 //! this program; Microsoft asks the person in their browser.
-use super::shell::title_bar;
-use crate::{
-    session::{Service, Session},
-    ui::*,
-    with,
-};
+use super::shell::title_strip;
+use crate::{menu, motion::entering, session::Session, ui::*, with};
+use mail_data::Service;
+use std::time::Duration;
 use zgx::{
     compose::prelude::*,
     input::{EventContext, InputEvent, Key},
@@ -20,32 +18,45 @@ pub fn connect(session: &Session) -> View {
         with!([session] move || (session.busy.get(), session.page.with(Option::is_some), session.service.get()));
     let steps = switch(
         shown,
-        with!([session] move |(busy, waiting, service), cx| match (busy, waiting, service) {
+        with!([session] move |(busy, waiting, service), cx| {
+            let step = match (busy, waiting, service) {
             (false, _, Some(Service::Google)) => google(&session, cx),
             (false, _, Some(Service::Microsoft)) => microsoft(&session, cx),
             (false, _, None) => offer(&session),
             (true, false, Some(Service::Google)) => muted("Connexion à Gmail…", 14.),
             (true, false, _) => muted("Un instant…", 14.),
             (true, true, _) => instructions(&session),
+            };
+            entering(step.w_full(), Duration::from_millis(220), 8.)
         }),
     );
-    column().w_full().h_full().items_stretch().child(title_bar()).child(
+    column().w_full().h_full().items_stretch().child(title_strip()).child(
         column().w_full().flex_grow(1.).items_center().justify_center().pb(60.).child(
             column()
                 .w(WIDTH)
                 .gap(18.)
                 .items_stretch()
-                .child(
-                    text(if session.has_mails() { "Ajoute une boîte mail" } else { "Connecte ta boîte mail" })
-                        .heading(1)
-                        .text_size(22.)
-                        .font_weight(600)
-                        .line_height(30.),
-                )
+                .child(title(&session))
                 .child(steps.flex_col().items_stretch().w_full())
                 .child(problem(&session.problem)),
         ),
     )
+}
+
+/// What is being connected.
+fn title(session: &Session) -> View {
+    let other = session.has_mails();
+    let words = move |service: Option<Service>| match service {
+        Some(Service::Google) => "Connecte ton Gmail",
+        Some(Service::Microsoft) => "Connecte ton Outlook",
+        None if other => "Ajoute une boîte mail",
+        None => "Connecte ta boîte mail",
+    };
+    switch(with!([session] move || session.service.get()), move |service, _| {
+        row().gap(13.).items_center().when_some(service, |view, service| view.child(service_mark(service, 26.))).child(
+            text(words(service)).heading(1).text_size(26.).font_weight(600).letter_spacing(-0.6).line_height(33.),
+        )
+    })
 }
 
 fn paragraph(words: &str) -> View {
@@ -53,8 +64,24 @@ fn paragraph(words: &str) -> View {
 }
 
 fn offer(session: &Session) -> View {
-    let choice = |label: &str, service: Service| {
-        quiet(None, label).on_click(with!([session] move || session.choose(Some(service))))
+    let choice = |label: &str, about: &str, service: Service| {
+        tinted(plain(label), CARD, RAISED)
+            .h(64.)
+            .px(18.)
+            .gap(16.)
+            .rounded(10.)
+            .items_center()
+            .border_1()
+            .border_color(EDGE)
+            .child(service_mark(service, 24.))
+            .child(filling(
+                column()
+                    .gap(3.)
+                    .items_stretch()
+                    .child(text(label.to_owned()).text_size(14.5).font_weight(500))
+                    .child(muted(about, 12.5)),
+            ))
+            .on_click(with!([session] move || session.choose(Some(service))))
     };
     column()
         .gap(18.)
@@ -64,8 +91,8 @@ fn offer(session: &Session) -> View {
             column()
                 .gap(10.)
                 .items_stretch()
-                .child(choice("Gmail", Service::Google))
-                .child(choice("Outlook ou Hotmail", Service::Microsoft)),
+                .child(choice("Gmail", "Avec un mot de passe d'application", Service::Google))
+                .child(choice("Outlook ou Hotmail", "Dans ton navigateur, chez Microsoft", Service::Microsoft)),
         )
         .when(session.has_mails(), |view| {
             view.child(
@@ -91,6 +118,7 @@ fn boxed(label: &str, hint: &str, value: &Signal<String>, secret: bool, first: O
         Some(cx) => focused(field, start, cx),
         None => field,
     };
+    let field = filling(menu::editing(field));
     let line = row().h(40.).px(12.).items_center().rounded(8.).border_1().border_color(EDGE).child(field);
     column().gap(8.).items_stretch().child(paragraph(label)).child(line)
 }
@@ -115,7 +143,7 @@ fn step(number: &str, words: &str) -> View {
     row()
         .gap(12.)
         .items_start()
-        .child(text(number).text_size(13.5).line_height(21.).font_weight(600))
+        .child(text(number).w(9.).shrink_0().text_size(13.5).line_height(21.).font_weight(600))
         .child(filling(text(words).text_size(13.5).line_height(21.).text_wrap(true)))
 }
 
