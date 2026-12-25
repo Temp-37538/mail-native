@@ -46,6 +46,11 @@ const BLOCKED: &str =
     "Microsoft n'autorise pas cette boîte à envoyer depuis une autre appli que la sienne. Envoie depuis outlook.com.";
 /// How often what arrives is shown, the first time.
 const SHOW_EVERY: Duration = Duration::from_secs(3);
+/// A place, for all the accounts or for one.
+type Shelf = (Place, Option<u32>);
+
+/// How many places the mouse goes back through.
+const TRAIL_MAX: usize = 50;
 /// How many changes can be taken back.
 const UNDO_MAX: usize = 50;
 
@@ -195,6 +200,8 @@ pub struct Shared {
     pub place: Signal<Place>,
     /// The account chosen under it, or all of them.
     pub only: Signal<Option<u32>>,
+    /// The places shown before, for the "back" button of a mouse.
+    trail: Rc<RefCell<Vec<Shelf>>>,
     pub query: Signal<String>,
     pub unread_only: Signal<bool>,
     pub items: Signal<Vec<Arc<Summary>>>,
@@ -206,6 +213,8 @@ pub struct Shared {
     turn: Cell<u64>,
 
     pub selected: Signal<Option<MailId>>,
+    /// The last one closed to come back to the list.
+    left: Rc<RefCell<Option<MailId>>>,
     pub message: Signal<Option<Rc<Message>>>,
     /// Where the message shows, when it has a page.
     pub sheet: Sheet,
@@ -300,6 +309,8 @@ impl App {
             offset: r.signal(0.),
             turn: Cell::new(0),
             selected: r.signal(None),
+            left: Rc::default(),
+            trail: Rc::default(),
             message: r.signal(None),
             sheet: Sheet::new(r, tasks),
             doubt: r.signal(None),
@@ -610,6 +621,18 @@ impl App {
 
     /// Opens a place, for all the accounts or `only` one.
     pub fn go(&self, place: Place, only: Option<u32>) {
+        let before = (self.place.get_untracked(), self.only.get_untracked());
+        if before != (place, only) {
+            let mut trail = self.trail.borrow_mut();
+            if trail.len() == TRAIL_MAX {
+                trail.remove(0);
+            }
+            trail.push(before);
+        }
+        self.show_place(place, only);
+    }
+
+    fn show_place(&self, place: Place, only: Option<u32>) {
         self.layout.visit(place);
         self.query.set(String::new());
         self.unread_only.set(false);
@@ -617,6 +640,36 @@ impl App {
         self.only.set(only);
         self.close();
         self.relist();
+    }
+
+    /// Leaves what is in front: a dialog, the mail being written, the mail
+    /// open, then the search. Whether there was one.
+    pub fn go_back(&self) -> bool {
+        if self.picture.set(None) || self.doubt.set(None) || self.settings.set(None) {
+            return true;
+        }
+        if self.writing.with_untracked(Option::is_some) {
+            self.stop_writing();
+        } else if self.selected.with_untracked(Option::is_some) {
+            *self.left.borrow_mut() = self.selected.get_untracked();
+            self.close();
+        } else if !self.query.with_untracked(String::is_empty) {
+            self.clear_search();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The same, then the place shown before: the "back" button of a mouse.
+    pub fn go_further_back(&self) {
+        if self.go_back() {
+            return;
+        }
+        let before = self.trail.borrow_mut().pop();
+        if let Some((place, only)) = before {
+            self.show_place(place, only);
+        }
     }
 
     /// The question changed: its answer is read from the top.
@@ -724,7 +777,10 @@ impl App {
             0 => return,
             count => count - 1,
         };
-        self.open_at(self.position().map_or(0, |at| at.saturating_add_signed(by).min(last)));
+        // From the mail just closed, if none is open.
+        let left = || self.left.borrow().as_ref().and_then(|id| self.position_of(id));
+        let from = self.position().or_else(left);
+        self.open_at(from.map_or(0, |at| at.saturating_add_signed(by).min(last)));
     }
 
     pub fn open_at(&self, at: usize) {

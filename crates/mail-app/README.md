@@ -105,6 +105,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - `App::ask` fait le travail de la boîte sur un autre fil, dans l'ordre demandé. `App::exchange` attend le serveur sur un deuxième : chaque minute, après un changement, après un envoi et sur F5.
 - Un mail compte comme lu après 0,6 s : ceux que les flèches traversent restent non lus.
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
+- Échap et le bouton « retour » de la souris passent par `App::go_back` : dialogue, écriture, mail ouvert, puis recherche. La souris revient ensuite aux dossiers d'avant.
 - Un mail s'écrit dans la colonne de lecture (`screens/write.rs`). Ouvrir un autre mail pendant ce temps enregistre le brouillon.
 - Pas de cartes : le propriétaire ne les aime pas. Des lignes fines séparent, et les boutons `quiet` n'ont pas de bordure.
 - Un bouton de zgx se peint lui-même en gris au survol et à l'appui : `plain` l'en empêche.

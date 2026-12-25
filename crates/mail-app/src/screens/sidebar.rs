@@ -109,7 +109,7 @@ pub fn sidebar(app: &App) -> View {
             .child(title_strip())
             .child(column().w_full().mt(2.).mb(14.).pr(BAR).items_stretch().shrink_0().child(write))
             .child(places)
-            .child(column().pr(BAR).gap(2.).items_stretch().child(settings).child(state(&app)))
+            .child(column().pr(BAR).gap(2.).items_stretch().child(state(&app)).child(settings))
     })
 }
 

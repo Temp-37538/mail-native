@@ -93,7 +93,7 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
     if let Some(page) = &message.page {
         app.sheet.show(page, page.remote && app.preferences.always_images.get_untracked());
         let bar = toolbar(app, is_draft);
-        let top = head(column().w_full().max_w(COLUMN).px(SIDE).pt(22.).items_stretch())
+        let top = head(column().w_full().px(SIDE).pt(22.).items_stretch())
             .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mb(14.)));
         let top = column().w_full().shrink_0().items_start().child(readable(app, top));
         let (app, message, page) = (app.clone(), message.clone(), page.clone());
@@ -117,8 +117,8 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
             .child(top)
             .child(body.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.));
     }
-    let content = head(column().w_full().max_w(COLUMN).px(SIDE).pt(22.).pb(56.).items_stretch())
-        .child(content::plain(&message.body))
+    let content = head(column().w_full().px(SIDE).pt(22.).pb(56.).items_stretch())
+        .child(content::plain(&message.body).max_w(COLUMN))
         .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mt(28.)))
         .child(div().h(1.).mt(32.).mb(10.).bg(BORDER))
         // The first words, not their button, are under the text.
@@ -262,11 +262,35 @@ fn people(app: &App, message: &Message) -> View {
     let account = app.line(message.id.account).filter(|_| app.several());
     column().w_full().pt(16.).pb(26.).gap(5.).items_stretch().child(name).child(
         row()
+            .w_full()
             .gap(7.)
-            .items_center()
-            .when_some(account, |view, line| view.child(account_mark(line, 13.)))
-            .child(filling(muted(to, 13.).truncate())),
+            .items_start()
+            .when_some(account, |view, line| view.child(account_mark(line, 13.).h(20.)))
+            .child(filling(unrolled(to))),
     )
+}
+
+/// Words on one line, that a click shows whole and back.
+fn unrolled(words: String) -> View {
+    component(move |cx| {
+        let whole = cx.state(false);
+        let shown = switch(
+            with!([whole] move || whole.get()),
+            with!([words] move |whole, _| {
+                let line = muted(words.clone(), 13.).line_height(20.);
+                if whole { line.text_wrap(true) } else { line.truncate() }
+            }),
+        );
+        plain(words)
+            .w_full()
+            .rounded(4.)
+            .justify_start()
+            .child(shown.flex_col().items_stretch().w_full().min_w(0.))
+            .on_click(move || {
+                whole.update(|whole| *whole = !*whole);
+            })
+    })
+    .w_full()
 }
 
 /// An address that a click copies.
