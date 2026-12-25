@@ -21,10 +21,13 @@ pub const BACKGROUND: Color = gray(0);
 pub const CARD: Color = gray(15);
 pub const RAISED: Color = gray(28);
 pub const RAISED_MORE: Color = gray(42);
+const SWITCH_OFF: Color = gray(82);
 /// Between the lines of a form.
 pub const LINE: Color = gray(24);
 /// Between the parts of the window.
 pub const BORDER: Color = gray(34);
+/// Between two mails of the list, and between two days.
+pub const BETWEEN: Color = gray(52);
 /// Around what can be pressed or typed in, and what lies over the rest.
 pub const EDGE: Color = gray(54);
 pub const TEXT: Color = gray(237);
@@ -131,7 +134,9 @@ pub fn plain(label: impl Into<String>) -> View {
         .p(0.)
         .bg(rgba(0))
         .cursor(Cursor::Pointer)
-        .hover(|s| s.opacity(1.))
+        // Neither changes by itself: zgx would paint its own grey over the colour.
+        .hover(|s| s)
+        .active(|s| s)
         .focus(|s| s.stroke(2., fade(PRIMARY, 0.7), StrokeAlign::Inside))
 }
 
@@ -250,10 +255,13 @@ pub fn toggle(
         let start = cx.runtime().untracked(&target);
         let part = follow(cx, start, QUICK, target);
         let knob = div().size(14., 14.).rounded(7.).reactive_style(with!([part] move || {
-            let part = part.get();
-            Styles::new().bg(mix(MUTED, ON_PRIMARY, part)).translate(14. * part, 0.)
+            // Always black: from grey, it would be lost in its track half way.
+            Styles::new().bg(ON_PRIMARY).translate(14. * part.get(), 0.)
         }));
         let checked = with!([on] move || on() == Some(true));
+        let strength = with!([able] move || if able() { 1. } else { 0.4 });
+        let start = cx.runtime().untracked(&strength);
+        let strength = follow(cx, start, QUICK, strength);
         plain(label)
             .role(Role::Switch)
             .checked_when(checked)
@@ -263,10 +271,7 @@ pub fn toggle(
             .rounded(10.)
             .items_center()
             .justify_start()
-            .reactive_style(with!([able] move || {
-                let opacity = if able() { 1. } else { 0.35 };
-                Styles::new().bg(mix(RAISED_MORE, PRIMARY, part.get())).opacity(opacity)
-            }))
+            .reactive_style(move || Styles::new().bg(mix(SWITCH_OFF, PRIMARY, part.get())).opacity(strength.get()))
             .child(knob)
             .on_click(move || {
                 if able() {

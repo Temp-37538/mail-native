@@ -233,7 +233,7 @@ fn day(name: &str) -> View {
         .pl(34.)
         .items_center()
         .border_edges(UNDER)
-        .border_color(BORDER)
+        .border_color(BETWEEN)
         .child(text(name.to_owned()).text_size(12.).font_weight(500).text_color(FAINT))
 }
 
@@ -302,7 +302,7 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
         .gap(9.)
         .items_center()
         .border_edges(UNDER)
-        .border_color(BORDER)
+        .border_color(BETWEEN)
         .cursor(Cursor::Pointer)
         .role(Semantic::ListBoxOption)
         .focusable(false)
