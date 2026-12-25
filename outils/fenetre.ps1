@@ -70,17 +70,23 @@ function Measure-Wheel($x, $y) {
   $point = [int[]]($x, $y)
   [Win.Mouse]::ClientToScreen($script:window, $point) | Out-Null
   [Win.Mouse]::SetCursorPos($point[0], $point[1]) | Out-Null
-  Start-Sleep -Milliseconds 500
-  $picture = New-Object System.Drawing.Bitmap 60, 160
-  $brush = [System.Drawing.Graphics]::FromImage($picture)
-  $seen = New-Object System.Collections.Generic.HashSet[string]
-  [Win.Mouse]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero)
-  $clock = [Diagnostics.Stopwatch]::StartNew()
-  while ($clock.ElapsedMilliseconds -lt 600) {
-    $brush.CopyFromScreen($point[0], $point[1], 0, 0, $picture.Size)
-    $stream = New-Object IO.MemoryStream
-    $picture.Save($stream, [System.Drawing.Imaging.ImageFormat]::Bmp)
-    $seen.Add([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream.ToArray()))) | Out-Null
+  # Une premiere fois a vide : le temps de se preparer ne compte pas.
+  foreach ($notch in 0, -120) {
+    Start-Sleep -Milliseconds 500
+    $pictures = [Collections.Generic.List[System.Drawing.Bitmap]]::new()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    [Win.Mouse]::mouse_event(0x800, 0, 0, $notch, [IntPtr]::Zero)
+    while ($clock.ElapsedMilliseconds -lt 700) {
+      $picture = [System.Drawing.Bitmap]::new(60, 160)
+      [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($point[0], $point[1], 0, 0, $picture.Size)
+      $pictures.Add($picture)
+    }
   }
-  $seen.Count
+  $seen = $pictures | ForEach-Object {
+    $stream = [IO.MemoryStream]::new()
+    $_.Save($stream, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream.ToArray()))
+  } | Select-Object -Unique
+  Write-Host "Molette : $($pictures.Count) captures, $(@($seen).Count) images"
+  @($seen).Count
 }
