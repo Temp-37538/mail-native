@@ -3,6 +3,7 @@
 //! Himalaya et les agents. Rien ici ne parle à un serveur directement.
 mod account;
 pub mod agents;
+pub mod asks;
 mod drafts;
 mod google;
 mod homes;
@@ -40,6 +41,12 @@ impl Home {
     /// The name of its secret in the vault.
     pub fn secret(&self) -> String {
         format!("compte-{}", self.number)
+    }
+
+    /// The folder of the app, common to all the accounts.
+    fn common(&self) -> PathBuf {
+        let up = if self.number == 1 { 0 } else { 2 };
+        self.data.ancestors().nth(up).unwrap_or(&self.data).to_owned()
     }
 
     fn store(&self) -> PathBuf {

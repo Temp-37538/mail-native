@@ -8,7 +8,10 @@
 //! of `outils/faux-google`, stands for the last two, and so does
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
 use mail_data::{Accounts, Change, Draft, Error, Mailbox, Place, Query, Role, Summary};
-use mail_store::{Account, Home, Homes, Store, Tools};
+use mail_store::{
+    Account, Home, Homes, Right, Rights, Store, Tools,
+    asks::{self, Ask, Named, Sorting, Written},
+};
 use serde_json::{Value, json};
 use std::{
     env::{consts::EXE_SUFFIX, temp_dir, var},
@@ -69,17 +72,22 @@ fn open(name: &str) -> Trial {
 }
 
 fn open_in(home: Home) -> Trial {
+    let account = connect(&home);
+    Trial { store: Store::open(home.clone(), account).expect("opened"), home }
+}
+
+fn connect(home: &Home) -> Account {
     let given_up = AtomicBool::new(false);
     let account = if var("MAIL_GOOGLE").is_ok() {
-        Account::connect_google(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), GMAIL)
+        Account::connect_google(home, &var("MAIL_ESSAI_ADRESSE").unwrap(), GMAIL)
     } else if var("MAIL_MICROSOFT").is_ok() {
-        Account::connect_outlook(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), accept, &given_up)
+        Account::connect_outlook(home, &var("MAIL_ESSAI_ADRESSE").unwrap(), accept, &given_up)
     } else {
-        Account::connect(&home, &var("MAIL_ESSAI_ADRESSE").unwrap(), &var("MAIL_ESSAI_CLE").unwrap())
+        Account::connect(home, &var("MAIL_ESSAI_ADRESSE").unwrap(), &var("MAIL_ESSAI_CLE").unwrap())
     };
     let account = account.expect("connected");
-    assert_eq!(Account::saved(&home).as_ref(), Some(&account));
-    Trial { store: Store::open(home.clone(), account).expect("opened"), home }
+    assert_eq!(Account::saved(home).as_ref(), Some(&account));
+    account
 }
 
 impl Trial {
@@ -515,4 +523,58 @@ fn two_accounts_live_side_by_side() {
     again.forget().unwrap();
     drop(again);
     fs::remove_dir_all(data).unwrap();
+}
+
+/// An agent changes what the person allowed and nothing else, window open or
+/// closed.
+#[test]
+#[ignore = "il faut le faux Gmail ou le faux Microsoft"]
+fn agents_change_only_what_is_allowed() {
+    let home = home("droits");
+    let account = connect(&home);
+    let store = Arc::new(Store::open(home.clone(), account.clone()).unwrap());
+    store.exchange(true).expect("exchanged");
+    asks::watch(&store);
+    let list = |place| store.list(&everywhere(place)).unwrap();
+    let address = account.address.clone();
+    let allow = |right, on| Rights::open(&home.data).set(&address, right, on).unwrap();
+    let written =
+        |subject: &str| Written { to: address.clone(), subject: subject.into(), body: "Voici".into(), answers: None };
+    let mail = list(Place::Folder(Role::Inbox))[0].clone();
+    let (seq, mailbox) = mail.id.local.split_once('@').unwrap();
+    let named = || Named { mailbox: mailbox.into(), message_id: seq.into() };
+    let star = |action| Ask::Sort { mail: named(), action };
+    let asks = |name: &str| [Ask::Draft(written(name)), Ask::Send(written(name)), star(Sorting::Star)];
+
+    // The window open: nothing is allowed at first.
+    let count = || (list(Place::Folder(Role::Drafts)).len(), list(Place::Starred).len());
+    let before = count();
+    for ask in asks("Interdit") {
+        assert!(asks::ask(&home, &account, ask).unwrap_err().contains("does not allow"));
+    }
+    assert_eq!(count(), before);
+    for right in [Right::Draft, Right::Sort, Right::Send] {
+        allow(right, true);
+    }
+    for ask in asks("Permis fenêtre ouverte") {
+        asks::ask(&home, &account, ask).unwrap();
+    }
+    assert_eq!(count(), (before.0 + 1, before.1 + 1));
+    assert_eq!(store.exchange(true).unwrap().sent, 1);
+
+    // The window closed.
+    drop(store);
+    asks::ask(&home, &account, star(Sorting::Unstar)).unwrap();
+    assert_eq!(asks::ask(&home, &account, Ask::Send(written("Permis fenêtre fermée"))).unwrap(), "The mail was sent.");
+    allow(Right::Send, false);
+    assert!(asks::ask(&home, &account, Ask::Send(written("Interdit"))).unwrap_err().contains("does not allow"));
+    let trial = Trial { store: Store::open(home.clone(), account).unwrap(), home };
+    trial.wait_for(Role::Inbox, "Permis fenêtre ouverte");
+    trial.wait_for(Role::Inbox, "Permis fenêtre fermée");
+    assert!(trial.find(Role::Sent, "Interdit").is_none());
+    assert_eq!(trial.list(Place::Starred, "").len(), before.1);
+}
+
+fn everywhere(place: Place) -> Query {
+    Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() }
 }

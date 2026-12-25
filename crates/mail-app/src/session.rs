@@ -105,7 +105,11 @@ impl Session {
         for (home, account) in session.homes.saved() {
             let address = account.address.clone();
             match Store::open(home, account) {
-                Ok(store) => session.stores.borrow_mut().push(Arc::new(store)),
+                Ok(store) => {
+                    let store = Arc::new(store);
+                    mail_store::asks::watch(&store);
+                    session.stores.borrow_mut().push(store);
+                }
                 Err(error) => failures.push(format!("{address} : {error}")),
             }
         }
@@ -246,6 +250,7 @@ impl Session {
                         session.password.set(String::new());
                         let mut stores = session.stores.borrow_mut();
                         if !stores.iter().any(|known| known.number() == store.number()) {
+                            mail_store::asks::watch(&store);
                             stores.push(store);
                             stores.sort_by_key(|store| store.number());
                         }
