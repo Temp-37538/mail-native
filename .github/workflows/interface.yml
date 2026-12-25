@@ -149,14 +149,14 @@ jobs:
           Click-At $app 440 200 6
           Save-Screen 13-mail-html
           if ((Get-Item $visits).Length -ne 0) { Get-Content $visits; Write-Error "Le mail a appele son expediteur"; exit 1 }
-          Click-At $app 1180 293 5
+          Click-At $app 1165 270 5
           Save-Screen 14-images-affichees
           if ((Get-Item $visits).Length -eq 0) { Write-Error "Les images n'ont pas ete demandees"; exit 1 }
           [Win.Mouse]::SetCursorPos(1050, 700) | Out-Null
           1..6 | ForEach-Object { [Win.Mouse]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero); Start-Sleep -Milliseconds 150 }
           Start-Sleep -Seconds 1
           Save-Screen 15-bas-du-mail
-          Click-At $app 740 233 2
+          Click-At $app 737 225 2
           Save-Screen 16-image-jointe
           Press "{ESC}" 1
           # D'un mail mis en page a un autre, pour le temps.

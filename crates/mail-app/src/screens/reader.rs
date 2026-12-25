@@ -22,7 +22,7 @@ use zgx::{
 /// The widest a line of text is comfortable to read.
 const COLUMN: f32 = 760.;
 /// Between the mail and the list: the icons above start there too.
-const SIDE: f32 = 36.;
+pub const SIDE: f32 = 36.;
 
 pub fn reader(app: &App) -> View {
     let shown = filling(
@@ -80,7 +80,7 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
         app.sheet.show(page, false);
         let bar = toolbar(app, is_draft);
         let top = head(column().w_full().max_w(COLUMN).px(SIDE).pt(22.).items_stretch())
-            .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mb(18.)));
+            .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mb(14.)));
         let top = column().w_full().shrink_0().items_start().child(readable(app, top));
         let (app, message, page) = (app.clone(), message.clone(), page.clone());
         // The text, where nothing can show the page.

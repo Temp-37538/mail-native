@@ -1,4 +1,5 @@
 //! What a mail holds: its page or its text, and its files.
+use super::reader::SIDE;
 use crate::{
     app::{App, Peek},
     files,
@@ -13,6 +14,9 @@ use zgx::{
     style::ObjectFit,
 };
 
+/// Between a page and the edges of the reader.
+const EDGE_OF_PAGE: f32 = 16.;
+
 /// A mail that is only text.
 pub fn plain(body: &str) -> View {
     text(body.to_owned()).text_size(15.).line_height(25.).text_wrap(true).selectable(true)
@@ -25,15 +29,24 @@ pub fn page(app: &App, page: &Arc<Page>) -> View {
     let pointed = with!([app] move || app.sheet.pointed());
     let pointed = switch_or_none(pointed, |address, _| address.map(|address| destination(&address)));
     let sheet = app.sheet.view().w_full().h_full().rounded(8.).overflow_hidden();
-    column().w_full().flex_grow(1.).flex_basis(0.).min_h(0.).px(16.).pb(16.).items_stretch().child(banner).child(
-        overlay()
-            .w_full()
-            .flex_grow(1.)
-            .flex_basis(0.)
-            .min_h(0.)
-            .child(sheet)
-            .child(div().absolute().left(8.).bottom(8.).max_w(560.).child(pointed)),
-    )
+    column()
+        .w_full()
+        .flex_grow(1.)
+        .flex_basis(0.)
+        .min_h(0.)
+        .px(EDGE_OF_PAGE)
+        .pb(16.)
+        .items_stretch()
+        .child(banner)
+        .child(
+            overlay()
+                .w_full()
+                .flex_grow(1.)
+                .flex_basis(0.)
+                .min_h(0.)
+                .child(sheet)
+                .child(div().absolute().left(8.).bottom(8.).max_w(560.).child(pointed)),
+        )
 }
 
 /// The images would tell the sender that the mail is read: only when asked.
@@ -41,15 +54,12 @@ fn banner(app: &App, page: &Arc<Page>) -> View {
     let show = with!([app, page] move || app.sheet.show(&page, true));
     row()
         .w_full()
-        .h(40.)
-        .pl(14.)
-        .pr(5.)
-        .mb(18.)
+        .h(34.)
+        .px(SIDE - EDGE_OF_PAGE)
+        .mb(14.)
         .gap(12.)
         .shrink_0()
         .items_center()
-        .rounded(8.)
-        .bg(CARD)
         .child(filling(muted("Les images de ce mail viennent d'internet.", 13.).truncate()))
         .child(quiet(None, "Afficher les images ?").on_click(show))
 }
@@ -73,17 +83,17 @@ pub fn files(app: &App, message: &Rc<Message>) -> View {
     component(move |cx| {
         let platform = cx.try_service::<PlatformService>();
         let tasks = cx.tasks();
-        let card = |(at, file): (usize, &mail_data::Attachment)| {
+        let one = |(at, file): (usize, &mail_data::Attachment)| {
             let (id, name) = (message.id.clone(), files::safe_name(&file.name));
-            let symbol = if files::kind(&name) == files::Kind::Picture { Icon::Image } else { Icon::File };
             let open = plain_button(&format!("Ouvrir {name}"))
-                .h_full()
-                .pl(12.)
-                .gap(10.)
+                .h(28.)
+                .px(8.)
+                .gap(8.)
                 .items_center()
-                .child(icon(symbol, 17., MUTED))
-                .child(text(name.clone()).text_size(13.).truncate().max_w(260.))
-                .child(text(weight(file.bytes)).text_size(12.).text_color(FAINT).shrink_0())
+                .rounded(6.)
+                .child(text(name.clone()).text_size(13.).truncate().max_w(300.))
+                .child(text(weight(file.bytes)).text_size(12.).text_color(FAINT).shrink_0());
+            let open = tinted(open, fade(RAISED, 0.), RAISED)
                 .on_click(with!([app, id, name] move || app.open_file(&id, at, name.clone())));
             let save = with!([app, platform, tasks] move || {
                 let Some(platform) = platform.clone() else { return };
@@ -100,23 +110,15 @@ pub fn files(app: &App, message: &Rc<Message>) -> View {
                     }
                 });
             });
-            let view = row()
-                .h(44.)
-                .pr(5.)
-                .gap(4.)
-                .items_center()
-                .rounded(8.)
-                .border_1()
-                .border_color(EDGE)
-                .child(open)
-                .child(icon_button(icon(Icon::Download, 16., MUTED), "Enregistrer", "Enregistrer", save));
-            tinted(view, CARD, RAISED)
+            let save = square_button(icon(Icon::Download, 14., FAINT), 28., "Enregistrer", "Enregistrer", save);
+            row().items_center().child(open).child(save)
         };
+        let names = message.attachments.iter().enumerate().map(one).collect::<Vec<_>>();
         row()
             .w_full()
-            .gap(8.)
-            .flex_wrap()
-            .children(message.attachments.iter().enumerate().map(card).collect::<Vec<_>>())
+            .gap(4.)
+            .child(row().h(28.).items_center().child(icon(Icon::Clip, 15., MUTED)))
+            .child(filling(row().gap(8.).flex_wrap().children(names)))
     })
 }
 
