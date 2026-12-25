@@ -430,7 +430,7 @@ const newsletter = `<!doctype html><html><head><title>x</title>
 <tr><td><img src="cid:couverture@atelier" width="560" height="150" alt=""></td></tr>
 <tr><td style="padding:28px 32px"><h1 style="margin:0 0 12px;font-size:26px">Le marché de janvier</h1>
 <p>Bonjour,</p><p>Les potiers et les menuisiers du quartier ouvrent leurs portes <b>samedi 9 janvier</b>, de 10 h à 18 h.</p>
-<p><img src="${SPY}/photo.png" width="496" height="90" alt="Photo des ateliers" style="background:#ddd"></p>
+<p><img src="${SPY.replace("http:", "https:")}/photo.png" width="496" height="90" alt="Photo des ateliers" style="background:#ddd"></p>
 <p><a href="https://atelier.example/programme" target="_blank" style="background:#285a46;color:#fff;padding:11px 18px;text-decoration:none">Voir le programme</a></p>
 <p>Ta banque : <a href="https://piege.example/connexion">https://www.mabanque.fr</a> · <a href="mailto:contact@atelier.example">Nous écrire</a></p>
 <form action="${SPY}/formulaire"><input name="passe" type="password"><button>Valider</button></form>

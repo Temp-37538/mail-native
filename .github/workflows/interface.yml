@@ -150,7 +150,7 @@ jobs:
           if ((Get-Item $visits).Length -ne 0) { Get-Content $visits; Write-Error "Le mail a appele son expediteur"; exit 1 }
           Click-At $app 925 306 5
           Save-Screen 21-images-affichees
-          if ((Get-Item $visits).Length -eq 0) { "::warning::Les images n'ont pas ete demandees" }
+          if ((Get-Item $visits).Length -eq 0) { Write-Error "Les images n'ont pas ete demandees"; exit 1 }
           [Win.Mouse]::SetCursorPos(850, 600) | Out-Null
           1..6 | ForEach-Object { [Win.Mouse]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero); Start-Sleep -Milliseconds 150 }
           Start-Sleep -Seconds 1
@@ -265,12 +265,6 @@ jobs:
       - run: cargo run --release --locked -p mail-app --example verrou
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-      # Le meme, sans la garde de Chromium pour les adresses locales.
-      - run: cargo run --release --locked -p mail-app --example verrou | grep -a permises
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        env:
-          WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: --disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWarn,BlockInsecurePrivateNetworkRequests
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

@@ -44,7 +44,6 @@ fn traps(spy: &str) -> Vec<(&'static str, String)> {
         ),
         of("script", r#"<script>new Image().src = "SPY/script"; document.title = "pris"</script>"#),
         of("image", r#"<img src="SPY/image"><img src="data:," onerror="new Image().src='SPY/erreur'">"#),
-        of("cadre", r#"<iframe src="SPY/cadre"></iframe>"#),
         of("film", r#"<video src="SPY/film" autoplay></video>"#),
         of("objet", r#"<object data="SPY/objet"></object>"#),
         of("dessin", r#"<svg width="9" height="9"><image href="SPY/dessin" width="9" height="9"/></svg>"#),
@@ -120,16 +119,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 alone += visits.len();
                 println!("verrouillé, {name} : {visits:?}");
             }
-            // The one thing no such rule stops: a connection made ahead, with
-            // nothing said on it. The cleaning takes every `link` away.
-            sheet.show(&page(format!("<link rel=\"preconnect\" href=\"{spy}\">")), false);
-            zgx::timer::sleep(Duration::from_secs(3)).await;
-            println!("connexion d'avance, que seul le nettoyage arrête : {:?}", take());
+            // What no such rule stops: a connection with nothing said on it,
+            // made ahead on Linux, for a frame then refused on Windows. The
+            // cleaning takes every `link` and `iframe` away.
+            for html in [
+                format!("<link rel=\"preconnect\" href=\"{spy}\">"),
+                format!("<iframe src=\"{spy}/cadre\"></iframe>"),
+            ] {
+                sheet.show(&page(html), false);
+                zgx::timer::sleep(Duration::from_secs(3)).await;
+                println!("connexion vide, que seul le nettoyage arrête : {:?}", take());
+            }
             sheet.show(&page(whole.clone()), false);
             zgx::timer::sleep(WAIT).await;
             let (locked, drawn) = (take(), sheet.is_drawn());
             println!("verrouillé, affiché {drawn} : {} appels {locked:?}", locked.len());
-            sheet.show(&page(whole), true);
+            // Said to be on https: this computer's own http address is not made so.
+            let image = format!("{whole}<img src=\"{}/permise\">", spy.replace("http:", "https:"));
+            sheet.show(&page(image), true);
             zgx::timer::sleep(WAIT).await;
             let images = take();
             println!("images permises : {} appels {images:?}", images.len());
@@ -140,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let program = |visits: &[String]| {
                 visits.iter().any(|line| ["/script", "/erreur", "/cadre"].iter().any(|one| line.contains(one)))
             };
-            let good = drawn && alone == 0 && locked.is_empty() && !program(&images) && program(&open);
+            let good = drawn && alone == 0 && locked.is_empty() && !images.is_empty() && !program(&images) && program(&open);
             std::process::exit(i32::from(!good));
         });
     })?;
