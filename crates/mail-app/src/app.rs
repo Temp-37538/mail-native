@@ -201,8 +201,9 @@ pub struct Shared {
     closed: Cell<bool>,
     exits: Exits,
 
-    /// The latest changes, with a number for a message to take back its own.
-    undos: RefCell<Vec<(u64, Before)>>,
+    /// The latest changes, with a number for a message to take back its own,
+    /// and whether the mail was open then: it opens again with it.
+    undos: RefCell<Vec<(u64, Before, bool)>>,
     changes: Cell<u64>,
 
     pub list: RefCell<Option<NodeHandle>>,
@@ -683,35 +684,37 @@ impl App {
     // ------------------------------------------------------------- changes --
 
     /// Remembers what a change can be taken back to.
-    fn remember(&self, before: Before) -> u64 {
+    fn remember(&self, before: Before, was_open: bool) -> u64 {
         let number = self.changes.get() + 1;
         self.changes.set(number);
         let mut undos = self.undos.borrow_mut();
         if undos.len() == UNDO_MAX {
             undos.remove(0);
         }
-        undos.push((number, before));
+        undos.push((number, before, was_open));
         number
     }
 
     /// Takes back the change of this number, unless it already was.
     fn undo(&self, number: u64) {
         let mut undos = self.undos.borrow_mut();
-        let Some(at) = undos.iter().position(|(known, _)| *known == number) else { return };
-        let (_, before) = undos.remove(at);
+        let Some(at) = undos.iter().position(|(known, ..)| *known == number) else { return };
+        let (_, before, was_open) = undos.remove(at);
         let id = before.id.clone();
         self.ask(
             move |accounts| accounts.undo(before),
             move |app, ()| {
                 app.refresh();
                 app.tell_server(id.account);
-                app.open(&id);
+                if was_open {
+                    app.open(&id);
+                }
             },
         );
     }
 
     pub fn undo_last(&self) {
-        let last = self.undos.borrow().last().map(|(number, _)| *number);
+        let last = self.undos.borrow().last().map(|(number, ..)| *number);
         match last {
             Some(number) => self.undo(number),
             None => self.tell("Rien à annuler"),
@@ -739,7 +742,8 @@ impl App {
             move |accounts| accounts.change(&id, change),
             |app, before| {
                 app.tell_server(before.id.account);
-                app.remember(before);
+                let was_open = app.is_open(&before.id);
+                app.remember(before, was_open);
                 app.refresh();
             },
         );
@@ -767,6 +771,7 @@ impl App {
     /// Moves a mail. It leaves the list at once. When it was open the next one
     /// opens: the same key again takes the next mail.
     fn take(&self, mail: &Arc<Summary>, to: Role, message: &'static str) {
+        let was_open = self.is_open(&mail.id);
         let leaves = to == Role::Trash || matches!(self.runtime.untracked(|| self.listed()), Place::Folder(_));
         if let (true, Some(at)) = (leaves, self.position_of(&mail.id)) {
             // An answer on its way still has it.
@@ -775,7 +780,7 @@ impl App {
                 items.remove(at);
             });
             match self.items.with_untracked(Vec::is_empty) {
-                _ if !self.is_open(&mail.id) => {}
+                _ if !was_open => {}
                 true => self.close(),
                 false => self.open_at(at),
             }
@@ -785,7 +790,7 @@ impl App {
             move |accounts| accounts.change(&id, Change::Move(to)),
             move |app, before| {
                 app.tell_server(before.id.account);
-                let number = app.remember(before);
+                let number = app.remember(before, was_open);
                 app.refresh();
                 let undo = with!([app] move || app.undo(number));
                 app.toast(Kind::Done, message, None, Some(Rc::new(undo)));

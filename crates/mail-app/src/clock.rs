@@ -72,7 +72,18 @@ fn days_from<Z: TimeZone>(now: DateTime<Z>) -> Vec<(i64, &'static str)> {
     days
 }
 
-/// Above a mail: `mardi 3 décembre 2026 à 14:32`
+/// Above a mail: `3 déc. à 14:32`, with its year when it is another.
+pub fn medium(seconds: i64) -> String {
+    medium_from(local(seconds), Local::now())
+}
+
+fn medium_from<Z: TimeZone>(at: DateTime<Z>, now: DateTime<Z>) -> String {
+    let year = if at.year() == now.year() { String::new() } else { format!(" {}", at.year()) };
+    let month = SHORT_MONTHS[at.month0() as usize];
+    format!("{} {month}{year} à {:02}:{:02}", at.day(), at.hour(), at.minute())
+}
+
+/// In full: `mardi 3 décembre 2026 à 14:32`
 pub fn long(seconds: i64) -> String {
     long_of(local(seconds))
 }
@@ -114,6 +125,8 @@ mod tests {
         assert_eq!(short(at(18, 12, 2026, 23)), "vendredi");
         assert_eq!(short(at(17, 12, 2026, 23)), "17 déc.");
         assert_eq!(short(at(31, 12, 2025, 23)), "31/12/2025");
+        assert_eq!(medium_from(at(3, 12, 2026, 8), now), "3 déc. à 08:05");
+        assert_eq!(medium_from(at(3, 12, 2025, 8), now), "3 déc. 2025 à 08:05");
         assert_eq!(long_of(at(24, 12, 2026, 8)), "jeudi 24 décembre 2026 à 08:05");
     }
 }
