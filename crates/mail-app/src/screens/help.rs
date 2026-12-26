@@ -1,4 +1,5 @@
 //! The keys of the app.
+use super::settings::heading;
 use crate::ui::*;
 use zgx::{compose::prelude::*, scene::Insets};
 
@@ -21,6 +22,15 @@ const SHORTCUTS: [(&str, &[&str]); 16] = [
     ("Envoyer", &["Ctrl Entrée"]),
 ];
 
+/// What can be typed in the search field, beside words.
+const SEARCHES: [(&str, &[&str]); 5] = [
+    ("Envoyé par quelqu'un", &["de:léa"]),
+    ("Envoyé à quelqu'un, en copie aussi", &["à:léa"]),
+    ("Dans l'objet seulement", &["objet:devis"]),
+    ("Avec une pièce jointe, ou celle de ce nom", &["pj:", "pj:facture"]),
+    ("Des mots qui se suivent", &["\"devis cuisine\""]),
+];
+
 pub fn shortcuts() -> View {
     let line = |(label, all): (&str, &[&str])| {
         row()
@@ -33,5 +43,9 @@ pub fn shortcuts() -> View {
             .child(filling(text(label.to_owned()).text_size(13.5)))
             .children(all.iter().map(|label| keys(label)).collect::<Vec<_>>())
     };
-    column().items_stretch().children(SHORTCUTS.map(line))
+    column()
+        .items_stretch()
+        .children(SHORTCUTS.map(line))
+        .child(heading("Préciser une recherche").mt(28.))
+        .children(SEARCHES.map(line))
 }

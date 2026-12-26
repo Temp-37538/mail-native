@@ -3,10 +3,11 @@
 mod mails;
 
 use crate::{
-    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Place,
-    Query, Role, Service, Summary,
+    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, MailId, Mailbox, Message, Person,
+    Place, Query, Role, Service, Summary,
     accounts::addressees,
-    text::{fold, preview, words},
+    search::{Looked, searched},
+    text::{fold, preview},
 };
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -18,15 +19,18 @@ struct Mail {
     /// Those in copy, then those in hidden copy.
     copies: [String; 2],
     attachments: Vec<Attachment>,
-    /// All of it that a search looks at, folded.
+    /// See [`searched`].
     searched: String,
+    /// Its text, folded.
+    text: String,
 }
 
 impl Mail {
     fn new(summary: Summary, body: String, attachments: Vec<Attachment>) -> Self {
         let Summary { from, to, subject, .. } = &summary;
-        let searched = fold(&format!("{}\n{}\n{to}\n{subject}\n{body}", from.name, from.address));
-        Self { summary: Arc::new(summary), body, copies: Default::default(), attachments, searched }
+        let searched = searched(&format!("{} {}", from.name, from.address), [&**to].into_iter(), subject);
+        let text = fold(&body);
+        Self { summary: Arc::new(summary), body, copies: Default::default(), attachments, searched, text }
     }
 }
 
@@ -97,21 +101,38 @@ impl Mailbox for Demo {
         Ok(folders)
     }
 
-    fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error> {
-        let words = words(&query.text);
-        let wanted = |mail: &&Mail| {
+    fn find(&self, query: &Query) -> Result<Vec<(Found, Arc<Summary>)>, Error> {
+        let own = self.owner().address;
+        let find = |mail: &Mail| {
             let summary = &mail.summary;
-            summary.is_in(query.place, &query.blocked)
-                && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id))
-                && words.iter().all(|word| mail.searched.contains(word.as_str()))
+            let is_there = summary.is_in(query.place, &query.blocked)
+                && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id));
+            let Some(search) = &query.search else { return is_there.then_some(Found::People) };
+            let around = mail.searched.replace(&own, "");
+            let in_text = search.anywhere.iter().all(|word| mail.text.contains(word) || around.contains(word));
+            let names: Vec<String> = mail.attachments.iter().map(|file| fold(&file.name)).collect();
+            let in_files = search.files.iter().all(|word| names.iter().any(|name| name.contains(word)));
+            let is_written = matches!(summary.folder, Role::Sent | Role::Drafts);
+            let find = || {
+                search.find(Looked {
+                    lines: &mail.searched,
+                    own: &own,
+                    is_written,
+                    attached: summary.attached,
+                    in_text,
+                    in_files,
+                })
+            };
+            is_there.then(find).flatten()
         };
-        Ok(self.state().mails.iter().filter(wanted).map(|mail| mail.summary.clone()).collect())
+        let state = self.state();
+        Ok(state.mails.iter().filter_map(|mail| Some((find(mail)?, mail.summary.clone()))).collect())
     }
 
     fn written_to(&self) -> Result<Vec<Person>, Error> {
         let query = Query {
             place: Place::Folder(Role::Sent),
-            text: String::new(),
+            search: None,
             unread_only: false,
             keep: None,
             blocked: Arc::default(),
@@ -221,7 +242,7 @@ impl Mailbox for Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Place;
+    use crate::{Place, Search};
 
     const NOW: i64 = 1_798_100_000;
 
@@ -230,7 +251,7 @@ mod tests {
     }
 
     fn query(place: Place) -> Query {
-        Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() }
+        Query { place, search: None, unread_only: false, keep: None, blocked: Arc::default() }
     }
 
     fn count(demo: &Demo, role: Role) -> (usize, usize) {
@@ -259,7 +280,8 @@ mod tests {
     #[test]
     fn a_search_wants_every_word_anywhere_in_the_mail() {
         let demo = demo();
-        let find = |text: &str| demo.list(&Query { text: text.into(), ..query(Place::Everywhere) }).unwrap();
+        let find =
+            |text: &str| demo.list(&Query { search: Some(Search::new(text)), ..query(Place::Everywhere) }).unwrap();
         let found = find("DEVIS cuisine");
         assert!(!found.is_empty() && found.len() < 20);
         assert_eq!(found, find("cuisine devis"));

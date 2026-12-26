@@ -116,6 +116,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Chaque minute, seuls les 90 derniers jours sont regardés ; les plus anciens le sont toutes les heures : une lecture faite ailleurs sur un vieux mail se voit donc dans l'heure. Ce qui est fait ici part tout de suite, quel que soit l'âge du mail.
 - Gmail limite à 2 500 Mo par jour ce qu'une appli reçoit (<https://support.google.com/a/answer/1071518>) : l'appli prend au plus 1,1 Go d'anciens mails par jour et par compte, la suite le lendemain.
 - Réduire la période, ou un jour de plus, retire de ce PC les mails trop vieux (`PimdirStore::evict_before`). Rien n'est demandé au serveur, et rien n'est retiré tant qu'un changement attend de partir. L'allonger les fait revenir.
+- La recherche (`mail-data/src/search.rs`) montre d'abord les mails des personnes trouvées, puis les objets, puis le contenu, avec le passage du mail où est le mot. Si rien n'a ce mot, elle accepte une lettre de travers dans les noms et les objets. `de:`, `à:`, `objet:` et `pj:` précisent ; la liste est dans les réglages, « Raccourcis clavier ». L'adresse du propriétaire ne compte pas, tous ses mails l'ont. Le contenu se cherche à partir de trois lettres. Mesuré avec 1 200 mails : 14 ms au plus par lettre tapée.
 - La recherche ne trouve que ce qui est sur ce PC. Les agents reçoivent `onlySince` quand tout n'y est pas.
 
 ## Reste à faire

@@ -9,8 +9,8 @@ use crate::{
     toaster::{Kind, Toast, Toasts},
 };
 use mail_data::{
-    Accounts, Before, Change, Draft, Error, Exchange, Folder, MailId, Message, Person, Place, Query, Request, Role,
-    Service, Summary, accounts::Look,
+    Accounts, Before, Change, Draft, Error, Exchange, Folder, Found, MailId, Message, Person, Place, Query, Request,
+    Role, Search, Service, Summary, accounts::Look,
 };
 use mail_store::Period;
 use std::{
@@ -18,7 +18,10 @@ use std::{
     ops::Deref,
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use zgx::{
@@ -238,12 +241,14 @@ pub struct Shared {
     pub query: Signal<String>,
     pub unread_only: Signal<bool>,
     pub items: Signal<Vec<Arc<Summary>>>,
+    /// Where each section of a search begins among them.
+    pub sections: Signal<Vec<(usize, Found)>>,
     /// Those of the addresses to suggest, read as a mail is begun.
     pub people: Signal<Vec<Person>>,
     pub loaded: Signal<bool>,
     pub offset: Signal<f32>,
     /// Answers to an earlier question are dropped.
-    turn: Cell<u64>,
+    turn: Arc<AtomicU64>,
 
     pub selected: Signal<Option<MailId>>,
     /// The last one closed to come back to the list.
@@ -279,8 +284,8 @@ pub struct Shared {
     sending: RefCell<Vec<Held>>,
 
     pub list: RefCell<Option<NodeHandle>>,
-    /// The first mail of each day listed: a line of its own is above it.
-    pub days: RefCell<Vec<usize>>,
+    /// The first mail of each part of the list: a title is above it.
+    pub titles: RefCell<Vec<usize>>,
     pub search: RefCell<Option<NodeHandle>>,
     /// What a mail is written in.
     pub pane: RefCell<Option<NodeHandle>>,
@@ -344,10 +349,11 @@ impl App {
             query: r.signal(String::new()),
             unread_only: r.signal(false),
             items: r.signal(Vec::new()),
+            sections: r.signal(Vec::new()),
             people: r.signal(Vec::new()),
             loaded: r.signal(false),
             offset: r.signal(0.),
-            turn: Cell::new(0),
+            turn: Arc::default(),
             selected: r.signal(None),
             left: Rc::default(),
             trail: Rc::default(),
@@ -367,7 +373,7 @@ impl App {
             changes: Cell::new(0),
             sending: RefCell::default(),
             list: RefCell::default(),
-            days: RefCell::default(),
+            titles: RefCell::default(),
             search: RefCell::default(),
             pane: RefCell::default(),
             clipboard: RefCell::default(),
@@ -675,13 +681,13 @@ impl App {
 
     /// Reads the list and the counts again. What is shown stays meanwhile.
     pub fn refresh(&self) {
-        let turn = self.turn.get() + 1;
-        self.turn.set(turn);
+        let turn = self.turn.fetch_add(1, Ordering::Relaxed) + 1;
+        let latest = self.turn.clone();
         let (only, query) = self.runtime.untracked(|| {
             let place = self.listed();
             let query = Query {
                 place,
-                text: self.query.get(),
+                search: Some(self.query.get()).filter(|text| !text.trim().is_empty()).map(|text| Search::new(&text)),
                 unread_only: self.unread_only.get(),
                 keep: self.selected.get(),
                 blocked: Arc::default(),
@@ -689,12 +695,17 @@ impl App {
             (if place == Place::Everywhere { None } else { self.only.get() }, query)
         });
         self.ask(
-            move |accounts| Ok(accounts.look(only, query)),
-            move |app, Look { folders, items, problem }| {
-                if app.turn.get() == turn {
-                    app.folders.set(folders);
-                    app.items.set(items);
-                    app.loaded.set(true);
+            // Typed further meanwhile: only the last question is answered.
+            move |accounts| Ok((latest.load(Ordering::Relaxed) == turn).then(|| accounts.look(only, query))),
+            move |app, look| {
+                let look = look.filter(|_| app.turn.load(Ordering::Relaxed) == turn);
+                if let Some(Look { folders, items, sections, problem }) = look {
+                    app.runtime.batch(|| {
+                        app.folders.set(folders);
+                        app.sections.set(sections);
+                        app.items.set(items);
+                        app.loaded.set(true);
+                    });
                     if let Some(error) = problem {
                         app.fail(error);
                     }
@@ -879,7 +890,7 @@ impl App {
         self.open(&id);
         if let (Some(list), Some(at)) = (&*self.list.borrow(), self.position()) {
             // The very first shows its day too.
-            let above = self.days.borrow().iter().filter(|first| **first <= at).count();
+            let above = self.titles.borrow().iter().filter(|first| **first <= at).count();
             list.scroll_to_row(if at == 0 { 0 } else { at + above }, RowAlign::Nearest);
         }
     }
@@ -992,9 +1003,14 @@ impl App {
         let leaves = to == Role::Trash || matches!(self.runtime.untracked(|| self.listed()), Place::Folder(_));
         if let (true, Some(at)) = (leaves, self.position_of(&mail.id)) {
             // An answer on its way still has it.
-            self.turn.set(self.turn.get() + 1);
-            self.items.update(|items| {
-                items.remove(at);
+            self.turn.fetch_add(1, Ordering::Relaxed);
+            self.runtime.batch(|| {
+                self.sections.update(|sections| {
+                    sections.iter_mut().filter(|(start, _)| *start > at).for_each(|(start, _)| *start -= 1);
+                });
+                self.items.update(|items| {
+                    items.remove(at);
+                });
             });
             match self.items.with_untracked(Vec::is_empty) {
                 _ if !was_open => {}

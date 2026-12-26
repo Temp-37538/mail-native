@@ -75,7 +75,7 @@ impl Trial {
     /// The mails of this subject in a folder, as the mailbox has them.
     pub fn found(&self, role: Role, subject: &str) -> Vec<Arc<Summary>> {
         let place = Place::Folder(role);
-        let query = Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() };
+        let query = Query { place, search: None, unread_only: false, keep: None, blocked: Arc::default() };
         self.demo.list(&query).unwrap().into_iter().filter(|mail| mail.subject == subject).collect()
     }
 
