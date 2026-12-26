@@ -1,0 +1,50 @@
+name: Lancement
+# Mesure seulement : ne publie rien, n'envoie rien.
+on:
+  push:
+    branches: ["temp/project-thread-gutfsj-lancement"]
+    paths: [".github/workflows/lancement.yml", "outils/lancement.ps1"]
+permissions:
+  contents: read
+jobs:
+  mesurer:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Fake Gmail and the trial exe
+        shell: bash
+        run: |
+          mkdir out
+          curl -sfL -o out/Mail-essai.exe https://github.com/Temp-37538/mail-native/releases/download/essai/Mail-essai.exe
+          node outils/faux-google/serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
+          for _ in $(seq 60); do grep -q "Gmail pr" google.log && break; sleep 1; done
+          echo "MAIL_GOOGLE=$(cygpath -w "$RUNNER_TEMP/google")" >> "$GITHUB_ENV"
+          echo "VERSION=essai" >> "$GITHUB_ENV"
+      - name: Connect
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled | Format-List
+          Get-MpPreference | Select-Object ExclusionPath, DisableRealtimeMonitoring | Format-List
+          . ./outils/fenetre.ps1
+          $env:ZGX_RENDERER = "gpu"
+          $app = Connect-Gmail
+          Close-App $app
+      - name: Without the antivirus
+        shell: pwsh
+        run: |
+          ./outils/lancement.ps1 "$pwd/out/Mail-essai.exe" "carte, sans antivirus"
+          $env:ZGX_RENDERER = "gpu"
+          ./outils/lancement.ps1 "$pwd/out/Mail-essai.exe" "WARP, sans antivirus"
+          $env:MAIL_DEMO = "1"
+          ./outils/lancement.ps1 "$pwd/out/Mail-essai.exe" "WARP, demo, sans antivirus"
+      - name: With the antivirus
+        shell: pwsh
+        run: |
+          $env:ZGX_RENDERER = "gpu"
+          Get-MpPreference | ForEach-Object { $_.ExclusionPath } | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          Start-Sleep 10
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AMRunningMode, IsTamperProtected | Format-List
+          ./outils/lancement.ps1 "$pwd/out/Mail-essai.exe" "WARP, antivirus"
+          ./outils/lancement.ps1 "$pwd/out/Mail-essai.exe" "WARP, antivirus, fichier neuf" -Times 5 -Fresh
