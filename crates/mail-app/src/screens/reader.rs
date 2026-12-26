@@ -22,8 +22,6 @@ use zgx::{
     theme::mix,
 };
 
-/// The widest a line of text is comfortable to read.
-pub const COLUMN: f32 = 760.;
 /// Between the mail and the list: the icons above start there too.
 pub const SIDE: f32 = 36.;
 
@@ -106,7 +104,7 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
                 .w_full()
                 .flex_grow(1.)
                 .flex_basis(0.)
-                .child(readable(&app, content::plain(&message.body).px(SIDE).pb(56.).max_w(COLUMN))),
+                .child(readable(&app, content::plain(&message.body).px(SIDE).pb(56.))),
         });
         return column()
             .flex_grow(1.)
@@ -118,7 +116,7 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
             .child(body.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.));
     }
     let content = head(column().w_full().px(SIDE).pt(22.).pb(56.).items_stretch())
-        .child(content::plain(&message.body).max_w(COLUMN))
+        .child(content::plain(&message.body))
         .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mt(28.)))
         .child(div().h(1.).mt(32.).mb(10.).bg(BORDER))
         // The first words, not their button, are under the text.
