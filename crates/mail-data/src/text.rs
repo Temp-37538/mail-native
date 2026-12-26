@@ -54,10 +54,21 @@ pub fn is_hidden(letter: char) -> bool {
 }
 
 /// A text whose every word shows: on one line, with nothing hidden in it nor
-/// pushed away by blanks.
+/// pushed away by blanks. What joins letters or emojis stays.
 pub fn one_line(text: &str) -> String {
-    let seen: String = text.chars().filter(|c| c.is_whitespace() || !is_hidden(*c)).collect();
+    let joins = |c: char| matches!(c, '\u{61c}' | '\u{200c}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}');
+    let seen: String = text.chars().filter(|c| c.is_whitespace() || joins(*c) || !is_hidden(*c)).collect();
     seen.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The same, no longer than what a window can lay out in no time.
+pub fn short_line(text: &str, most: usize) -> String {
+    let start = text.char_indices().nth(most * 4).map_or(text, |(end, _)| &text[..end]);
+    let line = one_line(start);
+    match line.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
+    }
 }
 
 /// Whether this is one address, whole, and nothing else.
@@ -141,6 +152,9 @@ mod tests {
 
     #[test]
     fn nothing_hides_in_a_line() {
+        assert_eq!(one_line("❤\u{fe0f}  👨\u{200d}👧"), "❤\u{fe0f} 👨\u{200d}👧");
+        assert_eq!((&*short_line("abc  d", 4), &*short_line("abc  de", 4)), ("abc…", "abc…"));
+        assert_eq!(short_line("a b", 3), "a b");
         assert_eq!(one_line(" a \u{a0}\u{200b}  b\r\nc\u{202e}d "), "a b cd");
     }
 

@@ -5,11 +5,12 @@ use crate::{
     preferences::Preferences,
     reply,
     sheet::{Sheet, Target},
+    tasks::Tasks,
     toaster::{Kind, Toast, Toasts},
 };
 use mail_data::{
-    Accounts, Before, Change, Draft, Error, Exchange, Folder, MailId, Message, Person, Place, Query, Role, Service,
-    Summary, accounts::Look,
+    Accounts, Before, Change, Draft, Error, Exchange, Folder, MailId, Message, Person, Place, Query, Request, Role,
+    Service, Summary, accounts::Look,
 };
 use mail_store::Period;
 use std::{
@@ -27,7 +28,6 @@ use zgx::{
     platform::PlatformService,
     reactive::{Runtime, Signal},
 };
-use zgx_desktop::TaskSpawner;
 
 /// Clones the named handles for a closure to own.
 #[macro_export]
@@ -179,6 +179,13 @@ impl Writing {
         Draft { to, subject, body, answers: self.start.answers.clone() }
     }
 
+    /// What is to be kept of it, if anything was typed.
+    fn changed(&self) -> Option<Draft> {
+        let draft = self.draft();
+        let moved = self.id.as_ref().is_some_and(|id| id.account != self.from.get_untracked());
+        ((moved || draft != self.start) && !draft.is_empty()).then_some(draft)
+    }
+
     /// Where typing starts in the text: above the mail answered, after the
     /// draft continued.
     pub fn caret(&self) -> usize {
@@ -211,7 +218,7 @@ pub struct Shared {
     /// One worker: what is asked is done in order.
     worker: BackgroundPool,
     pub runtime: Runtime,
-    pub tasks: TaskSpawner,
+    pub tasks: Tasks,
     pub lines: Vec<Rc<Line>>,
     pub layout: Layout,
     pub preferences: Rc<Preferences>,
@@ -247,6 +254,10 @@ pub struct Shared {
     pub picture: Signal<Option<(String, Arc<ImageData>)>>,
     pub writing: Signal<Option<Shown>>,
     pub settings: Signal<Option<Settings>>,
+    /// The mails that agents ask to send.
+    pub requests: Signal<Vec<Request>>,
+    /// The one shown to the person, as it is then.
+    pub request: Signal<Option<Request>>,
     /// Whether the search field has the keyboard.
     pub searching: Cell<bool>,
     pub toasts: Toasts,
@@ -288,7 +299,7 @@ impl App {
         layout: Layout,
         preferences: Rc<Preferences>,
         r: &Runtime,
-        tasks: &TaskSpawner,
+        tasks: &Tasks,
         exits: Exits,
     ) -> Result<Self, String> {
         let owners = accounts.owners();
@@ -343,6 +354,8 @@ impl App {
             writing: r.signal(None),
             searching: Cell::new(false),
             settings: r.signal(None),
+            requests: r.signal(accounts.requests()),
+            request: r.signal(None),
             toasts: Toasts::new(r),
             closed: Cell::new(false),
             exits,
@@ -466,6 +479,7 @@ impl App {
                         app.exchange_of(line, true);
                     }
                 }
+                app.requests.set(app.accounts.requests());
                 zgx::timer::sleep(HEAR_EVERY).await;
             }
         });
@@ -967,6 +981,9 @@ impl App {
     /// Moves a mail. It leaves the list at once. When it was open the next one
     /// opens: the same key again takes the next mail.
     fn take(&self, mail: &Arc<Summary>, to: Role, message: &'static str) {
+        if to == Role::Trash {
+            self.keep_from_leaving(&mail.id);
+        }
         let was_open = self.is_open(&mail.id);
         let leaves = to == Role::Trash || matches!(self.runtime.untracked(|| self.listed()), Place::Folder(_));
         if let (true, Some(at)) = (leaves, self.position_of(&mail.id)) {
@@ -1060,6 +1077,10 @@ impl App {
 
     /// Opens a site in the person's own browser.
     pub fn browse(&self, address: String) {
+        // As a browser reads it, with nothing for Windows to understand otherwise.
+        let Some(address) = mail_store::web_address(&address) else {
+            return self.fail(Error::Refused("Ce lien ne mène à aucun site.".into()));
+        };
         self.ask(
             // No command line: an address is whatever a stranger wrote.
             move |_| open::that_detached(address).map_err(|_| Error::Refused("Le navigateur ne s'ouvre pas.".into())),
@@ -1074,6 +1095,9 @@ impl App {
             files::Kind::Picture => self.ask(
                 move |accounts| {
                     let bytes = accounts.attachment(&id, at)?;
+                    if !files::is_light(&bytes) {
+                        return Err(Error::Refused("Cette animation est trop lourde. Tu peux l'enregistrer.".into()));
+                    }
                     // Whole at once: decoded later (`decode_image_kept`), zgx
                     // never draws it again over a page of WebView2.
                     let drawn = zgx_gpu::assets::decode_image(&bytes);
@@ -1103,13 +1127,17 @@ impl App {
 
     pub fn save_file(&self, id: &MailId, at: usize, path: PathBuf) {
         let id = id.clone();
+        let is_risky = path.file_name().is_none_or(|name| files::kind(&name.to_string_lossy()) == files::Kind::Other);
         self.ask(
             move |accounts| {
                 let bytes = accounts.attachment(&id, at)?;
                 files::save(&path, &bytes)
                     .map_err(|error| Error::Refused(format!("Le fichier n'est pas enregistré : {error}.")))
             },
-            |app, ()| app.tell("Fichier enregistré"),
+            move |app, ()| {
+                let warning = "Il peut lancer un programme : ne l'ouvre que si tu l'attendais.".to_owned();
+                app.toast(Kind::Done, "Fichier enregistré", is_risky.then_some(warning), None);
+            },
         );
     }
 
@@ -1165,6 +1193,7 @@ impl App {
 
     fn edit(&self, message: &Message) {
         let Message { id, to, subject, body, .. } = message.clone();
+        self.keep_from_leaving(&id);
         self.start_writing("Brouillon", Some(id.clone()), id.account, Draft { to, subject, body, answers: None });
     }
 
@@ -1231,9 +1260,7 @@ impl App {
         if writing.leaving.get() {
             return;
         }
-        let draft = writing.draft();
-        let moved = writing.id.as_ref().is_some_and(|id| id.account != writing.from.get_untracked());
-        if (moved || draft != writing.start) && !draft.is_empty() {
+        if let Some(draft) = writing.changed() {
             self.save(&writing, draft, |app| app.tell("Brouillon enregistré"));
         }
     }
@@ -1294,6 +1321,23 @@ impl App {
         }
     }
 
+    /// Sends the mail of an agent that is shown, or drops it.
+    pub fn decide(&self, send: bool) {
+        let Some(request) = self.request.get_untracked() else { return };
+        self.request.set(None);
+        let from = request.id.account;
+        self.ask(
+            move |accounts| accounts.of(from)?.answer(&request, send),
+            move |app, ()| {
+                app.requests.set(app.accounts.requests());
+                match send {
+                    true => app.handed_over(from),
+                    false => app.tell("Refusé, le mail ne partira pas"),
+                }
+            },
+        );
+    }
+
     /// A mail of this account waits for its server.
     fn handed_over(&self, from: u32) {
         let Some(line) = self.line(from) else { return };
@@ -1343,6 +1387,14 @@ impl App {
         Some(sending.remove(at))
     }
 
+    /// A draft that is deleted or written again does not leave as it was.
+    fn keep_from_leaving(&self, id: &MailId) {
+        let number = self.sending.borrow().iter().find(|held| held.id.as_ref() == Some(id)).map(|held| held.number);
+        if let Some(held) = number.and_then(|number| self.held(number)) {
+            self.toasts.leave(held.toast.get());
+        }
+    }
+
     /// Goes on writing a mail that was about to leave.
     fn take_back(&self, number: u64) {
         match self.held(number) {
@@ -1355,9 +1407,15 @@ impl App {
         }
     }
 
-    /// Hands over at once those that wait: the app is closing. They leave now
-    /// or as it opens again.
+    /// Hands over at once those that wait, and keeps the one being written: the
+    /// app is closing. They leave now or as it opens again.
     pub fn let_go(&self) {
+        if let Some(Shown(writing)) = self.writing.get_untracked() {
+            self.writing.set(None);
+            if let Some(draft) = writing.changed().filter(|_| !writing.leaving.get()) {
+                let _ = self.accounts.save_draft(writing.id.as_ref(), writing.from.get_untracked(), draft);
+            }
+        }
         for Held { id, from, draft, .. } in self.sending.take() {
             // Else it stays among the drafts.
             let _ = self.accounts.send(id.as_ref(), from, draft);
@@ -1407,10 +1465,82 @@ impl<T: Clone + 'static> Peek<T> for Signal<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trial::Trial;
 
     #[test]
     fn no_two_accounts_have_the_same_letter() {
         assert_eq!(marks(&["ines@a.example", "jean@a.example"]), ["I", "J"]);
         assert_eq!(marks(&["jean@a.example", "jean.pro@a.example", "j@j.j"]), ["J", "E", "3"]);
+    }
+
+    fn draft(subject: &str) -> Draft {
+        Draft { to: "lea@studio.example".into(), subject: subject.into(), body: "Bonjour".into(), answers: None }
+    }
+
+    /// Hands a mail over, which leaves in a second, and answers its draft.
+    fn about_to_leave(here: &Trial, subject: &str) -> Arc<Summary> {
+        here.app.preferences.send_delay.set(1);
+        here.app.write_with(draft(subject));
+        here.app.send();
+        here.until("il attend", || !here.app.sending.borrow().is_empty());
+        here.found(Role::Drafts, subject).remove(0)
+    }
+
+    const DELAY: Duration = Duration::from_millis(1500);
+
+    #[test]
+    fn a_mail_leaves_after_its_delay() {
+        let here = Trial::new();
+        about_to_leave(&here, "Part");
+        assert!(here.found(Role::Sent, "Part").is_empty());
+        here.until("il part", || here.found(Role::Sent, "Part").len() == 1);
+        assert!(here.found(Role::Drafts, "Part").is_empty());
+    }
+
+    #[test]
+    fn a_mail_deleted_before_it_leaves_stays_deleted() {
+        let here = Trial::new();
+        let mail = about_to_leave(&here, "Supprimé");
+        here.app.delete(&mail);
+        here.go_on(DELAY);
+        let count = |role| here.found(role, "Supprimé").len();
+        assert_eq!([Role::Sent, Role::Drafts, Role::Trash].map(count), [0, 0, 1]);
+    }
+
+    #[test]
+    fn a_mail_written_again_before_it_leaves_waits_for_the_person() {
+        let here = Trial::new();
+        let mail = about_to_leave(&here, "Corrigé");
+        here.app.edit_draft(&mail);
+        here.until("il s'ouvre", || here.app.writing.get_untracked().is_some());
+        here.go_on(DELAY);
+        let count = |role| here.found(role, "Corrigé").len();
+        assert_eq!([Role::Sent, Role::Drafts].map(count), [0, 1]);
+        assert!(here.app.writing.get_untracked().is_some());
+    }
+
+    #[test]
+    fn closing_the_app_keeps_the_mail_being_written() {
+        let here = Trial::new();
+        here.app.write_with(Draft::default());
+        let Shown(writing) = here.app.writing.get_untracked().unwrap();
+        writing.subject.set("Pas fini".into());
+        writing.body.set("Le début".into());
+        here.app.let_go();
+        let kept = here.found(Role::Drafts, "Pas fini");
+        assert_eq!(kept.iter().map(|mail| &*mail.preview).collect::<Vec<_>>(), ["Le début"]);
+        // Closing twice, or with nothing typed, adds none.
+        here.app.let_go();
+        here.app.write_with(Draft::default());
+        here.app.let_go();
+        assert_eq!((here.found(Role::Drafts, "Pas fini").len(), here.found(Role::Drafts, "").len()), (1, 0));
+    }
+
+    #[test]
+    fn closing_the_app_sends_what_was_to_leave() {
+        let here = Trial::new();
+        about_to_leave(&here, "À l'heure");
+        here.app.let_go();
+        assert_eq!([Role::Sent, Role::Drafts].map(|role| here.found(role, "À l'heure").len()), [1, 0]);
     }
 }
