@@ -1,9 +1,12 @@
 //! The programs of Pimalaya, called without a window and answering in JSON.
 use serde_json::Value;
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 /// Where the programs are.
@@ -40,6 +43,11 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// The one of an exchange that had nothing to bring.
+    pub fn nothing_new() -> Self {
+        Self { code: 0, json: Value::Null }
+    }
+
     pub fn new(output: &Output) -> Self {
         // Progress events come first, one a line; the result is the last.
         let text = String::from_utf8_lossy(&output.stdout);
@@ -140,6 +148,24 @@ pub fn call(program: &Path, config: &Path, arguments: &[&str]) -> io::Result<Ans
     Ok(Answer::new(&command(program, config, arguments).arg("--json").output()?))
 }
 
+/// Runs a program to its end, or stops it when it takes longer than `most`.
+pub fn output_within(mut command: Command, most: Duration) -> io::Result<Output> {
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || {
+        let mut printed = Vec::new();
+        let _ = tell.send(stdout.read_to_end(&mut printed).map(|_| printed));
+    });
+    let printed = told.recv_timeout(most);
+    if printed.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let stdout = printed.map_err(|_| io::ErrorKind::TimedOut)??;
+    Ok(Output { status, stdout, stderr: Vec::new() })
+}
+
 /// A program that waits for the person. Dropped, it is stopped.
 pub struct Waiting(Option<Child>);
 
@@ -176,6 +202,20 @@ impl Drop for Waiting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_hangs_is_stopped() {
+        let run = |words: &str, most| {
+            let mut command = Command::new("sh");
+            command.args(["-c", words]);
+            output_within(command, Duration::from_millis(most))
+        };
+        // More than a pipe holds.
+        let output = run("head -c 300000 /dev/zero; exit 3", 10_000).unwrap();
+        assert_eq!((output.stdout.len(), output.status.code()), (300_000, Some(3)));
+        assert_eq!(run("exec sleep 60", 100).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
 
     #[test]
     fn a_failure_says_why_and_names_no_message() {

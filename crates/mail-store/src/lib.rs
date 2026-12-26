@@ -7,6 +7,7 @@ pub mod asks;
 pub mod commands;
 mod dark;
 mod drafts;
+mod flags;
 mod google;
 mod homes;
 pub mod mark;

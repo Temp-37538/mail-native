@@ -7,7 +7,7 @@
 //! servers other than those the address is known for. `MAIL_GOOGLE`, the folder
 //! of `outils/faux-google`, stands for the last two, and so does
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
-use mail_data::{Accounts, Change, Draft, Error, Mailbox, Place, Query, Role, Summary};
+use mail_data::{Accounts, Change, Draft, Error, Exchange, Folder, Mailbox, Place, Query, Role, Summary};
 use mail_store::{
     Account, Home, Homes, Period, Right, Rights, Sending, Store, Tools,
     asks::{self, Ask, Named, Sorting, Written},
@@ -15,6 +15,7 @@ use mail_store::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     env::{consts::EXE_SUFFIX, temp_dir, var},
     fs,
     path::PathBuf,
@@ -375,6 +376,264 @@ fn gmail_labels_are_folders_of_their_own() {
     assert!(ask("create"));
     assert!(!ask("delete"));
     assert_eq!(own(), first);
+}
+
+/// Neverest is not called when Gmail says that nothing changed, and all that is
+/// changed elsewhere is seen at the next exchange.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_is_read_again_only_when_it_changed() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let (here, there) = (open("veille"), open("veille-ailleurs"));
+    let config = here.home.data.join("neverest.toml");
+    let whole = fs::read_to_string(&config).unwrap();
+    // Whether an exchange goes well without Neverest.
+    let is_spared = || {
+        fs::write(&config, "rien").unwrap();
+        let exchange = here.store.exchange(true);
+        fs::write(&config, &whole).unwrap();
+        exchange.is_ok_and(|exchange| exchange == Exchange::default())
+    };
+    let shown = |trial: &Trial| {
+        let folders = trial.store.folders(&Default::default()).unwrap().into_iter();
+        let mut shown: Vec<_> = folders
+            .map(|Folder { role, total, unread }| {
+                let mails = trial.list(Place::Folder(role), "").into_iter();
+                let mails = mails.map(|mail| (mail.subject.clone(), mail.date, mail.seen, mail.starred, mail.attached));
+                let mut mails: Vec<_> = mails.collect();
+                mails.sort_unstable();
+                (format!("{role:?}"), total, unread, mails)
+            })
+            .collect();
+        shown.sort_unstable();
+        shown
+    };
+    // One exchange is enough, and it shows what a new reception does. In a folder
+    // of its own: Windows keeps files of the last one, which was still open.
+    let count = Cell::new(0);
+    let check = |what: &str| {
+        here.store.exchange(true).unwrap();
+        count.set(count.get() + 1);
+        let new = open_in(Home { number: 9, ..home(&format!("veille-neuve-{}", count.get())) });
+        if let Err(error) = new.store.exchange(true) {
+            panic!("{what} : {error:?}, {:?}", fs::read_to_string(new.home.data.join("journal-echange.txt")));
+        }
+        assert_eq!(shown(&here), shown(&new), "{what}");
+        here.store.exchange(true).unwrap();
+        assert!(is_spared(), "{what} : rien d'autre n'a changé");
+    };
+    assert!(!is_spared(), "la première réception est entière");
+    check("première réception");
+
+    let subject = "Veille";
+    let me = var("MAIL_ESSAI_ADRESSE").unwrap();
+    there.store.exchange(true).unwrap();
+    there.send(Draft { to: me.clone(), subject: subject.into(), body: "x".into(), answers: None });
+    check("nouveau mail");
+    let mail = here.find(Role::Inbox, subject).expect("reçu");
+    assert!(here.store.read(&mail.id.local).unwrap().body.starts_with('x'));
+
+    let change = |from: Role, change: Change| {
+        let mail = there.wait_for(from, subject);
+        there.store.change(&mail.id.local, change).unwrap();
+        there.store.exchange(true).unwrap();
+    };
+    change(Role::Inbox, Change::Seen(true));
+    check("lu ailleurs");
+    change(Role::Inbox, Change::Starred(true));
+    check("suivi ailleurs");
+    change(Role::Inbox, Change::Move(Role::Archive));
+    check("archivé ailleurs");
+    assert!(here.find(Role::Archive, subject).is_some_and(|mail| mail.seen && mail.starred));
+    change(Role::Archive, Change::Move(Role::Inbox));
+    // A folder just emptied is believed the second time, see `Store::receive`.
+    here.store.exchange(true).unwrap();
+    check("remis ailleurs");
+
+    // What Neverest never does, asked of Gmail directly.
+    let direct = other_device(&here.home);
+    let ask = |commands: &str| {
+        let mut himalaya = Command::new(&here.home.tools.himalaya);
+        let told = himalaya.args(["imap", "raw", "--json", "-c"]).arg(&direct).args(["--", commands]).output().unwrap();
+        assert!(told.status.success(), "{commands}");
+        String::from_utf8(told.stdout).unwrap()
+    };
+    let found = ask(&format!(r#"a SELECT INBOX\r\nb UID SEARCH HEADER Subject "{subject}""#));
+    let found = found.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).find(|l| l["kind"] == "SEARCH");
+    let uid = found.unwrap()["text"].as_str().unwrap().trim().to_owned();
+    ask(&format!(r"a SELECT INBOX\r\nb UID STORE {uid} +FLAGS (\Deleted)\r\nc UID EXPUNGE {uid}"));
+    check("effacé ailleurs");
+    assert!(here.find(Role::Inbox, subject).is_none());
+    ask("a CREATE Voyages");
+    check("libellé créé ailleurs");
+    ask("a DELETE Voyages");
+    check("libellé effacé ailleurs");
+
+    // Changed here: Neverest has to tell Gmail.
+    let mail = here.find(Role::Inbox, "Clés du local").expect("là");
+    for seen in [!mail.seen, mail.seen] {
+        here.store.change(&mail.id.local, Change::Seen(seen)).unwrap();
+        assert!(!is_spared(), "un changement attend");
+        check("lu ici");
+    }
+    // Another period brings other mails, and the marks do not say it.
+    for days in [30, 90] {
+        Period::ALL.into_iter().find(|one| one.limit() == Some(days)).unwrap().keep(&here.home.data).unwrap();
+        here.store.exchange(true).unwrap();
+        here.store.exchange(true).unwrap();
+        assert!(is_spared());
+    }
+    check("période changée");
+}
+
+/// What another device connects to the fake Gmail with.
+fn other_device(home: &Home) -> PathBuf {
+    let network = fs::read_to_string(PathBuf::from(var("MAIL_GOOGLE").unwrap()).join("reseau.toml")).unwrap();
+    let imap: String =
+        network.lines().filter(|line| line.starts_with("imap.")).map(|line| format!("{line}\n")).collect();
+    let config = home.data.join("essai.toml");
+    let (address, key) = (var("MAIL_ESSAI_ADRESSE").unwrap(), GMAIL.replace(' ', ""));
+    let text = format!(
+        "[accounts.a]\ndefault = true\n{imap}imap.sasl.plain.username = \"{address}\"\n\
+         imap.sasl.plain.password.raw = \"{key}\"\n"
+    );
+    fs::write(&config, text).unwrap();
+    config
+}
+
+/// Does something in the fake Gmail as another device would. Answers what it says.
+fn elsewhere(home: &Home, arguments: &[&str]) -> Value {
+    let config = other_device(home);
+    let told =
+        Command::new(&home.tools.himalaya).args(arguments).arg("--json").arg("-c").arg(&config).output().unwrap();
+    assert!(told.status.success(), "{arguments:?}");
+    serde_json::from_slice(&told.stdout).unwrap()
+}
+
+/// A mail read or starred here is so in Gmail without a reception, whatever its
+/// age, and what is then changed elsewhere is received, never undone.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_learns_the_flags_at_once() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let home = home("drapeaux");
+    let account = connect(&home);
+    let one_year = Period::ALL.into_iter().find(|period| period.name() == "1 an").unwrap();
+    one_year.keep(&home.data).unwrap();
+    Rights::open(&home.data).set(&account.address, Right::Sort, true).unwrap();
+    let open = || Store::open(home.clone(), account.clone()).unwrap();
+    let find = |store: &Store, role, subject: &str| {
+        let list = store.list(&everywhere(Place::Folder(role))).unwrap();
+        list.into_iter().find(|mail| mail.subject == subject)
+    };
+    let state = |store: &Store, role, subject: &str| find(store, role, subject).map(|mail| (mail.seen, mail.starred));
+    let store = open();
+    while store.exchange(true).expect("received").goes_on {}
+    let old = "Bien trop ancien";
+    let mail = find(&store, Role::Inbox, old).unwrap();
+    assert_eq!((mail.seen, mail.starred), (true, false));
+    let (seq, folder) = mail.id.local.split_once('@').unwrap();
+    // Its number in Gmail, which has one for each folder.
+    let number = |mail: &Summary| {
+        let (seq, folder) = mail.id.local.split_once('@').unwrap();
+        let base = rusqlite::Connection::open(home.data.join("mails").join("pimdir.db")).unwrap();
+        let ask = "SELECT handle FROM bindings JOIN items ON items.id = item WHERE seq = ? AND items.collection = ?";
+        base.query_row(ask, [seq, folder], |row| row.get::<_, String>(0)).unwrap()
+    };
+    let uid = number(&mail);
+    let flag = |uid: &str, action: &str, flag: &str| {
+        let told = elsewhere(&home, &["imap", "store", "--action", action, "-f", flag, uid]);
+        told["messages"][0]["flags"].to_string()
+    };
+    // Taking off a flag it does not have only tells the others.
+    let there = |uid: &str| {
+        let flags = flag(uid, "remove", "Rien");
+        (flags.contains("Seen"), flags.contains("Flagged"))
+    };
+    // The old mails are looked at each hour, after the recent ones: this makes
+    // it one.
+    let look_back = |store: &Store| {
+        store.exchange(true).unwrap();
+        let file = home.data.join("periode.json");
+        let mut reached: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        reached["looked"] = 0.into();
+        fs::write(file, reached.to_string()).unwrap();
+        assert_eq!(store.exchange(true).unwrap().held, 0);
+    };
+
+    // By an agent, the window closed: there at once, and nothing was received.
+    drop(store);
+    let received = home.data.join("recu.txt");
+    let sort = |action| {
+        fs::remove_file(&received).unwrap();
+        let mail = Named { mailbox: folder.into(), message_id: seq.into() };
+        asks::ask(&home, &account, Ask::Sort { mail, action }).unwrap()
+    };
+    assert!(sort(Sorting::Star).ends_with(&format!("`{folder}`.")));
+    assert_eq!((there(&uid), received.exists()), ((true, true), false));
+    // Taken off on a phone before the next reception: not put back.
+    flag(&uid, "remove", "\\Flagged");
+    let store = open();
+    look_back(&store);
+    assert_eq!((state(&store, Role::Inbox, old), there(&uid)), (Some((true, false)), (true, false)));
+
+    // Another flag of the same mail changed on a phone first: both are kept.
+    flag(&uid, "add", "\\Flagged");
+    store.change(&mail.id.local, Change::Seen(false)).unwrap();
+    store.exchange(true).unwrap();
+    assert_eq!(there(&uid), (false, true));
+    look_back(&store);
+    assert_eq!((state(&store, Role::Inbox, old), there(&uid)), (Some((false, true)), (false, true)));
+
+    // Changed and taken back at once.
+    let before = store.change(&mail.id.local, Change::Seen(true)).unwrap();
+    store.undo(before).unwrap();
+    store.exchange(true).unwrap();
+    assert_eq!((state(&store, Role::Inbox, old), there(&uid)), (Some((false, true)), (false, true)));
+
+    // In a label too: both its places say the same, without looking back.
+    let labelled = "Cours d'arabe : leçon 4";
+    let twice = || [Role::Inbox, Role::own("Famille")].map(|role| state(&store, role, labelled).unwrap());
+    let one = find(&store, Role::own("Famille"), labelled).unwrap();
+    let inbox = number(&find(&store, Role::Inbox, labelled).unwrap());
+    assert_eq!(twice(), [(true, true); 2]);
+    store.change(&one.id.local, Change::Starred(false)).unwrap();
+    store.exchange(true).unwrap();
+    assert_eq!(twice(), [(true, false); 2]);
+    store.change(&one.id.local, Change::Starred(true)).unwrap();
+    store.exchange(true).unwrap();
+    assert_eq!((twice(), there(&inbox)), ([(true, true); 2], (true, true)));
+
+    // Without internet, the agent says that it waits. It leaves later.
+    drop(store);
+    let network = PathBuf::from(var("MAIL_GOOGLE").unwrap()).join("reseau.toml");
+    let online = fs::read_to_string(&network).unwrap();
+    let offline = online.lines().map(|line| match line.starts_with("imap.server") {
+        true => "imap.server = \"imaps://localhost:9\"",
+        false => line,
+    });
+    fs::write(&network, offline.collect::<Vec<_>>().join("\n")).unwrap();
+    let told = sort(Sorting::Unstar);
+    fs::write(&network, online).unwrap();
+    assert!(told.contains("ne l'a pas encore pris"), "{told}");
+    let store = open();
+    store.exchange(true).unwrap();
+    assert_eq!((state(&store, Role::Inbox, old), there(&uid)), (Some((false, false)), (false, false)));
+
+    // Moved on a phone meanwhile: Gmail no longer has it here, and says nothing.
+    elsewhere(&home, &["imap", "move", &uid, "Maison"]);
+    store.change(&mail.id.local, Change::Starred(true)).unwrap();
+    assert_eq!(store.exchange(true).unwrap().held, 0);
+    assert_eq!(state(&store, Role::Inbox, old), None);
+    let moved = find(&store, Role::own("Maison"), old).unwrap();
+
+    // As it was, for the other tests.
+    elsewhere(&home, &["imap", "move", "-m", "Maison", &number(&moved), "INBOX"]);
+    look_back(&store);
+    let uid = number(&find(&store, Role::Inbox, old).unwrap());
+    flag(&uid, "add", "\\Seen");
+    flag(&uid, "remove", "\\Flagged");
+    drop(Trial { store, home });
 }
 
 /// The folders of Gmail change names with its language: « Tous les messages »
