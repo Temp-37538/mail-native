@@ -6,7 +6,7 @@
 //! itself. Either way [`Store::grant`] looks at the rights first.
 use crate::{Account, Home, Right, Rights, Sending, Store, agents, store::recipients, told};
 use chrono::Utc;
-use mail_data::{Change, Draft, Error, Mailbox, Role};
+use mail_data::{Change, Draft, Error, Exchange, Mailbox, Role};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, TryLockError},
@@ -313,7 +313,8 @@ fn alone(store: &Store, ask: Ask) -> Result<String, String> {
     if !leaves {
         return Ok(done);
     }
-    Ok(match store.exchange(!sending) {
+    let told = if sending { Ok(false) } else { store.tell_flags_alone() };
+    Ok(match told.and_then(|told| if told { Ok(Exchange::default()) } else { store.exchange(!sending) }) {
         Ok(exchange) if sending && !exchange.refused.is_empty() => {
             return Err("Le serveur a refusé le mail. Il est dans les brouillons de la fenêtre Mail.".into());
         }

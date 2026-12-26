@@ -4,7 +4,7 @@ use crate::{
     account::{Account, NAME},
     agents, asks, body_text,
     drafts::{self, Drafts, Entry, is_draft},
-    google,
+    flags, google,
     moves::{self, Move, Moves},
     parts::{self, Parts},
     period::{Look, Period, Reached, floor},
@@ -128,6 +128,9 @@ struct State {
     queued: HashMap<String, PimdirActionHandle>,
     /// Those that Gmail is asked, see [`crate::moves`].
     moves: Moves,
+    /// The mails whose flags left the queue, and Gmail may not have: the next
+    /// reception goes back to them.
+    untold: HashSet<i64>,
 }
 
 /// What Gmail said of its folders just before an exchange that brought all.
@@ -171,7 +174,7 @@ pub struct Store {
     removed: AtomicBool,
 }
 
-fn told(error: PimdirError) -> Error {
+pub(crate) fn told(error: PimdirError) -> Error {
     Error::Storage(format!("Le stockage des mails refuse : {error}"))
 }
 
@@ -508,7 +511,15 @@ impl Store {
         let drafts = Drafts::open(home.data.join(drafts::FILE), home.number)?;
         let moves = Moves::open(home.data.join(moves::FILE))?;
         let requests = Requests::open(home.data.join(requests::FILE), home.number)?;
-        let state = State { reader: None, stamp: None, folders: Vec::new(), drafts, queued: HashMap::new(), moves };
+        let state = State {
+            reader: None,
+            stamp: None,
+            folders: Vec::new(),
+            drafts,
+            queued: HashMap::new(),
+            moves,
+            untold: HashSet::new(),
+        };
         Ok(Self {
             home,
             account: RwLock::new(account),
@@ -739,6 +750,63 @@ impl Store {
         Ok(refused)
     }
 
+    /// Tells Gmail at once the flags changed here, whatever the age of the mails,
+    /// when nothing else waits. Whether it did: if not, the exchange does it.
+    fn tell_flags(&self) -> Result<bool, Error> {
+        if !self.account().is_gmail() {
+            return Ok(false);
+        }
+        let mut state = self.state()?;
+        let Some(reader) = &state.reader else { return Ok(false) };
+        let queued = reader.list_pending_actions().map_err(told)?;
+        if queued.is_empty() || queued.len() > FEW || !state.moves.all().is_empty() {
+            return Ok(false);
+        }
+        // The last word about a mail is the one that counts.
+        let mut last = BTreeMap::new();
+        for one in &queued {
+            let PimdirAction::SetFlags { seq, flags, base: Some(base) } = &one.action else { return Ok(false) };
+            let (Some(flags), Some(base)) = (flags.known(), base.known()) else { return Ok(false) };
+            for flag in flags.symmetric_difference(base) {
+                last.insert((*seq, flag.clone()), flags.contains(flag));
+            }
+        }
+        // Gmail has one set of flags for a mail, in all its folders: so has the
+        // store, which would learn it an hour later for an old mail.
+        let mut folders: BTreeSet<String> = queued.into_iter().map(|one| one.collection).collect();
+        for ((seq, flag), on) in last {
+            for folder in &state.folders {
+                let Some(mail) = folder.mails.iter().find(|mail| mail.seq == seq) else { continue };
+                self.set_flag(&folder.collection, mail, &flag, on)?;
+                folders.insert(folder.collection.clone());
+            }
+            state.untold.insert(seq);
+        }
+        drop(state);
+        let folders: Vec<_> = folders.into_iter().collect();
+        match flags::tell(&self.home, &self.account().address, &folders) {
+            Ok(done) => {
+                if done {
+                    lock(&self.state).untold.clear();
+                }
+                Ok(done)
+            }
+            // The exchange would wait in vain as well.
+            Err(error @ (Error::Offline | Error::SignIn)) => Err(error),
+            Err(error) => {
+                self.home.log("drapeaux", &error.to_string());
+                Ok(false)
+            }
+        }
+    }
+
+    /// The same for an agent, which then has no reception to wait for.
+    pub(crate) fn tell_flags_alone(&self) -> Result<bool, Error> {
+        let _alone = lock(&self.exchange);
+        self.hold_others()?;
+        self.tell_flags()
+    }
+
     /// The ids, in the store, of the mails whose text holds these words.
     fn found(&self, words: &[String]) -> HashSet<i64> {
         // Any word may be the start of one.
@@ -854,7 +922,7 @@ impl Store {
         let state = self.state()?;
         let Some(stamp) = &state.stamp else { return Ok(None) };
         let queued = stamp.queue.values().flatten().flatten().map(|(seq, _)| *seq);
-        let changed: HashSet<i64> = queued.chain(stamp.moved.iter().copied()).collect();
+        let changed: HashSet<i64> = queued.chain(stamp.moved.iter().chain(&state.untold).copied()).collect();
         if changed.is_empty() {
             return Ok(None);
         }
@@ -925,7 +993,8 @@ impl Store {
         }
         {
             let state = self.state()?;
-            let is_calm = state.stamp.as_ref().is_some_and(|stamp| stamp.queue.is_empty());
+            let is_told = state.untold.is_empty();
+            let is_calm = is_told && state.stamp.as_ref().is_some_and(|stamp| stamp.queue.is_empty());
             if !is_calm || !state.moves.all().is_empty() || !state.drafts.leaving().is_empty() {
                 return Ok(None);
             }
@@ -1387,6 +1456,8 @@ impl Store {
         self.hold_others()?;
         if whole {
             self.learn_labels()?;
+            // Before the reception, which then has no old mail to go back to.
+            self.tell_flags()?;
         }
         let refused_moves = if whole { self.move_there()? } else { 0 };
         if self.recent.swap(self.period().recent(), Ordering::Relaxed) != self.period().recent() {
@@ -1428,7 +1499,10 @@ impl Store {
             agents::mark_received(&self.home, began);
             reached.done(asked.0, asked.1, start.elapsed(), answer.downloaded(), Timestamp::now());
             reached.keep(&self.home)?;
-            let left = self.state()?.settle_moves()?;
+            let mut state = self.state()?;
+            state.untold.clear();
+            let left = state.settle_moves()?;
+            drop(state);
             // A folder just emptied is believed at the next exchange.
             if doubts.is_empty() {
                 exchange.held += left;

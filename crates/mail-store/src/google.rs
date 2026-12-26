@@ -136,29 +136,60 @@ pub fn sign_in(home: &Home, address: &str) -> Result<Folders, Error> {
     outcome
 }
 
+/// The name Gmail knows a folder of the store by.
+fn named(folder: &str) -> &str {
+    folder.strip_prefix(NAME).and_then(|name| name.strip_prefix("/imap/")).unwrap_or(folder)
+}
+
+/// Has Himalaya ask one thing of Gmail, about `kind` in the logs. A refusal is
+/// an answer too.
+fn ask(home: &Home, address: &str, kind: &str, arguments: &[&str]) -> Result<Answer, Error> {
+    let config = home.data.join("serveur.toml");
+    fs::write(&config, format!("[accounts.{NAME}]\ndefault = true\n{}", servers(home, address)?))?;
+    let answer = tools::call(&home.tools.himalaya, &config, arguments);
+    let _ = fs::remove_file(config);
+    let answer = answer?;
+    if answer.json["status"].is_string() {
+        return Ok(answer);
+    }
+    let reason = answer.reason();
+    home.log(kind, &reason);
+    Err(if is_refused(&reason) { Error::SignIn } else { Error::Offline })
+}
+
+/// What tells whether the numbers of a folder still name the same mails: a
+/// label removed and made again numbers them anew.
+pub fn numbering(home: &Home, address: &str, folder: &str) -> Result<Option<u64>, Error> {
+    Ok(ask(home, address, "drapeaux", &["imap", "select", named(folder)])?.json["uidValidity"].as_u64())
+}
+
+/// Puts a flag on mails of a folder, or takes it off. Answers whether Gmail
+/// says so of each: it passes over in silence one that is no longer there.
+pub fn flag(home: &Home, address: &str, folder: &str, flag: &str, on: bool, uids: &[&str]) -> Result<bool, Error> {
+    let action = if on { "add" } else { "remove" };
+    let (folder, list) = (named(folder), uids.join(","));
+    let store = ["imap", "store", "-m", folder, "--action", action, "-f", flag, &list];
+    let answer = ask(home, address, "drapeaux", &store)?;
+    let mails = answer.json["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let is_done = |uid: &&str| {
+        let mail = mails.iter().find(|mail| mail["uid"].as_u64().is_some_and(|number| number.to_string() == **uid));
+        let flags = mail.and_then(|mail| mail["flags"].as_array());
+        flags.is_some_and(|flags| flags.iter().any(|one| one == flag) == on)
+    };
+    Ok(answer.json["status"] == "OK" && uids.iter().all(is_done))
+}
+
 /// Moves mails from a folder to another by their numbers, as one command of
 /// Gmail: they stay the same mails. One already gone is passed over. Answers
 /// whether Gmail took it. The folders are named as in the store.
 pub fn relocate(home: &Home, address: &str, from: &str, to: &str, uids: &[String]) -> Result<bool, Error> {
-    let source = format!("{NAME}/imap/");
-    let [from, to] = [from, to].map(|folder| folder.strip_prefix(&source).unwrap_or(folder));
-    let config = home.data.join("serveur.toml");
-    fs::write(&config, format!("[accounts.{NAME}]\ndefault = true\n{}", servers(home, address)?))?;
-    let answer = tools::call(&home.tools.himalaya, &config, &["imap", "move", "-m", from, &uids.join(","), to]);
-    let _ = fs::remove_file(config);
-    let answer = answer?;
-    match answer.json["status"].as_str() {
-        Some("OK") => Ok(true),
-        Some(_) => {
-            home.log("deplacement", answer.json["text"].as_str().unwrap_or_default());
-            Ok(false)
-        }
-        None => {
-            let reason = answer.reason();
-            home.log("deplacement", &reason);
-            Err(if is_refused(&reason) { Error::SignIn } else { Error::Offline })
-        }
+    let relocate = ["imap", "move", "-m", named(from), &uids.join(","), named(to)];
+    let answer = ask(home, address, "deplacement", &relocate)?;
+    let is_moved = answer.json["status"] == "OK";
+    if !is_moved {
+        home.log("deplacement", answer.json["text"].as_str().unwrap_or_default());
     }
+    Ok(is_moved)
 }
 
 /// What Gmail says of each folder, in one question: the same twice, nothing
