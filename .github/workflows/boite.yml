@@ -4,7 +4,7 @@ name: Boite
 # faux serveur, puis sur l'adresse AgentMail reservee aux essais.
 on:
   push:
-    paths: ["crates/coffre/**", "crates/mail-data/**", "crates/mail-store/**", "outils/**", "Cargo.*", ".github/workflows/boite.yml"]
+    paths: ["crates/coffre/**", "crates/mail-data/**", "crates/mail-store/**", "outils/**", "!outils/fenetre.ps1", "Cargo.*", ".github/workflows/boite.yml"]
   workflow_dispatch:
 
 permissions:
@@ -14,10 +14,12 @@ concurrency:
   group: boite-${{ github.ref }}
   cancel-in-progress: true
 
+# Un seul travail compile ; les essais prennent son programme, chacun sur son
+# ordinateur et ses faux serveurs, tous en meme temps.
 jobs:
-  windows:
+  construire:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -26,54 +28,111 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Son propre cache : sous un nom commun, le premier fini prenait la place des autres.
+        with:
+          key: boite
+          cache-on-failure: true
       - run: cargo fmt -p mail-store --check
       - run: cargo clippy --locked -p mail-store --all-targets -- -D warnings
       - run: cargo test --locked -p mail-store
       - run: outils/telecharger.sh windows paquet
-      - run: |
+      - name: Gather what the trials need
+        run: |
+          set -euo pipefail
           cargo build --locked -p coffre
-          cp target/debug/coffre.exe paquet/
-          echo "MAIL_OUTILS=$(cygpath -w "$PWD/paquet")" >> "$GITHUB_ENV"
-      - name: Over a fake mail server
-        env:
-          MAIL_ESSAI_ADRESSE: moi@boite.example
-          MAIL_ESSAI_CLE: cle
-          MAIL_SERVEURS: imap://127.0.0.1:3143 smtp://127.0.0.1:3025
+          boite=$(cargo test --locked -p mail-store --test boite --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "boite") | .executable' | tr -d '\r')
+          cp target/debug/coffre.exe "$(cygpath -u "$boite")" paquet/
+          mv paquet/boite-*.exe paquet/boite.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: boite
+          path: paquet/
+          if-no-files-found: error
+          retention-days: 3
+
+  essais:
+    needs: construire
+    name: ${{ matrix.nom }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nom: serveur, faux: greenmail, essais: creates_folders end_to_end }
+          - { nom: gmail-corbeille, faux: google, essais: gmail_gives_back }
+          - { nom: gmail-libelles, faux: google, essais: gmail_labels gmail_is_connected gmail_changes }
+          - { nom: gmail-periode, faux: google, essais: period }
+          - { nom: gmail-agents, faux: google, essais: agents_change }
+          - { nom: outlook, faux: microsoft, essais: outlook end_to_end }
+          - { nom: outlook-periode, faux: microsoft, essais: period }
+          - { nom: outlook-agents, faux: microsoft, essais: agents_change }
+          # Avec les deux, un essai d'un seul compte prend le faux Gmail.
+          - { nom: deux-comptes, faux: google microsoft, essais: two_accounts end_to_end }
+    defaults:
+      run:
+        shell: bash
+    env:
+      MAIL_ESSAI_ADRESSE: moi@boite.example
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: boite
+          path: paquet
+      - name: Start a fake mail server
+        if: matrix.faux == 'greenmail'
         run: |
           java -Dgreenmail.setup.test.all -Dgreenmail.hostname=127.0.0.1 -Dgreenmail.users.login=email \
             -Dgreenmail.users=moi:cle@boite.example -jar paquet/greenmail.jar > greenmail.log 2>&1 &
-          for _ in $(seq 60); do curl -s telnet://127.0.0.1:3143 -m 1 < /dev/null | grep -q OK && break; sleep 1; done
-          cargo test --locked -p mail-store --test boite creates_folders -- --ignored --nocapture
-          cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture
-      - name: Over a fake Gmail
-        env:
-          MAIL_ESSAI_ADRESSE: moi@boite.example
+          # Pas curl telnet : sous Windows il ne voit jamais la reponse, et attendait 2 minutes.
+          # GreenMail ecoute avant de connaitre l'adresse : attendre qu'elle puisse se connecter.
+          ready() {
+            exec 3<> /dev/tcp/127.0.0.1/3143 && printf 'a LOGIN moi@boite.example cle\r\n' >&3 &&
+              read -r -t 2 _ <&3 && read -r -t 2 answer <&3 && [[ $answer == "a OK"* ]]
+          }
+          for _ in $(seq 60); do (ready) 2> /dev/null && break; sleep 1; done
+          echo "MAIL_ESSAI_CLE=cle" >> "$GITHUB_ENV"
+          echo "MAIL_SERVEURS=imap://127.0.0.1:3143 smtp://127.0.0.1:3025" >> "$GITHUB_ENV"
+      - name: Start a fake Gmail
+        if: contains(matrix.faux, 'google')
         run: |
           node outils/faux-google/serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
           for _ in $(seq 60); do grep -q "Gmail pr" google.log && break; sleep 1; done
           cat google.log
-          export MAIL_GOOGLE="$(cygpath -w "$RUNNER_TEMP/google")"
-          cargo test --locked -p mail-store --test boite gmail -- --ignored --nocapture --test-threads=1
-          cargo test --locked -p mail-store --test boite period -- --ignored --nocapture
-          cargo test --locked -p mail-store --test boite agents_change -- --ignored --nocapture
-          cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture
-      - name: Over a fake Outlook
-        env:
-          MAIL_ESSAI_ADRESSE: moi@boite.example
+          echo "MAIL_GOOGLE=$(cygpath -w "$RUNNER_TEMP/google")" >> "$GITHUB_ENV"
+      - name: Start a fake Outlook
+        if: contains(matrix.faux, 'microsoft')
         run: |
-          # GreenMail du premier essai occupe les memes ports.
-          taskkill //F //IM java.exe
           node outils/faux-microsoft/serveur.mjs "$RUNNER_TEMP/microsoft" paquet/greenmail.jar > microsoft.log 2>&1 &
           for _ in $(seq 60); do grep -q "Microsoft pr" microsoft.log && break; sleep 1; done
           cat microsoft.log
-          export MAIL_MICROSOFT="$(cygpath -w "$RUNNER_TEMP/microsoft")"
-          cargo test --locked -p mail-store --test boite outlook -- --ignored --nocapture --test-threads=1
-          cargo test --locked -p mail-store --test boite period -- --ignored --nocapture
-          cargo test --locked -p mail-store --test boite agents_change -- --ignored --nocapture
-          cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture
-          # Le faux Gmail tourne encore : les deux comptes ensemble.
-          export MAIL_GOOGLE="$(cygpath -w "$RUNNER_TEMP/google")"
-          cargo test --locked -p mail-store --test boite two_accounts -- --ignored --nocapture
+          echo "MAIL_MICROSOFT=$(cygpath -w "$RUNNER_TEMP/microsoft")" >> "$GITHUB_ENV"
+      - name: Try the mailbox
+        env:
+          ESSAIS: ${{ matrix.essais }}
+        run: |
+          set -euo pipefail
+          export MAIL_OUTILS="$(cygpath -w "$PWD/paquet")"
+          for essai in $ESSAIS; do
+            paquet/boite.exe "$essai" --ignored --nocapture --test-threads=1 2>&1 | tee essai.txt
+            # Un nom qui ne designe plus rien ne doit pas passer pour une reussite.
+            grep -q "^running [1-9]" essai.txt
+          done
+
+  vraie-boite:
+    needs: construire
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: boite
+          path: paquet
       - name: Over a real mailbox
         env:
           CLE: ${{ secrets.AGENTMAIL_CLE }}
@@ -90,4 +149,4 @@ jobs:
           adresse=$(jq -r '.inboxes[0] | .email // .inbox_id' <<< "$boites" | tr -d '\r')
           echo "::add-mask::$adresse"
           MAIL_ESSAI_ADRESSE=$adresse MAIL_ESSAI_CLE=$CLE \
-            cargo test --locked -p mail-store --test boite end_to_end -- --ignored --nocapture
+            MAIL_OUTILS=$(cygpath -w "$PWD/paquet") paquet/boite.exe end_to_end --ignored --nocapture
