@@ -1,8 +1,8 @@
 //! Several accounts as one: their mails together or apart, each change going
 //! to the account that has the mail.
 use crate::{
-    Before, Blocked, Change, Draft, Error, Folder, MailId, Mailbox, Message, Person, Place, Query, Request, Role,
-    Service, Summary,
+    Before, Blocked, Change, Draft, Error, Folder, Found, MailId, Mailbox, Message, Person, Place, Query, Request,
+    Role, Search, Service, Summary,
     text::{fold, is_address},
 };
 use std::{
@@ -23,8 +23,11 @@ pub struct Accounts {
 pub struct Look {
     /// The folders of each account, by its number.
     pub folders: Vec<(u32, Vec<Folder>)>,
-    /// The latest first.
+    /// The latest first. Of a search, those of each section, one after the
+    /// other.
     pub items: Vec<Arc<Summary>>,
+    /// Where each section of a search begins.
+    pub sections: Vec<(usize, Found)>,
     /// Why an account is missing from it.
     pub problem: Option<Error>,
 }
@@ -54,13 +57,8 @@ impl Accounts {
     /// The person's own addresses come last. The trash, the spam and the
     /// blocked senders are left out.
     pub fn people(&self) -> Vec<Person> {
-        let query = Query {
-            place: Place::Everywhere,
-            text: String::new(),
-            unread_only: false,
-            keep: None,
-            blocked: Arc::default(),
-        };
+        let query =
+            Query { place: Place::Everywhere, search: None, unread_only: false, keep: None, blocked: Arc::default() };
         let mut own: Vec<Person> = self.owners().into_iter().map(|(_, owner)| owner).collect();
         // A mailbox that does not know whose it is says its address.
         own.iter_mut().filter(|owner| owner.name == owner.address).for_each(|owner| owner.name.clear());
@@ -101,21 +99,35 @@ impl Accounts {
     /// does not hide the others. The blocked addresses are filled in here.
     pub fn look(&self, only: Option<u32>, mut query: Query) -> Look {
         query.blocked = self.blocked().clone();
-        let mut look = Look { folders: Vec::new(), items: Vec::new(), problem: None };
+        let mut look = Look { folders: Vec::new(), items: Vec::new(), sections: Vec::new(), problem: None };
+        let mut found = Vec::new();
         for one in &self.boxes {
             let listed = only.is_none_or(|only| only == one.number());
             let answer = one
                 .folders(&query.blocked)
-                .and_then(|folders| Ok((folders, if listed { one.list(&query)? } else { Vec::new() })));
+                .and_then(|folders| Ok((folders, if listed { one.find(&query)? } else { Vec::new() })));
             match answer {
                 Ok((folders, items)) => {
                     look.folders.push((one.number(), folders));
-                    look.items.extend(items);
+                    found.extend(items);
                 }
                 Err(error) => look.problem = Some(error),
             }
         }
-        look.items.sort_by_key(|mail| std::cmp::Reverse(mail.date));
+        if let Some(near) = query.search.as_ref().filter(|_| found.is_empty()).and_then(Search::near) {
+            query.search = Some(near);
+            let boxes = self.boxes.iter().filter(|one| only.is_none_or(|only| only == one.number()));
+            found = boxes.filter_map(|one| one.find(&query).ok()).flatten().collect();
+        }
+        // Only words tell one mail to be closer than another.
+        let is_ranked = query.search.as_ref().is_some_and(|search| !search.anywhere.is_empty());
+        found.sort_by_key(|(place, mail)| (is_ranked.then_some(*place), std::cmp::Reverse(mail.date)));
+        for (at, (place, mail)) in found.into_iter().enumerate() {
+            if is_ranked && look.sections.last().is_none_or(|(_, last)| *last != place) {
+                look.sections.push((at, place));
+            }
+            look.items.push(mail);
+        }
         look
     }
 
@@ -256,7 +268,7 @@ mod tests {
     }
 
     fn look(accounts: &Accounts, only: Option<u32>, place: Place) -> Look {
-        let query = Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() };
+        let query = Query { place, search: None, unread_only: false, keep: None, blocked: Arc::default() };
         accounts.look(only, query)
     }
 
@@ -318,6 +330,35 @@ mod tests {
         assert_eq!(find("pdurand@su"), ["pdurand@sud.example"]);
         // A name is wanted from its start, and so is what comes after the « @ ».
         assert_eq!((find("urand"), find("hop").len()), (vec!["pdurand@sud.example"], 0));
+    }
+
+    #[test]
+    fn a_search_shows_who_before_what_is_said() {
+        let accounts = accounts(None);
+        let find = |typed: &str| {
+            let query = Query {
+                place: Place::Everywhere,
+                search: Some(Search::new(typed)),
+                unread_only: false,
+                keep: None,
+                blocked: Arc::default(),
+            };
+            accounts.look(None, query)
+        };
+        let look = find("suivi");
+        let starts: Vec<usize> = look.sections.iter().map(|(at, _)| *at).collect();
+        assert_eq!((starts[0], look.sections[0].1), (0, Found::People));
+        let who = |mail: &Summary| fold(&format!("{} {} {}", mail.from.name, mail.from.address, mail.to));
+        assert!(starts.len() > 1, "{:?}", look.sections);
+        assert!(look.items[..starts[1]].iter().all(|mail| who(mail).contains("suivi")));
+        for (at, _) in &look.sections {
+            let end = starts.iter().find(|start| *start > at).copied().unwrap_or(look.items.len());
+            assert!(look.items[*at..end].is_sorted_by(|a, b| a.date >= b.date));
+        }
+        assert_eq!(find("fontenel").sections, [(0, Found::Near)]);
+        // Nothing to rank: by day, as anywhere else.
+        let look = find("de:léa");
+        assert!(look.sections.is_empty() && !look.items.is_empty());
     }
 
     #[test]

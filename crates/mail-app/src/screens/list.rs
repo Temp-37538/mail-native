@@ -12,7 +12,7 @@ use crate::{
     ui::*,
     with,
 };
-use mail_data::{Place, Role, Summary};
+use mail_data::{Found, Place, Role, Summary};
 use std::{cell::Cell, sync::Arc};
 use zgx::{
     compose::{VariableHeights, prelude::*, variable_virtual_list},
@@ -24,7 +24,7 @@ use zgx::{
 
 const WIDTH: f32 = 388.;
 const HEIGHT: f32 = 78.;
-const DAY_HEIGHT: f32 = 38.;
+const TITLE_HEIGHT: f32 = 38.;
 /// Under each mail and each day, from one side of the list to the other.
 const UNDER: Insets = Insets { top: 0., right: 0., bottom: 1., left: 0. };
 /// The sender of a mail already read.
@@ -152,7 +152,9 @@ fn title(app: &App) -> View {
 
 fn nothing(app: &App) -> View {
     app.runtime.untracked(|| match (app.listed(), app.unread_only.get()) {
-        (Place::Everywhere, _) => empty(Icon::Search, "Aucun résultat", "Essaie avec un autre mot."),
+        (Place::Everywhere, _) => {
+            empty(Icon::Search, "Aucun résultat", "Essaie un autre mot, ou précise :\nde:léa, objet:devis, pj:facture")
+        }
         (_, true) => empty(Icon::MailOpen, "Tout est lu", "Il n'y a aucun mail non lu ici."),
         _ if app.starting() => {
             empty(Icon::Inbox, "Réception des mails", "La première fois peut prendre quelques minutes.")
@@ -168,26 +170,47 @@ fn nothing(app: &App) -> View {
 /// A line of the list.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Row {
-    /// The day of the mails under it.
-    Day(&'static str),
+    /// The day of the mails under it, or where a search finds them.
+    Title(&'static str),
     /// `mixed`: the mails of several accounts are listed, and each says its own.
     Mail { mail: Arc<Summary>, mixed: bool },
 }
 
-fn rows(mails: &[Arc<Summary>], days: &[(i64, &'static str)], mixed: bool) -> (Vec<Row>, Vec<usize>) {
-    let mut rows = Vec::with_capacity(mails.len() + days.len());
-    let (mut firsts, mut at) = (Vec::new(), 0);
+/// Where each day begins among the mails, the latest being the first.
+fn by_day(mails: &[Arc<Summary>], days: &[(i64, &'static str)]) -> Vec<(usize, &'static str)> {
+    let mut at = 0;
+    let mut starts = Vec::new();
     for (from, name) in days {
-        // The latest first.
         let end = at + mails[at..].partition_point(|mail| mail.date >= *from);
         if end > at {
-            firsts.push(at);
-            rows.push(Row::Day(name));
-            rows.extend(mails[at..end].iter().map(|mail| Row::Mail { mail: mail.clone(), mixed }));
+            starts.push((at, *name));
         }
         at = end;
     }
-    (rows, firsts)
+    starts
+}
+
+/// The mails, each part under its title.
+fn rows(mails: &[Arc<Summary>], parts: &[(usize, &'static str)], mixed: bool) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(mails.len() + parts.len());
+    let mut parts = parts.iter().peekable();
+    for (at, mail) in mails.iter().enumerate() {
+        while let Some((_, name)) = parts.next_if(|(start, _)| *start <= at) {
+            rows.push(Row::Title(name));
+        }
+        rows.push(Row::Mail { mail: mail.clone(), mixed });
+    }
+    rows
+}
+
+/// What is over the mails found there.
+fn found_name(found: Found) -> &'static str {
+    match found {
+        Found::People => "Personnes",
+        Found::Subject => "Objet",
+        Found::Text => "Contenu du mail",
+        Found::Near => "Orthographe proche",
+    }
 }
 
 fn mails(app: &App) -> View {
@@ -198,10 +221,14 @@ fn mails(app: &App) -> View {
         let heights = VariableHeights::new(&runtime, 0, HEIGHT);
         cx.retain(runtime.effect(with!([app, shown, heights, runtime] move || {
             let mixed = app.several() && (app.only.get().is_none() || app.listed() == Place::Everywhere);
-            let (rows, firsts) = app.items.with(|items| rows(items, &clock::days(), mixed));
-            app.days.replace(firsts);
+            let sections = app.sections.with(|all| all.iter().map(|(at, found)| (*at, found_name(*found))).collect::<Vec<_>>());
+            let rows = app.items.with(|items| {
+                let parts = if sections.is_empty() { by_day(items, &clock::days()) } else { sections };
+                app.titles.replace(parts.iter().map(|(at, _)| *at).collect());
+                rows(items, &parts, mixed)
+            });
             runtime.batch(|| {
-                let tall = |row: &Row| if matches!(row, Row::Day(_)) { DAY_HEIGHT } else { HEIGHT };
+                let tall = |row: &Row| if matches!(row, Row::Title(_)) { TITLE_HEIGHT } else { HEIGHT };
                 heights.replace(rows.iter().map(tall)).expect("heights above zero");
                 shown.set(rows);
             });
@@ -214,7 +241,7 @@ fn mails(app: &App) -> View {
             move |at| shown.with(|rows| rows.get(at).cloned()),
             with!([app] move |_, row: Option<Row>, cx| match row {
                 Some(Row::Mail { mail, mixed }) => line(&app, &mail, mixed, cx),
-                Some(Row::Day(name)) => day(name),
+                Some(Row::Title(name)) => title_line(name),
                 None => div(),
             }),
         )
@@ -232,10 +259,10 @@ fn mails(app: &App) -> View {
     .w_full()
 }
 
-fn day(name: &str) -> View {
+fn title_line(name: &str) -> View {
     row()
         .w_full()
-        .h(DAY_HEIGHT)
+        .h(TITLE_HEIGHT)
         .pl(34.)
         .items_center()
         .border_edges(UNDER)
@@ -444,15 +471,16 @@ mod tests {
     fn each_day_is_over_its_mails_and_empty_ones_do_not_show() {
         let days = [(100, "a"), (50, "b"), (20, "c"), (i64::MIN, "d")];
         let mails = [130, 100, 99, 10].map(mail);
-        let (rows, firsts) = rows(&mails, &days, false);
+        let starts = by_day(&mails, &days);
+        let rows = rows(&mails, &starts, false);
         let names: Vec<_> = rows
             .iter()
             .map(|row| match row {
-                Row::Day(name) => (*name).to_owned(),
+                Row::Title(name) => (*name).to_owned(),
                 Row::Mail { mail, .. } => mail.date.to_string(),
             })
             .collect();
         assert_eq!(names, ["a", "130", "100", "b", "99", "d", "10"]);
-        assert_eq!(firsts, [0, 2, 3]);
+        assert_eq!(starts, [(0, "a"), (2, "b"), (3, "d")]);
     }
 }

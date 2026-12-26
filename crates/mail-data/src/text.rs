@@ -97,11 +97,6 @@ pub fn address_of(person: &str) -> Option<String> {
     Some(inside.trim_start_matches("mailto:").to_owned()).filter(|address| is_address(address))
 }
 
-/// The words of a search, folded.
-pub fn words(query: &str) -> Vec<String> {
-    fold(query).split_whitespace().map(str::to_owned).collect()
-}
-
 /// The start of a mail on one line.
 pub fn preview(body: &str) -> String {
     let mut out = String::new();
@@ -162,7 +157,6 @@ mod tests {
     fn accents_and_case_are_ignored() {
         assert_eq!(fold("Réunion À L’Œuvre"), "reunion a l'oeuvre");
         assert_eq!(fold("e\u{301}te\u{301}"), "ete");
-        assert_eq!(words("  Été  2026 "), ["ete", "2026"]);
         assert_eq!(fold("درس"), "درس");
     }
 

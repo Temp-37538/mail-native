@@ -3,9 +3,11 @@
 //! faux mails.
 pub mod accounts;
 pub mod demo;
+pub mod search;
 pub mod text;
 
 pub use accounts::Accounts;
+pub use search::{Found, Search};
 
 use std::{
     collections::{BTreeSet, HashSet},
@@ -198,8 +200,8 @@ pub enum Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
     pub place: Place,
-    /// Each word must be somewhere in the mail, accents and case ignored.
-    pub text: String,
+    /// See [`Search`]. None finds every mail.
+    pub search: Option<Search>,
     pub unread_only: bool,
     /// Listed even once read: the mail open must not leave under the reader.
     pub keep: Option<MailId>,
@@ -288,8 +290,16 @@ pub trait Mailbox: Send + Sync {
     fn service(&self) -> Option<Service>;
     /// The inbox is counted without the blocked mails.
     fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error>;
-    /// The latest first.
-    fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error>;
+    /// The mails that are what is asked, in any order, and where what is
+    /// searched is in each. The preview of one is then the part of its text
+    /// that holds it, when it can be told.
+    fn find(&self, query: &Query) -> Result<Vec<(Found, Arc<Summary>)>, Error>;
+    /// The same mails, the latest first.
+    fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error> {
+        let mut list: Vec<_> = self.find(query)?.into_iter().map(|(_, mail)| mail).collect();
+        list.sort_by_key(|mail| std::cmp::Reverse(mail.date));
+        Ok(list)
+    }
     /// Those its sent mails went to, once for each mail.
     fn written_to(&self) -> Result<Vec<Person>, Error>;
     fn read(&self, id: &str) -> Result<Message, Error>;

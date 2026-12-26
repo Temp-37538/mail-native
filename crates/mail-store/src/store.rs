@@ -30,9 +30,10 @@ use io_pimdir::{
 };
 use jiff::Timestamp;
 use mail_data::{
-    Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Request, Role,
-    Service, Summary,
-    text::{address_of, fold, is_address, is_of_outlook, people, short_line, words},
+    Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, MailId, Mailbox, Message, Person, Query, Request,
+    Role, Search, Service, Summary,
+    search::{Looked, searched},
+    text::{address_of, fold, is_address, is_of_outlook, people, short_line},
 };
 use serde_json::Value;
 use std::{
@@ -64,6 +65,13 @@ const RESULTS: usize = 2_000;
 /// What a list shows of a mail: its sender writes what they want.
 const LONGEST_NAME: usize = 200;
 const LONGEST_SUBJECT: usize = 1_000;
+/// The fields of the index that words are searched in: not whom a mail goes to,
+/// as they all go to the person.
+const TEXTS: [&str; 4] = ["body:", "subject:", "from:", "attachment:"];
+/// How much is shown of the part of a mail that holds what is searched.
+const LONGEST_SNIPPET: usize = 160;
+/// How many of those a mail goes to are searched here: the index has them all.
+const MOST_SEARCHED: usize = 50;
 /// Neverest did what it could: what is left waits for the next run.
 const INCOMPLETE: i32 = 4;
 /// The longest an agent keeps a mailbox from the window.
@@ -86,7 +94,7 @@ struct Mail {
     /// Those it goes to, for a mail of the person: a name is only what someone
     /// calls themselves.
     to: Vec<Person>,
-    /// Its people and its subject, folded.
+    /// See [`searched`].
     searched: String,
 }
 
@@ -333,7 +341,14 @@ impl Mail {
         let known = all.iter().filter(|one| written && is_address(&one.address)).map(person).collect();
         let subject = mail.as_ref().map(|mail| short_line(&mail.subject, LONGEST_SUBJECT)).unwrap_or_default();
         let date = mail.as_ref().and_then(|mail| mail.date.as_deref()?.parse::<Timestamp>().ok());
-        let searched = fold(&format!("{}\n{}\n{to}\n{subject}", from.name, from.address));
+        let others = all.iter().chain(mail.as_ref().map(|mail| &*mail.cc).unwrap_or_default());
+        let others = others.take(MOST_SEARCHED).map(|one| match name(one) {
+            name if name == one.address => one.address.clone(),
+            name => format!("{} {}", short_line(name, LONGEST_NAME), one.address),
+        });
+        let others: Vec<String> = others.collect();
+        let author = format!("{} {}", from.name, from.address);
+        let searched = searched(&author, others.iter().map(String::as_str), &subject);
         let preview = object.as_ref().and_then(|object| previews.known().get(object.as_str()).map(|p| p.to_string()));
         let summary = Summary {
             id: MailId { account, local: id(seq, collection) },
@@ -906,23 +921,31 @@ impl Store {
         self.tell_flags()
     }
 
-    /// The ids, in the store, of the mails whose text holds these words.
-    fn found(&self, words: &[String]) -> HashSet<i64> {
+    /// The mails that hold these words, by their ids in the store, each with
+    /// the part of its text where they are. Each may be in any of `fields`.
+    fn found(&self, fields: &[&str], words: &[String]) -> HashMap<i64, Option<String>> {
         // Any word may be the start of one.
         let term = |word: &String| {
             let plain: String = word.chars().filter(|c| *c != '"' && *c != '*').collect();
             let prefix = plain.chars().count() >= 2 && plain.chars().all(char::is_alphanumeric);
             // « and », « or » and « not » mean something else to the index.
             let operator = matches!(plain.as_str(), "and" | "or" | "not");
-            if prefix && !operator { format!("{plain}*") } else { format!("\"{plain}\"") }
+            let term = if prefix && !operator { format!("{plain}*") } else { format!("\"{plain}\"") };
+            let each = fields.iter().map(|field| format!("{field}{term}")).collect::<Vec<_>>();
+            format!("({})", each.join(" or "))
         };
         let query = words.iter().map(term).collect::<Vec<_>>().join(" ");
-        let Ok(query) = PimdirQuery::parse(&query) else { return HashSet::new() };
+        // Typing goes on: two letters begin a word of nearly every mail.
+        if words.iter().all(|word| word.chars().count() < 3) {
+            return HashMap::new();
+        }
+        let Ok(query) = PimdirQuery::parse(&query) else { return HashMap::new() };
         // No index before the first exchange ends: the people and the
         // subjects are searched without it.
-        let Ok(index) = PimdirIndex::open_query(self.home.store()) else { return HashSet::new() };
+        let Ok(index) = PimdirIndex::open_query(self.home.store()) else { return HashMap::new() };
         let options = PimdirSearchOptions { limit: RESULTS, ..Default::default() };
-        index.search(&query, &options).map_or_else(|_| HashSet::new(), |o| o.hits.iter().map(|hit| hit.seq).collect())
+        let found = index.search(&query, &options).map(|found| found.hits).unwrap_or_default();
+        found.into_iter().map(|hit| (hit.seq, hit.snippet)).collect()
     }
 
     fn set_flag(&self, collection: &str, mail: &Mail, flag: &str, on: bool) -> Result<(), Error> {
@@ -1322,14 +1345,38 @@ impl Mailbox for Store {
         Ok(folders)
     }
 
-    fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error> {
-        let words = words(&query.text);
-        let found = if words.is_empty() { HashSet::new() } else { self.found(&words) };
+    fn find(&self, query: &Query) -> Result<Vec<(Found, Arc<Summary>)>, Error> {
+        let none = Search::default();
+        let search = query.search.as_ref().unwrap_or(&none);
+        let texts = self.found(&TEXTS, &search.anywhere);
+        let files = self.found(&["attachment:"], &search.files);
+        let own = self.account().address.to_lowercase();
         let state = self.state()?;
-        let holds = |text: &str| words.iter().all(|word| text.contains(word.as_str()));
-        let wanted = |summary: &Summary| {
+        let is_there = |summary: &Summary| {
             summary.is_in(query.place, &query.blocked)
                 && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id))
+        };
+        let find = |mail: &Mail| {
+            let Mail { seq, summary, searched, .. } = mail;
+            let is_written = matches!(summary.folder, Role::Sent | Role::Drafts);
+            let text = texts.get(seq);
+            let found = search.find(Looked {
+                lines: searched,
+                own: &own,
+                is_written,
+                attached: summary.attached,
+                in_text: text.is_some(),
+                in_files: files.contains_key(seq),
+            })?;
+            let snippet = text.filter(|_| found == Found::Text).and_then(Option::as_deref);
+            let words = snippet.map(|text| short_line(text, LONGEST_SNIPPET)).filter(|words| !words.is_empty());
+            Some((
+                found,
+                match words {
+                    Some(preview) => Arc::new(Summary { preview, ..(**summary).clone() }),
+                    None => summary.clone(),
+                },
+            ))
         };
         // A mail to oneself is in two folders, and one with a label too. The
         // inbox comes first, the label last.
@@ -1340,21 +1387,23 @@ impl Mailbox for Store {
             Role::Own(_) => 2,
             _ => 1,
         });
-        let mut list: Vec<Arc<Summary>> = order
-            .iter()
-            .flat_map(|folder| &folder.mails)
-            .filter(|mail| wanted(&mail.summary) && (found.contains(&mail.seq) || holds(&mail.searched)))
-            .filter(|mail| once.insert(mail.seq))
-            .map(|mail| mail.summary.clone())
+        let mails = order.iter().flat_map(|folder| &folder.mails).filter(|mail| is_there(&mail.summary));
+        let mut list: Vec<_> = mails
+            .filter_map(|mail| Some((mail.seq, find(mail)?)))
+            .filter(|(seq, _)| once.insert(*seq))
+            .map(|(_, found)| found)
             .collect();
-        let of_draft = |draft: &Arc<Summary>| {
-            let text = state.drafts.get(&draft.id.local).map(|entry| {
-                format!("{}\n{}\n{}", [&*entry.to, &entry.cc, &entry.bcc].join(","), entry.subject, entry.body)
-            });
-            wanted(draft) && holds(&fold(&text.unwrap_or_default()))
+        let of_draft = |draft: Arc<Summary>| {
+            let entry = state.drafts.get(&draft.id.local).ok()?;
+            let to = [&*entry.to, &entry.cc, &entry.bcc];
+            let searched = searched(&draft.from.address, to.into_iter(), &entry.subject);
+            let text = fold(&entry.body);
+            let in_text = search.anywhere.iter().all(|word| text.contains(word) || searched.contains(word));
+            let looked = Looked { lines: &searched, own: &own, is_written: true, in_text, ..Looked::default() };
+            Some((search.find(looked)?, draft))
         };
-        list.extend(state.drafts.listed(&self.owner()).into_iter().filter(of_draft));
-        list.sort_by_key(|summary| std::cmp::Reverse(summary.date));
+        let drafts = state.drafts.listed(&self.owner()).into_iter().filter(|draft| is_there(draft));
+        list.extend(drafts.filter_map(of_draft));
         Ok(list)
     }
 

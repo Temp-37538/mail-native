@@ -7,7 +7,9 @@
 //! servers other than those the address is known for. `MAIL_GOOGLE`, the folder
 //! of `outils/faux-google`, stands for the last two, and so does
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
-use mail_data::{Accounts, Change, Draft, Error, Exchange, Folder, Mailbox, Place, Query, Role, Summary};
+use mail_data::{
+    Accounts, Change, Draft, Error, Exchange, Folder, Found, Mailbox, Place, Query, Role, Search, Summary,
+};
 use mail_store::{
     Account, Home, Homes, Period, Right, Rights, Sending, Store, Tools,
     asks::{self, Ask, Named, Sorting, Written},
@@ -100,7 +102,13 @@ fn connect(home: &Home) -> Account {
 impl Trial {
     fn list(&self, place: Place, text: &str) -> Vec<Arc<Summary>> {
         self.store
-            .list(&Query { place, text: text.into(), unread_only: false, keep: None, blocked: Arc::default() })
+            .list(&Query {
+                place,
+                search: Some(Search::new(text)),
+                unread_only: false,
+                keep: None,
+                blocked: Arc::default(),
+            })
             .expect("listed")
     }
 
@@ -747,7 +755,7 @@ fn gmail_sends_copies() {
         cc: "Zoé <zoe@bien.example>, max@bien.example".into(),
         bcc: me.clone(),
         subject: "En copie".into(),
-        body: "x".into(),
+        body: format!("Bonjour,\n\n{}Il reste un pamplemousse.", "Une phrase de plus. ".repeat(40)),
         answers: None,
     };
     let saved = here.store.save_draft(None, draft.clone()).unwrap();
@@ -762,6 +770,24 @@ fn gmail_sends_copies() {
         assert_eq!((&*mail.to, &*mail.cc), ("ami@bien.example", "zoe@bien.example, max@bien.example"));
         assert_eq!(mail.bcc, "");
     }
+    // Found by its people, its subject or its text, which then shows where.
+    let find = |typed: &str| {
+        let query = Query { search: Some(Search::new(typed)), ..everywhere(Place::Everywhere) };
+        let found = here.store.find(&query).unwrap().into_iter();
+        found.filter(|(_, mail)| mail.subject == "En copie").map(|(found, mail)| (found, mail.preview.clone())).next()
+    };
+    assert_eq!(find("copie").unwrap().0, Found::Subject);
+    let (found, preview) = find("pamplemou").unwrap();
+    assert!(found == Found::Text && preview.contains("pamplemousse"), "{preview}");
+    assert!(find("à:zoe@bien objet:copie pamplemousse").is_some() && find("de:zoe").is_none());
+    let query = Query { search: Some(Search::new("pj:")), ..everywhere(Place::Everywhere) };
+    let all = here.store.list(&query).unwrap();
+    assert!(!all.is_empty() && all.iter().all(|mail| mail.attached));
+    let file = here.store.read(&all[0].id.local).unwrap().attachments[0].name.clone();
+    let named = format!("pj:{}", file.split(['.', ' ', '-']).next().unwrap());
+    let query = Query { search: Some(Search::new(&named)), ..query };
+    let found = here.store.list(&query).unwrap();
+    assert!(found.contains(&all[0]), "{named}");
 }
 
 /// Gmail keeps one copy of a mail: what leaves its trash must stay the same.
@@ -952,7 +978,7 @@ fn two_accounts_live_side_by_side() {
     exchange();
     let list = |only: Option<u32>, role: Role| {
         let place = Place::Folder(role);
-        let query = Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() };
+        let query = Query { place, search: None, unread_only: false, keep: None, blocked: Arc::default() };
         let look = accounts.look(only, query);
         assert_eq!(look.problem, None);
         look.items
@@ -1037,7 +1063,7 @@ fn two_accounts_live_side_by_side() {
     again.exchange(true).expect("exchanged");
     let query = |role| Query {
         place: Place::Folder(role),
-        text: String::new(),
+        search: None,
         unread_only: false,
         keep: None,
         blocked: Arc::default(),
@@ -1304,7 +1330,7 @@ fn agents_change_only_what_is_allowed() {
 }
 
 fn everywhere(place: Place) -> Query {
-    Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() }
+    Query { place, search: None, unread_only: false, keep: None, blocked: Arc::default() }
 }
 
 /// Older mails come by steps, change like the others, and leave this computer
