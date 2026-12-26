@@ -2,6 +2,17 @@
 use crate::clock;
 use mail_data::{Draft, Message};
 
+/// A hundred pages: laying out more would hold the window.
+const LONGEST: usize = 200_000;
+
+/// The text of a mail, as much of it as can be shown.
+pub fn shortened(body: &str) -> String {
+    match body.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}\n\n[Mail trop long : la suite n'est pas affichée.]", &body[..end]),
+        None => body.to_owned(),
+    }
+}
+
 /// `Re: …`, once.
 fn prefixed(prefix: &str, subject: &str) -> String {
     let known = subject.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix));
@@ -9,7 +20,7 @@ fn prefixed(prefix: &str, subject: &str) -> String {
 }
 
 pub fn reply(message: &Message) -> Draft {
-    let quoted: String = message.body.lines().map(|line| format!("> {line}\n")).collect();
+    let quoted: String = shortened(&message.body).lines().map(|line| format!("> {line}\n")).collect();
     Draft {
         to: message.from.address.clone(),
         subject: prefixed("Re:", &message.subject),
@@ -26,7 +37,8 @@ pub fn typed(body: &str) -> usize {
 }
 
 pub fn forward(message: &Message) -> Draft {
-    let Message { from, subject, date, body, .. } = message;
+    let Message { from, subject, date, .. } = message;
+    let body = shortened(&message.body);
     Draft {
         to: String::new(),
         subject: prefixed("Tr:", subject),
@@ -73,6 +85,13 @@ mod tests {
         assert_eq!((draft.to.as_str(), draft.subject.as_str()), ("lea@atelier.example", "Re: Plans"));
         assert!(draft.body.starts_with("\n\nLe "));
         assert!(draft.body.ends_with("> Bonjour,\n> \n> À demain.\n"));
+    }
+
+    #[test]
+    fn a_text_without_end_is_cut() {
+        assert_eq!(shortened("é à"), "é à");
+        let cut = shortened(&"é".repeat(LONGEST + 1));
+        assert!(cut.starts_with(&"é".repeat(LONGEST)) && cut.ends_with("n'est pas affichée.]"));
     }
 
     #[test]

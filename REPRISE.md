@@ -34,13 +34,14 @@
 ## Agents IA
 
 - `Mail.exe agents` (commandes et skill, ou MCP) donne les mails de tous les comptes à un agent, fenêtre ouverte ou fermée. Essayé sur les faux Gmail et Outlook. Voir `crates/mail-app/README.md`.
-- L'agent lit seulement, sauf ce que le propriétaire permet, adresse par adresse. L'écran est dans les réglages, « IA ».
+- L'agent lit seulement, sauf ce que le propriétaire permet, adresse par adresse. Un envoi peut attendre sa validation dans la fenêtre : c'est un choix, pas imposé. L'écran est dans les réglages, « IA ».
 - Essayé par le propriétaire avec Claude Code (25/12/2026). Corrigé ensuite : jusqu'à 25 s d'attente pendant une synchro, l'ancien dossier montré après un rangement, pas de commande pour supprimer un brouillon d'agent.
+- Son inspection du 25/12/2026 : les réponses donnent l'heure de la dernière relève au lieu de « up to date », disent quand la recherche est incomplète, et `relever` va chercher les nouveaux mails. L'appli relève chaque minute ; le serveur ne la prévient pas (IDLE), à essayer plus tard.
 - Un envoi mis en file par un autre programme que la fenêtre devient un brouillon.
 
 ## Sécurité
 
-- 25 décembre 2026 : destinataires, mails démesurés et téléchargements des agents revus. À essayer par le propriétaire. Voir `crates/mail-app/README.md`.
+- 25 décembre 2026 : destinataires, mails démesurés et téléchargements des agents revus, puis liens, brouillons, envoi, pièces jointes et retrait d'un compte. À essayer par le propriétaire. Voir `crates/mail-app/README.md`.
 
 ## Vitesse
 

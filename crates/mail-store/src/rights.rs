@@ -43,7 +43,7 @@ impl Right {
             Self::Files => "Les fichiers joints aux mails.",
             Self::Draft => "Ils attendent dans tes brouillons. Rien ne part sans toi.",
             Self::Sort => "Marquer comme lu, suivre, archiver, mettre à la corbeille.",
-            Self::Send => "Un agent peut alors envoyer un mail sans que tu le relises.",
+            Self::Send => "Avec ta validation, rien ne part avant que tu l'aies relu.",
         }
     }
 
@@ -53,12 +53,50 @@ impl Right {
     }
 }
 
-type Said = BTreeMap<String, BTreeMap<Right, bool>>;
+/// What becomes of a mail that an agent wants to send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sending {
+    Blocked,
+    /// It waits for the person to accept it, in the window.
+    Asked,
+    /// It leaves at once.
+    Direct,
+}
+
+impl Sending {
+    pub const ALL: [Self; 3] = [Self::Blocked, Self::Asked, Self::Direct];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Blocked => "Bloqué",
+            Self::Asked => "Avec ma validation",
+            Self::Direct => "Direct",
+        }
+    }
+}
+
+/// `"validation"`, once the person wants to see each mail. A version from
+/// before does not understand it, and forbids all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Condition {
+    Validation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Answer {
+    Plain(bool),
+    With(Condition),
+}
+
+type Said = BTreeMap<String, BTreeMap<Right, Answer>>;
 
 /// What is allowed at first, written down so that no other file can take that
 /// name. Nothing is lost if it cannot be.
 fn first(file: &Path) -> Said {
-    let said = Said::from([(OTHERS.to_owned(), Right::ALL.map(|right| (right, right.at_first())).into())]);
+    let said =
+        Said::from([(OTHERS.to_owned(), Right::ALL.map(|right| (right, Answer::Plain(right.at_first()))).into())]);
     if let Ok(mut file) = fs::File::create_new(file) {
         let _ = file.write_all(&serde_json::to_vec_pretty(&said).unwrap_or_default());
     }
@@ -87,19 +125,44 @@ impl Rights {
     /// Whether agents may do it. Opening a file or sorting a mail needs to
     /// read it first.
     pub fn allows(&self, address: &str, right: Right) -> bool {
-        let Some(said) = &self.said else { return false };
-        let of = |name: &str, right: Right| said.get(name)?.get(&right).copied();
-        let address = address.to_lowercase();
-        let on = |right| of(&address, right).or_else(|| of(OTHERS, right)).unwrap_or(right.at_first());
+        let on = |right| self.answer(address, right) != Answer::Plain(false);
         on(right) && (!matches!(right, Right::Files | Right::Sort) || on(Right::Read))
     }
 
+    pub fn sending(&self, address: &str) -> Sending {
+        match self.answer(address, Right::Send) {
+            Answer::Plain(false) => Sending::Blocked,
+            Answer::Plain(true) => Sending::Direct,
+            Answer::With(Condition::Validation) => Sending::Asked,
+        }
+    }
+
+    fn answer(&self, address: &str, right: Right) -> Answer {
+        let Some(said) = &self.said else { return Answer::Plain(false) };
+        let of = |name: &str| said.get(name)?.get(&right).copied();
+        of(&address.to_lowercase()).or_else(|| of(OTHERS)).unwrap_or(Answer::Plain(right.at_first()))
+    }
+
     pub fn set(&mut self, address: &str, right: Right, on: bool) -> Result<(), Error> {
+        self.say(address, right, Answer::Plain(on))
+    }
+
+    pub fn set_sending(&mut self, address: &str, sending: Sending) -> Result<(), Error> {
+        let answer = match sending {
+            Sending::Blocked => Answer::Plain(false),
+            Sending::Asked => Answer::With(Condition::Validation),
+            Sending::Direct => Answer::Plain(true),
+        };
+        self.say(address, Right::Send, answer)
+    }
+
+    fn say(&mut self, address: &str, right: Right, answer: Answer) -> Result<(), Error> {
         // Others were set since this was read, by another window maybe.
         let mut said = Self::open(self.file.parent().unwrap_or(Path::new(""))).said;
         // What could not be read stays forbidden, but for what is said now.
-        let nothing = || Said::from([(OTHERS.to_owned(), Right::ALL.map(|right| (right, false)).into())]);
-        said.get_or_insert_with(nothing).entry(address.to_lowercase()).or_default().insert(right, on);
+        let nothing =
+            || Said::from([(OTHERS.to_owned(), Right::ALL.map(|right| (right, Answer::Plain(false))).into())]);
+        said.get_or_insert_with(nothing).entry(address.to_lowercase()).or_default().insert(right, answer);
         let bytes = serde_json::to_vec_pretty(&said).map_err(|error| Error::Storage(error.to_string()))?;
         // Whole or not at all: a cut leaves the previous file.
         let partial = self.file.with_extension("partiel");
@@ -129,6 +192,13 @@ mod tests {
         rights.set("a@x.example", Right::Read, false).unwrap();
         assert_eq!(allowed("a@x.example"), [false, false, false, false, true]);
         assert_eq!(allowed("b@x.example"), [true, true, false, false, false]);
+
+        // The file of a version from before says `true`.
+        assert_eq!(Rights::open(&data).sending("a@x.example"), Sending::Direct);
+        assert_eq!(Rights::open(&data).sending("b@x.example"), Sending::Blocked);
+        rights.set_sending("a@x.example", Sending::Asked).unwrap();
+        assert_eq!(Rights::open(&data).sending("a@x.example"), Sending::Asked);
+        assert_eq!(allowed("a@x.example"), [false, false, false, false, true]);
 
         fs::write(data.join(FILE), "{").unwrap();
         assert_eq!(allowed("b@x.example"), [false; 5], "un fichier abîmé ne permet rien");

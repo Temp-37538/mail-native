@@ -16,7 +16,10 @@ mod reply;
 mod screens;
 mod session;
 mod sheet;
+mod tasks;
 mod toaster;
+#[cfg(test)]
+mod trial;
 mod ui;
 
 use app::{App, Exits};
@@ -37,14 +40,13 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tasks::Tasks;
 use zgx::{
     compose::prelude::*,
     reactive::Runtime,
     theme::{self, ThemeKind, Themes},
 };
-use zgx_desktop::{
-    Application, ApplicationEvent, FontData, TaskSpawner, Titlebar, WindowFactory, WindowHandle, WindowOptions,
-};
+use zgx_desktop::{Application, ApplicationEvent, FontData, Titlebar, WindowFactory, WindowHandle, WindowOptions};
 
 const FONTS: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/Geist-Regular.ttf"),
@@ -169,7 +171,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             register_theme(cx.ui.theme());
             // Ctrl + F goes to the app's own search.
             cx.ui.set_find_in_page(false);
-            let (runtime, tasks) = (cx.ui.runtime.clone(), cx.tasks.clone());
+            let (runtime, tasks) = (cx.ui.runtime.clone(), Tasks::from(&cx.tasks));
             let preferences = Preferences::new(data, &runtime);
             let (stage, app) = match start(&preferences, &runtime, &tasks) {
                 Ok(started) => started,
@@ -224,7 +226,7 @@ type Front = (WindowHandle, Mails);
 type Mails = Rc<dyn Fn() -> Option<App>>;
 
 /// What fills the window, from now until it closes, and what gives its mails.
-fn start(preferences: &Rc<Preferences>, runtime: &Runtime, tasks: &TaskSpawner) -> Result<(View, Mails), String> {
+fn start(preferences: &Rc<Preferences>, runtime: &Runtime, tasks: &Tasks) -> Result<(View, Mails), String> {
     if std::env::var_os("MAIL_DEMO").is_some() {
         let boxes = (1..=ACCOUNTS).map(|number| Arc::new(Demo::new(number, clock::now)) as Arc<dyn Mailbox>);
         let accounts = Accounts::new(boxes.collect(), None).map_err(|error| error.to_string())?;
