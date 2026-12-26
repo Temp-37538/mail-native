@@ -43,6 +43,12 @@
 
 - 25 décembre 2026 : destinataires, mails démesurés et téléchargements des agents revus, puis liens, brouillons, envoi, pièces jointes et retrait d'un compte. À essayer par le propriétaire. Voir `crates/mail-app/README.md`.
 
+## Vitesse
+
+- 26 décembre 2026 : mesuré avec 50 000 mails sur un faux Gmail. Ce qui coûtait : toute la boîte relue après chaque réception (0,9 s, contre 4 ms), Neverest qui recharge toute la boîte chaque minute (12 s), un vieux mail marqué « lu » ou « suivi » qui n'arrive dans Gmail qu'après 15 s, et la mémoire. Une PR par sujet, « 10WH (10x Win Hunt) ». À essayer par le propriétaire.
+- Déjà rapide, à ne pas reprendre : dessin de la fenêtre, passage d'un mail à l'autre, ouverture, démarrage d'une petite boîte.
+- Lire la boîte à part, sans la bloquer, a été essayé et écarté : la base répond parfois par une erreur.
+
 ## Le code
 
 - `crates/coffre` : lit et enregistre les jetons dans le coffre de Windows. Ortie l'appelle (`coffre lire <nom>`, `coffre ecrire <nom>`). Une entrée du coffre est limitée à 2560 octets : les secrets y sont découpés.
