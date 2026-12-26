@@ -50,8 +50,12 @@ const STARRED: &str = "\\Flagged";
 /// How many mails are read at once. The store matches the people of a page to
 /// its mails one by one: a whole folder of 40,000 took it 8 seconds.
 const PAGE: usize = 250;
-/// More changes than this, and the store is read again whole.
+/// More than a folder has.
+const ALL: usize = i32::MAX as usize;
+/// The store is read again whole when more changed than this, or than one mail
+/// out of `PART`: a mail read alone takes longer than among others.
 const FEW: usize = 500;
+const PART: usize = 4;
 /// How many results of the index a search takes, the latest first.
 const RESULTS: usize = 2_000;
 /// Neverest did what it could: what is left waits for the next run.
@@ -84,10 +88,17 @@ struct Mails {
 /// A mail in a folder: its number, and the collection.
 type Placed = (i64, String);
 
+/// What a folder is made from: the id of its collection, its name and what it
+/// is for.
+type Shown = (String, String, Option<String>);
+
 /// What the store held when it was last read.
 #[derive(Clone, PartialEq)]
 struct Stamp {
     changes: PimdirChangeCursor,
+    /// Each exchange marks them all as changed, for its own needs: what they
+    /// are is compared instead.
+    collections: Vec<Shown>,
     /// The actions that wait, and the mails each one touches: nothing when
     /// that is not known.
     queue: HashMap<i64, Option<Vec<Placed>>>,
@@ -167,11 +178,15 @@ pub(crate) fn role(collection: &PimdirCollection) -> Option<Role> {
     }
 }
 
-/// Whether a folder shows what the others already do, as in Gmail, or is one
-/// that Outlook keeps for its other programs and has nothing in it.
-fn is_aside(collection: &PimdirCollection, is_empty: bool) -> bool {
-    matches!(collection.role.as_deref(), Some("all" | "flagged" | "important"))
-        || is_empty && is_of_outlook(own_name(&collection.name))
+/// Whether a folder shows what the others already do, as in Gmail.
+fn repeats(role: Option<&str>) -> bool {
+    matches!(role, Some("all" | "flagged" | "important"))
+}
+
+/// Whether a folder is left out: it repeats the others, or is one that Outlook
+/// keeps for its other programs and has nothing in it.
+fn is_aside(name: &str, role: Option<&str>, is_empty: bool) -> bool {
+    repeats(role) || is_empty && is_of_outlook(own_name(name))
 }
 
 /// The name of a folder of the person. Outlook can put them in the inbox.
@@ -182,17 +197,23 @@ fn own_name(name: &str) -> &str {
     }
 }
 
+/// The mailboxes of the store, in its order.
+fn collections(reader: &PimdirReader) -> Result<Vec<PimdirCollection>, Error> {
+    let mut collections = reader.list_collections_by_account(Some(NAME)).map_err(told)?;
+    collections.retain(|collection| collection.kind.starts_with(KIND));
+    Ok(collections)
+}
+
 /// The folders of the store, each with its mails.
 fn read_all(reader: &PimdirReader, home: &Home, previews: &Previews) -> Result<Vec<Mails>, Error> {
     let mut folders: Vec<Mails> = Vec::new();
-    let mut collections = reader.list_collections_by_account(Some(NAME)).map_err(told)?;
-    collections.retain(|collection| collection.kind.starts_with(KIND));
+    let mut collections = collections(reader)?;
     // What the server says goes before a name, and « Archive » before
     // « Famille/Archive », which is the person's.
     collections.sort_by_key(|one| (one.role.is_none(), one.name.matches('/').count()));
     for collection in collections {
         let items = summaries(reader, &collection.id)?;
-        if is_aside(&collection, items.is_empty()) {
+        if is_aside(&collection.name, collection.role.as_deref(), items.is_empty()) {
             continue;
         }
         let usual = role(&collection).filter(|role| folders.iter().all(|folder| folder.role != *role));
@@ -289,8 +310,14 @@ impl State {
         }
         let Some(reader) = &self.reader else { return Ok(()) };
         let queue = reader.list_pending_actions().map_err(told)?;
-        let stamp = Stamp {
-            changes: reader.change_cursor().map_err(told)?,
+        let changes = reader.change_cursor().map_err(told)?;
+        let collections = match &self.stamp {
+            Some(stamp) if stamp.changes == changes => stamp.collections.clone(),
+            _ => collections(reader)?.into_iter().map(|one| (one.id, one.name, one.role)).collect(),
+        };
+        let mut stamp = Stamp {
+            changes,
+            collections,
             queue: queue.iter().map(|one| (one.id, touched(&one.action, &one.collection))).collect(),
             previews: previews.known().len(),
             moves: self.moves.version,
@@ -305,14 +332,19 @@ impl State {
             Some(before) => self.changed(before, &stamp)?,
             None => None,
         };
-        match changed {
-            Some(changed) => {
-                self.read_again(&changed, home, previews)?;
-                if before.is_some_and(|before| before.previews != stamp.previews) {
-                    self.show_previews(previews);
-                }
+        let mut is_whole = false;
+        if let (Some(before), Some(changed)) = (&before, changed) {
+            self.read_again(&changed, home, previews)?;
+            if before.changes.purges != stamp.changes.purges && !self.forget_gone(&stamp)? {
+                stamp.changes.purges = before.changes.purges;
             }
-            None => self.folders = read_all(reader, home, previews)?,
+            is_whole = !self.has_emptied(&stamp);
+            if is_whole && before.previews != stamp.previews {
+                self.show_previews(previews);
+            }
+        }
+        if !is_whole && let Some(reader) = &self.reader {
+            self.folders = read_all(reader, home, previews)?;
         }
         for one in self.moves.all() {
             show_moved(&mut self.folders, one);
@@ -325,14 +357,20 @@ impl State {
     fn changed(&self, before: &Stamp, now: &Stamp) -> Result<Option<HashSet<Placed>>, Error> {
         let Some(reader) = &self.reader else { return Ok(None) };
         let (then, since) = (&before.changes, before.changes.changed);
-        let same = |one: &PimdirChangeCursor| (one.purges, one.store_id.clone(), one.incarnation);
-        if same(then) != same(&now.changes) || !reader.collections_changed_since(since, 1).map_err(told)?.is_empty() {
+        let same = |one: &PimdirChangeCursor| (one.store_id.clone(), one.incarnation);
+        if same(then) != same(&now.changes) || since > now.changes.changed || before.collections != now.collections {
             return Ok(None);
         }
-        let items = reader.items_changed_since(since, FEW + 1).map_err(told)?;
-        if items.len() > FEW {
+        let few = FEW.max(self.folders.iter().map(|folder| folder.mails.len()).sum::<usize>() / PART);
+        let mut items = reader.items_changed_since(since, few + 1).map_err(told)?;
+        if items.len() > few {
             return Ok(None);
         }
+        // Attachments are in a collection of their own, and Gmail repeats each
+        // mail in one that is left out.
+        let is_shown =
+            |id: &str| now.collections.iter().any(|(known, _, role)| known == id && !repeats(role.as_deref()));
+        items.retain(|item| is_shown(&item.collection));
         let mut changed: HashSet<Placed> = items.into_iter().map(|item| (item.seq, item.collection)).collect();
         let (gone, new) = (before.queue.iter(), now.queue.iter());
         let gone = gone.filter(|(id, _)| !now.queue.contains_key(id));
@@ -340,32 +378,69 @@ impl State {
             let Some(touched) = touched else { return Ok(None) };
             changed.extend(touched.iter().cloned());
         }
+        // Another folder shows the same mail when it left it without a word, or
+        // when it is on its way there.
+        let seqs: HashSet<i64> = changed.iter().map(|(seq, _)| *seq).collect();
+        for folder in &self.folders {
+            let here = folder.mails.iter().filter(|mail| seqs.contains(&mail.seq));
+            changed.extend(here.map(|mail| (mail.seq, folder.collection.clone())));
+        }
         // A move shows in every folder.
         for seq in before.moved.iter().chain(&now.moved) {
             changed.extend(self.folders.iter().map(|folder| (*seq, folder.collection.clone())));
         }
         // A folder that was empty has to find its place.
         let known = |collection: &str| self.folders.iter().any(|folder| folder.collection == collection);
-        let is_known = changed.len() <= FEW && changed.iter().all(|(_, collection)| known(collection));
+        let is_known = changed.len() <= few && changed.iter().all(|(_, collection)| known(collection));
         Ok(is_known.then_some(changed))
     }
 
     fn read_again(&mut self, changed: &HashSet<Placed>, home: &Home, previews: &Previews) -> Result<(), Error> {
         let Some(reader) = &self.reader else { return Ok(()) };
-        for (seq, collection) in changed {
-            let Some(folder) = self.folders.iter_mut().find(|folder| folder.collection == *collection) else {
-                continue;
-            };
-            let item = reader.get_item(collection, *seq).map_err(told)?;
-            let mail = item.map(|item| Mail::new(item, home.number, folder.role, collection, previews));
-            match (folder.mails.iter().position(|mail| mail.seq == *seq), mail) {
-                (Some(at), Some(mail)) => folder.mails[at] = mail,
-                (Some(at), None) => drop(folder.mails.remove(at)),
-                (None, Some(mail)) => folder.mails.push(mail),
-                (None, None) => {}
+        for folder in &mut self.folders {
+            let mut read = HashMap::new();
+            for (seq, collection) in changed.iter().filter(|(_, collection)| *collection == folder.collection) {
+                let item = reader.get_item(collection, *seq).map_err(told)?;
+                read.insert(*seq, item.map(|item| Mail::new(item, home.number, folder.role, collection, previews)));
             }
+            if read.is_empty() {
+                continue;
+            }
+            folder.mails.retain_mut(|mail| match read.remove(&mail.seq) {
+                Some(Some(new)) => {
+                    *mail = new;
+                    true
+                }
+                Some(None) => false,
+                None => true,
+            });
+            folder.mails.extend(read.into_values().flatten());
         }
         Ok(())
+    }
+
+    /// Whether a folder of Outlook lost its last mail: it no longer shows.
+    fn has_emptied(&self, now: &Stamp) -> bool {
+        let is_hidden = |id: &str| {
+            now.collections.iter().any(|(known, name, role)| known == id && is_aside(name, role.as_deref(), true))
+        };
+        self.folders.iter().any(|folder| folder.mails.is_empty() && is_hidden(&folder.collection))
+    }
+
+    /// Takes out the mails that left the store and that it does not tell among
+    /// its changes: it only counts them. Once those are read, a folder with as
+    /// many mails as the store has the same ones. Whether that is sure: not
+    /// when the store changed meanwhile, and it is looked at again next time.
+    fn forget_gone(&mut self, now: &Stamp) -> Result<bool, Error> {
+        let Some(reader) = &self.reader else { return Ok(false) };
+        for folder in &mut self.folders {
+            if reader.count_items(&folder.collection).map_err(told)? != folder.mails.len() as u64 {
+                let there = reader.list_items(&folder.collection, None, ALL).map_err(told)?;
+                let there: HashSet<i64> = there.iter().map(|item| item.seq).collect();
+                folder.mails.retain(|mail| there.contains(&mail.seq));
+            }
+        }
+        Ok(reader.change_cursor().map_err(told)? == now.changes)
     }
 
     /// Gives their first words to the mails that did not have them.
@@ -1239,6 +1314,14 @@ impl Mailbox for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Tools;
+    use io_pimdir::{
+        change::{PimdirDropReason, PimdirWriteOp},
+        client::PimdirSourceStore,
+        collection::PimdirCheckpoint,
+        placement::{PimdirBase, PimdirHandle, PimdirLevel, PimdirPlacement, PimdirStatus},
+    };
+    use std::path::PathBuf;
 
     #[test]
     fn the_people_to_write_to_are_read_or_refused() {
@@ -1263,5 +1346,207 @@ mod tests {
         let source = b"Message-ID: <c@x>\r\nReferences: <a\rX: b@x> <b@x>\r\n\r\n";
         let fields = thread_fields(source);
         assert!(!fields.contains('\r') && fields.starts_with("In-Reply-To: <c@x>\n"), "{fields}");
+    }
+
+    /// Mails in a store of their own, as Neverest writes them.
+    struct Trial {
+        home: Home,
+        store: PimdirSourceStore,
+        previews: Previews,
+        state: State,
+    }
+
+    impl Drop for Trial {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.home.data);
+        }
+    }
+
+    impl Trial {
+        fn new(name: &str) -> Self {
+            let data = std::env::temp_dir().join(format!("mail-relecture-{name}-{}", std::process::id()));
+            let none = PathBuf::new;
+            let tools =
+                Tools { neverest: none(), himalaya: none(), ortie: none(), microsoft: none(), vault: Vec::new() };
+            let home = Home { data: data.clone(), tools, number: 1 };
+            fs::create_dir_all(&data).unwrap();
+            let store = PimdirStore::open(home.store()).unwrap().for_account(NAME).for_source("a").unwrap();
+            let state = State {
+                reader: None,
+                stamp: None,
+                folders: Vec::new(),
+                drafts: Drafts::open(data.join(drafts::FILE), 1).unwrap(),
+                queued: HashMap::new(),
+                moves: Moves::open(data.join(moves::FILE)).unwrap(),
+            };
+            Self { home, store, previews: Previews::open(data.join(previews::FILE)), state }
+        }
+
+        fn folder(&mut self, name: &str, role: Option<&str>) {
+            self.store.ensure_collection(name, KIND).unwrap();
+            self.store.set_collection_name(name, name).unwrap();
+            self.store.set_collection_role(name, role).unwrap();
+            let (collection, checkpoint) = (name.into(), PimdirCheckpoint(b"1".to_vec()));
+            self.store.write(vec![PimdirWriteOp::SetCheckpoint { collection, checkpoint }]).unwrap();
+        }
+
+        fn put(&mut self, folder: &str, number: u32, flags: &[&str]) {
+            let flags = PimdirFlags::from_iter(flags.iter().copied());
+            let summary = mail::PimdirMailSummary {
+                subject: format!("Mail {number}"),
+                date: Some(format!("2026-01-{number:02}T10:00:00Z")),
+                ..Default::default()
+            };
+            let placement = PimdirPlacement {
+                sort_key: Default::default(),
+                collection: folder.into(),
+                handle: PimdirHandle(number.to_string()),
+                link_id: Some(PimdirLinkId(format!("mid:{number}"))),
+                object: None,
+                level: PimdirLevel::Meta,
+                summary: Some(PimdirSummary::Mail(summary)),
+                flags: flags.clone(),
+                status: PimdirStatus::Clean,
+                conflict_revision: None,
+                conflict_object: None,
+                base: Some(PimdirBase { flags, revision: None, object: None }),
+                origin: None,
+                server_object_id: None,
+            };
+            self.store.write(vec![PimdirWriteOp::UpsertPlacement(placement)]).unwrap();
+        }
+
+        fn drop_mail(&mut self, folder: &str, number: u32) {
+            let (collection, handle) = (folder.into(), PimdirHandle(number.to_string()));
+            let reason = PimdirDropReason::Deleted;
+            self.store.write(vec![PimdirWriteOp::DropPlacement { collection, handle, reason }]).unwrap();
+        }
+
+        /// What Neverest does to every folder at each exchange.
+        fn mark(&self) {
+            for (at, one) in self.store.list_collections().unwrap().iter().enumerate() {
+                let color = format!("{}-{at}", self.store.change_cursor().unwrap().changed);
+                self.store.set_collection_presentation(&one.id, Some(&color), None, None).unwrap();
+            }
+        }
+
+        /// Reads the changes, and compares with the store read whole. Whether
+        /// the mails that did not change were left alone.
+        fn update(&mut self) -> bool {
+            fn told(folders: &[Mails]) -> Vec<(Role, String, Vec<String>)> {
+                let mails = |folder: &Mails| {
+                    let mut mails: Vec<_> =
+                        folder.mails.iter().map(|mail| format!("{:?} {:?}", mail.summary, mail.flags)).collect();
+                    mails.sort();
+                    mails
+                };
+                folders.iter().map(|folder| (folder.role, folder.collection.clone(), mails(folder))).collect()
+            }
+            let one = |state: &State| {
+                let mut mails = state.folders.iter().flat_map(|folder| &folder.mails);
+                mails.find(|mail| mail.summary.subject == "Mail 28").map(|mail| mail.summary.clone())
+            };
+            let before = one(&self.state);
+            self.state.update(&self.home, &self.previews).unwrap();
+            let whole = read_all(self.state.reader.as_ref().unwrap(), &self.home, &self.previews).unwrap();
+            assert_eq!(told(&self.state.folders), told(&whole));
+            before.zip(one(&self.state)).is_some_and(|(before, now)| Arc::ptr_eq(&before, &now))
+        }
+
+        fn count(&self, folder: &str) -> Option<usize> {
+            self.state.folders.iter().find(|one| one.collection == folder).map(|one| one.mails.len())
+        }
+    }
+
+    /// « Mail 28 » never changes: read again, the whole store was.
+    #[test]
+    fn only_what_changed_is_read_again() {
+        let mut trial = Trial::new("changes");
+        for (name, role) in
+            [("INBOX", Some("inbox")), ("Tous", Some("all")), ("Rangés", None), ("Notes", None), ("Vide", None)]
+        {
+            trial.folder(name, role);
+        }
+        // The last one of all: the store forgets the oldest.
+        for number in (2..=9).chain([28]) {
+            trial.put("INBOX", number, &[]);
+            trial.put("Tous", number, &[]);
+        }
+        assert!(!trial.update(), "the first time");
+        assert_eq!((trial.count("INBOX"), trial.count("Tous"), trial.count("Notes")), (Some(9), None, None));
+
+        trial.mark();
+        assert!(trial.update(), "nothing changed");
+        trial.mark();
+        trial.put("INBOX", 10, &[]);
+        trial.put("Tous", 10, &[]);
+        trial.put("INBOX", 2, &[SEEN, STARRED]);
+        trial.drop_mail("INBOX", 5);
+        trial.put("Vide", 5, &[]);
+        assert!(trial.update(), "a mail came, one changed and one moved");
+        assert_eq!((trial.count("INBOX"), trial.count("Vide")), (Some(9), Some(1)));
+
+        // The store forgets old mails without a word, and others came since.
+        trial.mark();
+        let forgotten = trial.store.evict_before("INBOX", "2026-01-05T00:00:00Z").unwrap().seqs.len();
+        assert_eq!(forgotten, 3, "mails 2 to 4");
+        for number in 11..=13 {
+            trial.put("INBOX", number, &[]);
+        }
+        assert!(trial.update(), "as many came as left");
+        assert_eq!(trial.count("INBOX"), Some(9));
+
+        // Outlook's own folders show with a mail, and only then.
+        trial.put("Notes", 14, &[]);
+        trial.update();
+        assert_eq!(trial.count("Notes"), Some(1));
+        trial.drop_mail("Notes", 14);
+        trial.update();
+        assert_eq!(trial.count("Notes"), None);
+
+        // Made, renamed, given another use, removed.
+        trial.folder("Voyages", None);
+        trial.update();
+        assert_eq!(trial.count("Voyages"), Some(0));
+        trial.store.set_collection_name("Voyages", "Vacances").unwrap();
+        trial.update();
+        trial.store.set_collection_role("Voyages", Some("archive")).unwrap();
+        trial.update();
+        trial.store.rename_collection("Rangés", "Classés").unwrap();
+        trial.update();
+        assert_eq!((trial.count("Rangés"), trial.count("Classés")), (None, Some(0)));
+        assert!(trial.store.delete_collection("Voyages").unwrap());
+        trial.update();
+        assert_eq!(trial.count("Voyages"), None);
+
+        // Another copy of the store in its place.
+        assert!(!{
+            trial.store.raise_incarnation(None).unwrap();
+            trial.update()
+        });
+    }
+
+    #[test]
+    fn a_mail_on_its_way_follows_its_changes() {
+        let mut trial = Trial::new("deplacement");
+        trial.folder("INBOX", Some("inbox"));
+        trial.folder("Rangés", None);
+        for number in [2, 28] {
+            trial.put("INBOX", number, &[]);
+        }
+        trial.update();
+        let mail = |trial: &Trial, folder: usize| {
+            let mut mails = trial.state.folders[folder].mails.iter();
+            mails.find(|mail| mail.summary.subject == "Mail 2").map(|mail| (mail.seq, mail.summary.seen))
+        };
+        let (seq, _) = mail(&trial, 0).unwrap();
+        let mut queue = PimdirProducer::open(trial.home.store(), PRODUCER).unwrap().for_account(NAME);
+        queue.enqueue("INBOX", &PimdirAction::Move { seq, to: "Rangés".into() }, None).unwrap();
+        assert!(trial.update());
+        assert_eq!((mail(&trial, 0), mail(&trial, 1)), (None, Some((seq, false))));
+        // Read elsewhere meanwhile.
+        trial.put("INBOX", 2, &[SEEN]);
+        assert!(trial.update());
+        assert_eq!(mail(&trial, 1), Some((seq, true)));
     }
 }
