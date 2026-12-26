@@ -21,6 +21,8 @@ use zgx::{compose::prelude::*, reactive::Signal, scene::Insets};
 
 const WIDTH: f32 = 1200.;
 const HEIGHT: f32 = 640.;
+/// On each side in a small window, for the mails to show there too.
+const BESIDE: f32 = 32.;
 const BLUR: f32 = 9.;
 const VEIL: Duration = Duration::from_millis(140);
 
@@ -145,10 +147,13 @@ pub fn dialog(app: &App) -> View {
                 .child(content.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.)),
         ));
         let shown = with!([app] move || app.settings.with(Option::is_some));
-        ui::dialog("Réglages", WIDTH, cx, shown, close, content.h_full())
-            .h(HEIGHT)
-            .max_w_percent(90.)
-            .max_h_percent(88.)
+        // The dialog takes the width of its content.
+        let window = cx.try_service::<WindowSize>();
+        let content = content.h_full().reactive_style(move || {
+            let most = window.as_ref().map_or(WIDTH, |size| size.0.get().0 - 2. * BESIDE);
+            Styles::new().w(WIDTH.min(most))
+        });
+        ui::dialog("Réglages", WIDTH, cx, shown, close, content).w_auto().h(HEIGHT).max_h_percent(88.)
     })
 }
 
