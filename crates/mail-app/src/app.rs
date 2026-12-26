@@ -73,6 +73,9 @@ pub struct Writing {
     /// The account it leaves from.
     pub from: Signal<u32>,
     pub to: Signal<String>,
+    pub cc: Signal<String>,
+    /// Those the others are not told of.
+    pub bcc: Signal<String>,
     pub subject: Signal<String>,
     pub body: Signal<String>,
     /// Why it could not be sent.
@@ -175,8 +178,9 @@ pub enum Link {
 
 impl Writing {
     fn draft(&self) -> Draft {
-        let [to, subject, body] = [&self.to, &self.subject, &self.body].map(Peek::get_untracked);
-        Draft { to, subject, body, answers: self.start.answers.clone() }
+        let [to, cc, bcc] = [&self.to, &self.cc, &self.bcc].map(Peek::get_untracked);
+        let [subject, body] = [&self.subject, &self.body].map(Peek::get_untracked);
+        Draft { to, cc, bcc, subject, body, answers: self.start.answers.clone() }
     }
 
     /// What is to be kept of it, if anything was typed.
@@ -1192,9 +1196,14 @@ impl App {
     }
 
     fn edit(&self, message: &Message) {
-        let Message { id, to, subject, body, .. } = message.clone();
+        let Message { id, to, cc, bcc, subject, body, .. } = message.clone();
         self.keep_from_leaving(&id);
-        self.start_writing("Brouillon", Some(id.clone()), id.account, Draft { to, subject, body, answers: None });
+        self.start_writing(
+            "Brouillon",
+            Some(id.clone()),
+            id.account,
+            Draft { to, cc, bcc, subject, body, answers: None },
+        );
     }
 
     /// Does something with the whole of a mail, read first unless it is open.
@@ -1223,13 +1232,15 @@ impl App {
 
     fn show_writing(&self, title: &'static str, id: Option<MailId>, from: u32, start: Draft) {
         let r = &self.runtime;
-        let Draft { to, subject, body, .. } = start.clone();
+        let Draft { to, cc, bcc, subject, body, .. } = start.clone();
         let writing = Writing {
             title,
             id,
             start,
             from: r.signal(from),
             to: r.signal(to),
+            cc: r.signal(cc),
+            bcc: r.signal(bcc),
             subject: r.signal(subject),
             body: r.signal(body),
             problem: r.signal(None),
@@ -1474,7 +1485,7 @@ mod tests {
     }
 
     fn draft(subject: &str) -> Draft {
-        Draft { to: "lea@studio.example".into(), subject: subject.into(), body: "Bonjour".into(), answers: None }
+        Draft { to: "lea@studio.example".into(), subject: subject.into(), body: "Bonjour".into(), ..Draft::default() }
     }
 
     /// Hands a mail over, which leaves in a second, and answers its draft.

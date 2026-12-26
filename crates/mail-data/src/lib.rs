@@ -115,6 +115,9 @@ pub struct Message {
     pub folder: Role,
     pub from: Person,
     pub to: String,
+    pub cc: String,
+    /// Known of a draft alone: no one else is told.
+    pub bcc: String,
     pub subject: String,
     pub date: i64,
     /// Its text, for an answer and for a mail without a page.
@@ -155,6 +158,9 @@ pub struct Attachment {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Draft {
     pub to: String,
+    pub cc: String,
+    /// Those the others are not told of.
+    pub bcc: String,
     pub subject: String,
     pub body: String,
     /// The mail it answers.
@@ -163,7 +169,7 @@ pub struct Draft {
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        [&self.to, &self.subject, &self.body].iter().all(|field| field.trim().is_empty())
+        [&self.to, &self.cc, &self.bcc, &self.subject, &self.body].iter().all(|field| field.trim().is_empty())
     }
 }
 

@@ -520,6 +520,20 @@ impl State {
         Ok((folder, folder.mails.iter().find(|mail| mail.seq == seq).ok_or(Error::Missing)?))
     }
 
+    /// Those a mail is copied to, then those it is copied to unseen by the
+    /// others: their names, and their addresses for a draft, to be sent.
+    fn copies(&self, id: &str) -> Result<[String; 2], Error> {
+        let (folder, mail) = self.find(id)?;
+        let Some(reader) = &self.reader else { return Ok(Default::default()) };
+        let place = mail.still.as_deref().unwrap_or(&folder.collection);
+        let summary = reader.get_item(place, mail.seq).map_err(told)?.and_then(|item| item.summary);
+        let Some(PimdirSummary::Mail(summary)) = summary else { return Ok(Default::default()) };
+        let is_draft = folder.role == Role::Drafts;
+        let told =
+            |one: &PimdirAddress| if is_draft { one.address.clone() } else { short_line(name(one), LONGEST_NAME) };
+        Ok([&summary.cc, &summary.bcc].map(|all| all.iter().map(told).collect::<Vec<_>>().join(", ")))
+    }
+
     /// The number Gmail gave a mail in this folder.
     fn uid(&self, folder: &str, link: &PimdirLinkId) -> Result<Option<String>, Error> {
         let Some(reader) = &self.reader else { return Ok(None) };
@@ -924,21 +938,25 @@ impl Store {
     }
 
     /// The mail as it leaves, built by Himalaya.
-    fn compose(&self, draft: &Draft, recipients: &[String], source: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
+    fn compose(&self, draft: &Draft, source: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
         // One of its own: an agent may send at the same time.
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
         let text = self.home.data.join(format!("envoi-{}-{number}.txt", std::process::id()));
         fs::write(&text, &draft.body)?;
-        let to = recipients.join(", ");
+        // Those in hidden copy are told to the server alone.
+        let mut options = Vec::new();
+        for (name, line) in [("to", &draft.to), ("cc", &draft.cc)] {
+            let all = addresses(line)?;
+            if !all.is_empty() {
+                options.push(format!("--{name}={}", all.join(", ")));
+            }
+        }
         let subject = draft.subject.split_whitespace().collect::<Vec<_>>().join(" ");
-        let arguments = [
-            "message",
-            "compose",
-            &format!("--to={to}"),
-            &format!("--subject={subject}"),
-            &format!("--body-file={}", text.to_string_lossy()),
-        ];
+        options.push(format!("--subject={subject}"));
+        options.push(format!("--body-file={}", text.to_string_lossy()));
+        let arguments: Vec<&str> =
+            ["message", "compose"].into_iter().chain(options.iter().map(String::as_str)).collect();
         let output = tools::command(&self.home.tools.himalaya, &self.home.himalaya_config(), &arguments).output();
         let _ = fs::remove_file(&text);
         let output = output?;
@@ -959,7 +977,7 @@ impl Store {
                 sent.ok_or_else(|| Error::Refused("Attends la fin de la première réception, puis renvoie-le.".into()))?;
             (sent, draft.answers.as_ref().and_then(|id| self.body(&state, &id.local).ok()))
         };
-        let message = self.compose(&draft, &recipients, source)?;
+        let message = self.compose(&draft, source)?;
         let mut queue = self.queue()?;
         let submit = PimdirSubmit {
             source: queue.performer(&sent, "mail.submit", None).map_err(told)?,
@@ -1169,7 +1187,7 @@ impl Store {
                     let body = blobs.get(object)?.map(|message| body_text(&message));
                     let (to, subject, body) =
                         (to.unwrap_or_default(), subject.unwrap_or_default(), body.unwrap_or_default());
-                    Some(Draft { to, subject, body, answers: None })
+                    Some(Draft { to, subject, body, ..Draft::default() })
                 }
                 _ => None,
             };
@@ -1249,10 +1267,22 @@ fn thread_fields(source: &[u8]) -> String {
     format!("In-Reply-To: <{id}>\nReferences: {}\n", references.join("\n "))
 }
 
+/// The addresses of a field.
+fn addresses(line: &str) -> Result<Vec<String>, Error> {
+    let refusal = |one: &str| Error::Refused(format!("Cette adresse n'est pas complète : {one}"));
+    people(line).map(|one| address_of(one).ok_or_else(|| refusal(one))).collect()
+}
+
+/// All those a mail goes to, each one once.
+fn all_recipients(draft: &Draft) -> Result<Vec<String>, Error> {
+    recipients(&[&*draft.to, &draft.cc, &draft.bcc].join(","))
+}
+
 /// The addresses of a « À » field.
 pub(crate) fn recipients(to: &str) -> Result<Vec<String>, Error> {
-    let refusal = |one: &str| Error::Refused(format!("Cette adresse n'est pas complète : {one}"));
-    let all = people(to).map(|one| address_of(one).ok_or_else(|| refusal(one))).collect::<Result<Vec<_>, _>>()?;
+    let mut known = HashSet::new();
+    let mut all = addresses(to)?;
+    all.retain(|address| known.insert(address.clone()));
     match all.is_empty() {
         true => Err(Error::Refused("Il manque le destinataire.".into())),
         false => Ok(all),
@@ -1318,10 +1348,9 @@ impl Mailbox for Store {
             .map(|mail| mail.summary.clone())
             .collect();
         let of_draft = |draft: &Arc<Summary>| {
-            let text = state
-                .drafts
-                .get(&draft.id.local)
-                .map(|entry| format!("{}\n{}\n{}", entry.to, entry.subject, entry.body));
+            let text = state.drafts.get(&draft.id.local).map(|entry| {
+                format!("{}\n{}\n{}", [&*entry.to, &entry.cc, &entry.bcc].join(","), entry.subject, entry.body)
+            });
             wanted(draft) && holds(&fold(&text.unwrap_or_default()))
         };
         list.extend(state.drafts.listed(&self.owner()).into_iter().filter(of_draft));
@@ -1344,6 +1373,8 @@ impl Mailbox for Store {
                 folder: Role::Drafts,
                 from: self.owner(),
                 to: entry.to,
+                cc: entry.cc,
+                bcc: entry.bcc,
                 subject: entry.subject,
                 date: entry.date,
                 body: entry.body,
@@ -1358,10 +1389,11 @@ impl Mailbox for Store {
             // It can be sent from here: to these, not to what they call themselves.
             to = mail.to.iter().map(|one| &*one.address).collect::<Vec<_>>().join(", ");
         }
+        let [cc, bcc] = state.copies(&id.local)?;
         // The rest is work on this mail alone.
         drop(state);
         let Parts { page, attachments } = Parts::of(&body);
-        Ok(Message { id, folder, from, to, subject, date, body: body_text(&body), page, attachments })
+        Ok(Message { id, folder, from, to, cc, bcc, subject, date, body: body_text(&body), page, attachments })
     }
 
     fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error> {
@@ -1459,11 +1491,11 @@ impl Mailbox for Store {
     }
 
     fn check(&self, draft: &Draft) -> Result<(), Error> {
-        recipients(&draft.to).map(drop)
+        all_recipients(draft).map(drop)
     }
 
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
-        let recipients = recipients(&draft.to)?;
+        let recipients = all_recipients(&draft)?;
         // A draft first: nothing that follows can lose it.
         let saved = self.save_draft(id, draft.clone())?;
         let outcome = self.enqueue_mail(draft, recipients);
@@ -1720,6 +1752,18 @@ mod tests {
         );
         assert!(matches!(recipients(" , "), Err(Error::Refused(_))));
         assert!(matches!(recipients("a@b.example, lea"), Err(Error::Refused(_))));
+        let draft = |to: &str, bcc: &str| Draft {
+            to: to.into(),
+            cc: "b@c.example".into(),
+            bcc: bcc.into(),
+            ..Draft::default()
+        };
+        assert_eq!(
+            all_recipients(&draft("a@c.example", "B@c.example; d@c.example")).unwrap(),
+            ["a@c.example", "b@c.example", "d@c.example"]
+        );
+        assert_eq!(all_recipients(&draft("", "")).unwrap(), ["b@c.example"]);
+        assert!(all_recipients(&draft("a@c.example", "zoé")).is_err());
     }
 
     #[test]

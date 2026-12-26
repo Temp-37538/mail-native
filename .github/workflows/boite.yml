@@ -65,7 +65,7 @@ jobs:
           - { nom: gmail-libelles, faux: google, essais: gmail_labels gmail_is_connected gmail_changes }
           - { nom: gmail-veille, faux: google, essais: gmail_is_read_again }
           - { nom: gmail-drapeaux, faux: google, essais: gmail_learns }
-          - { nom: gmail-envois, faux: google, essais: gmail_mails_sent gmail_a_mail_told }
+          - { nom: gmail-envois, faux: google, essais: gmail_mails_sent gmail_sends_copies gmail_a_mail_told }
           - { nom: gmail-periode, faux: google, essais: period }
           - { nom: gmail-agents, faux: google, essais: agents_change }
           - { nom: outlook, faux: microsoft, essais: outlook end_to_end }

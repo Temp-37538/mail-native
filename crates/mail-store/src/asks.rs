@@ -130,7 +130,7 @@ impl Store {
                 return Err(Error::Refused(refusal(Right::Read, &address)));
             }
             let answers = answers.map(|mail| self.named(&mail.mailbox, &mail.message_id)).transpose()?;
-            Ok(Draft { to, subject, body, answers })
+            Ok(Draft { to, subject, body, answers, ..Draft::default() })
         };
         match ask {
             Ask::Draft(written) => {

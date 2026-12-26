@@ -15,6 +15,8 @@ const HOUR: i64 = 3_600;
 struct Mail {
     summary: Arc<Summary>,
     body: String,
+    /// Those in copy, then those in hidden copy.
+    copies: [String; 2],
     attachments: Vec<Attachment>,
     /// All of it that a search looks at, folded.
     searched: String,
@@ -24,7 +26,7 @@ impl Mail {
     fn new(summary: Summary, body: String, attachments: Vec<Attachment>) -> Self {
         let Summary { from, to, subject, .. } = &summary;
         let searched = fold(&format!("{}\n{}\n{to}\n{subject}\n{body}", from.name, from.address));
-        Self { summary: Arc::new(summary), body, attachments, searched }
+        Self { summary: Arc::new(summary), body, copies: Default::default(), attachments, searched }
     }
 }
 
@@ -121,11 +123,14 @@ impl Mailbox for Demo {
         let mut state = self.state();
         let mail = state.find(id)?;
         let Summary { id, folder, from, to, subject, date, .. } = (*mail.summary).clone();
+        let [cc, bcc] = mail.copies.clone();
         Ok(Message {
             id,
             folder,
             from,
             to,
+            cc,
+            bcc,
             subject,
             date,
             body: mail.body.clone(),
@@ -191,12 +196,13 @@ impl Mailbox for Demo {
             attached: false,
         };
         let at = state.mails.partition_point(|mail| mail.summary.date > summary.date);
-        state.mails.insert(at, Mail::new(summary, draft.body, Vec::new()));
+        let mail = Mail { copies: [draft.cc, draft.bcc], ..Mail::new(summary, draft.body, Vec::new()) };
+        state.mails.insert(at, mail);
         Ok(id)
     }
 
     fn check(&self, draft: &Draft) -> Result<(), Error> {
-        match draft.to.contains('@') {
+        match [&draft.to, &draft.cc, &draft.bcc].iter().any(|line| line.contains('@')) {
             true => Ok(()),
             false => Err(Error::Refused("Il manque le destinataire.".into())),
         }
@@ -304,7 +310,7 @@ mod tests {
             to: "lea@atelier.example".into(),
             subject: "Essai".into(),
             body: body.into(),
-            answers: None,
+            ..Draft::default()
         };
         let id = demo.save_draft(None, draft("un")).unwrap();
         assert_eq!(demo.save_draft(Some(&id), draft("deux")).unwrap(), id);
