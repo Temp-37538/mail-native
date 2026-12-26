@@ -53,8 +53,11 @@ const TOOLS: [(&str, Option<Right>); 14] = [
     ("send_list", Some(Right::Send)),
 ];
 const PROTOCOL: &str = "2025-06-18";
-/// The window receives each minute: past this, there is none.
+/// Past this, with the window closed, an agent has the mails received.
 const STALE: Duration = Duration::from_secs(3 * 60);
+/// The window receives as mails come, and every five minutes otherwise: past
+/// this, a long reception is under way.
+const LATE: Duration = Duration::from_secs(7 * 60);
 /// A reception is not tried again at each question.
 const PAUSE: Duration = Duration::from_secs(60);
 const RESULTS: u64 = 25;
@@ -663,7 +666,8 @@ impl Receptions {
         self.settle(accounts);
         for (home, account) in accounts {
             let number = home.number;
-            let recent = since_reception(home).is_some_and(|time| time < STALE);
+            let since = since_reception(home);
+            let recent = since.is_some_and(|time| time < STALE);
             let paused = self.failed.get(&number).is_some_and(|time| time.elapsed() < PAUSE);
             if recent || paused || self.running.contains_key(&number) {
                 continue;
@@ -671,7 +675,9 @@ impl Receptions {
             // The window receives by itself, and one reception at a time goes
             // on: waiting for it would hold an answer that is here already.
             if matches!(asks::take(home), Ok(None)) {
-                open.push(number);
+                if since.is_none_or(|time| time > LATE) {
+                    open.push(number);
+                }
                 continue;
             }
             if age(home, STARTED).is_some_and(|time| time < PAUSE) {

@@ -15,6 +15,7 @@ pub struct Tools {
     pub neverest: PathBuf,
     pub himalaya: PathBuf,
     pub ortie: PathBuf,
+    pub carillon: PathBuf,
     /// The application by which Microsoft knows Ortie.
     pub microsoft: PathBuf,
     /// The command of the vault, before `lire` or `ecrire` and a name.

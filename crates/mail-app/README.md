@@ -6,7 +6,7 @@ Au 24 décembre 2026 : un seul exe, connecté à plusieurs boîtes Gmail et Outl
 
 - `crates/mail-data` : ce que la fenêtre demande à une boîte mail (`Mailbox`), plusieurs comptes vus ensemble (`Accounts`), et trois boîtes fictives (`demo`, avec la variable `MAIL_DEMO`). Aucune dépendance.
 - `crates/mail-store` : la vraie réponse à `Mailbox`. Elle lit le stockage local de Neverest, y met les actions en attente et lance Neverest, seul à parler au serveur. Un dossier se lit par pages, chacune réduite aussitôt à ce que la liste montre : ce que le stockage en dit prend bien plus de mémoire. L'accès va dans le coffre de Windows. `google.rs` et `microsoft.rs` ont ce qui est propre à chacun, `ortie.rs` la connexion par le navigateur, pour Microsoft, et `moves.rs` les déplacements de Gmail. Les boîtes à mot de passe (AgentMail) ne servent qu'aux essais : aucun écran n'en demande.
-- `crates/mail-app` : l'interface zgx. `session.rs` passe de l'écran de connexion aux mails, `carried.rs` déballe Neverest, Himalaya et Ortie, emportés dans l'exe.
+- `crates/mail-app` : l'interface zgx. `session.rs` passe de l'écran de connexion aux mails, `carried.rs` déballe Neverest, Himalaya, Ortie et Carillon, emportés dans l'exe.
 
 Pour Gmail, Neverest et Himalaya lisent le mot de passe dans le coffre. Pour Outlook, Neverest demande un jeton à Ortie, qui lit et écrit le coffre en appelant l'exe lui-même : `Mail.exe coffre lire <nom>` et `ecrire <nom>`.
 
@@ -113,7 +113,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 
 - Réglages, Général, « Recevoir les mails depuis » : 1 mois, 3 mois (au départ), 6 mois, 1 an, 3 ans ou Toujours. Un seul choix pour tous les comptes, dans `periode.txt` ; où en est chaque compte est dans son `periode.json`. Tout est dans `mail-store/src/period.rs`.
 - Les récents d'abord, puis les anciens par étapes, plus longues ou plus courtes selon le temps qu'elles prennent. Un envoi passe entre deux étapes. Si une étape échoue, les nouveaux mails repassent avant, puis une étape plus courte est essayée.
-- Chaque minute, seuls les 90 derniers jours sont regardés ; les plus anciens le sont toutes les heures : une lecture faite ailleurs sur un vieux mail se voit donc dans l'heure. Ce qui est fait ici part tout de suite, quel que soit l'âge du mail.
+- À chaque vérification, seuls les 90 derniers jours sont regardés ; les plus anciens le sont toutes les heures : une lecture faite ailleurs sur un vieux mail se voit donc dans l'heure. Ce qui est fait ici part tout de suite, quel que soit l'âge du mail.
 - Gmail limite à 2 500 Mo par jour ce qu'une appli reçoit (<https://support.google.com/a/answer/1071518>) : l'appli prend au plus 1,1 Go d'anciens mails par jour et par compte, la suite le lendemain.
 - Réduire la période, ou un jour de plus, retire de ce PC les mails trop vieux (`PimdirStore::evict_before`). Rien n'est demandé au serveur, et rien n'est retiré tant qu'un changement attend de partir. L'allonger les fait revenir.
 - La recherche (`mail-data/src/search.rs`) montre d'abord les mails des personnes trouvées, puis les objets, puis le contenu, avec le passage du mail où est le mot. Si rien n'a ce mot, elle accepte une lettre de travers dans les noms et les objets. `de:`, `à:`, `objet:` et `pj:` précisent ; la liste est dans les réglages, « Raccourcis clavier ». L'adresse du propriétaire ne compte pas, tous ses mails l'ont. Le contenu se cherche à partir de trois lettres. Mesuré avec 1 200 mails : 14 ms au plus par lettre tapée.
@@ -128,7 +128,9 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 
 ## À savoir
 
-- `App::ask` fait le travail de la boîte sur un autre fil, dans l'ordre demandé. `App::exchange` attend le serveur sur un deuxième : chaque minute (un peu moins souvent quand la réception est longue), après un changement, après un envoi et sur F5.
+- `App::ask` fait le travail de la boîte sur un autre fil, dans l'ordre demandé. `App::exchange` attend le serveur sur un deuxième : dès que le serveur prévient, sinon chaque minute (un peu moins souvent quand la réception est longue), après un changement, après un envoi et sur F5.
+- Le serveur prévient (`mail-store/src/ear.rs`) : Carillon garde une connexion ouverte sur la boîte de réception de chaque compte (IMAP IDLE) et dit seulement qu'il y a du neuf ; un échange ordinaire va le chercher. Tant qu'il est à l'écoute, l'appli ne vérifie plus d'elle-même que toutes les 5 minutes, pour les autres dossiers et au cas où le serveur oublierait. Connexion coupée, ou quelque chose que le serveur n'a pas pris : retour à chaque minute, et Carillon se reconnecte seul.
+- Carillon démarre après la première réception réussie, jamais pour un agent, et s'arrête avec l'appli, même tuée (`JobObject` de Windows). Il lit l'accès comme Neverest, sans secret dans `carillon.toml`. À chaque changement, il relit la liste des numéros de la boîte de réception. Mesuré sous Linux : 7 Mo par compte, 11 à 15 Mo avec 40 000 mails dans la boîte de réception et 90 Mo un court instant quand un mail arrive.
 - Après un échange, seuls les mails changés sont relus dans le stockage (`State::changed` dans `mail-store/src/store.rs`). Neverest marque tous les dossiers à chaque passage : on compare leur nom et leur rôle, pas cette marque. Le stockage est relu en entier au départ, si un dossier est créé, renommé ou retiré, ou si plus d'un quart des mails ont changé.
 - Un mail compte comme lu après 0,6 s : ceux que les flèches traversent restent non lus.
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.

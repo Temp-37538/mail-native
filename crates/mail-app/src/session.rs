@@ -109,6 +109,7 @@ impl Session {
                 Ok(store) => {
                     let store = Arc::new(store);
                     mail_store::asks::watch(&store);
+                    store.listen();
                     session.stores.borrow_mut().push(store);
                 }
                 Err(error) => failures.push(format!("{address} : {error}")),
@@ -253,6 +254,7 @@ impl Session {
                         let mut stores = session.stores.borrow_mut();
                         if !stores.iter().any(|known| known.number() == store.number()) {
                             mail_store::asks::watch(&store);
+                            store.listen();
                             stores.push(store);
                             stores.sort_by_key(|store| store.number());
                         }
