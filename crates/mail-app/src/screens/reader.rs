@@ -368,14 +368,15 @@ mod tests {
             attachments: Vec::new(),
         };
         // The first in the smallest window, the last in a large one.
-        for width in [228., 420., COLUMN] {
+        const WIDE: f32 = 760.;
+        for width in [228., 420., WIDE] {
             let texts = here.laid_out(width, people(&here.app, &message));
             let place = |text: &str| texts.iter().find(|(shown, _)| shown == text).expect("montré").1;
             let (name, address) = (place(&message.from.name), place(address));
             assert!((80. ..=280.).contains(&name.width), "{name:?}");
             assert!(address.x >= name.x + name.width || address.y >= name.y + name.height, "{name:?} {address:?}");
             assert!(address.width >= 80. && address.x + address.width <= width, "{address:?}");
-            assert!(width < COLUMN || address.width > 140., "{address:?}");
+            assert!(width < WIDE || address.width > 140., "{address:?}");
         }
     }
 }
