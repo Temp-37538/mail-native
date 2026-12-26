@@ -792,7 +792,29 @@ impl Store {
         Ok(tools::call(&self.home.tools.himalaya, &config, &cancel)?.code == 0)
     }
 
-    /// The same for many mails: one exchange tells of them all.
+    /// The same as `withdraw` where there may be many, by `owner` once the
+    /// store is open. Not while an exchange has it.
+    fn drop_action(
+        &self,
+        state: &State,
+        owner: &mut Option<PimdirStore>,
+        action: PimdirActionHandle,
+    ) -> Result<bool, Error> {
+        let Some(reader) = &state.reader else { return Ok(false) };
+        if !matches!(reader.action_status(&action).map_err(told)?, PimdirActionStatus::Pending { .. }) {
+            return Ok(false);
+        }
+        if owner.is_none() {
+            *owner = match PimdirStore::open_current(self.home.store()) {
+                Ok(store) => Some(store),
+                Err(PimdirError::Owned(_)) => return Ok(false),
+                Err(error) => return Err(told(error)),
+            };
+        }
+        owner.as_mut().map_or(Ok(false), |owner| owner.drop_action(action).map_err(told))
+    }
+
+    /// The same as `state_for` for many mails: one exchange tells of them all.
     fn state_for_all<'a>(&self, mut ids: impl Iterator<Item = &'a str>) -> Result<MutexGuard<'_, State>, Error> {
         let state = self.state()?;
         let asked: HashSet<_> =
@@ -1601,6 +1623,7 @@ impl Mailbox for Store {
         let mut problem = None;
         let is_gmail = self.account().is_gmail();
         let mut actions = Vec::new();
+        let mut owner = None;
         state.moves.hold();
         for before in &all {
             if is_draft(&before.id.local) {
@@ -1621,7 +1644,7 @@ impl Mailbox for Store {
                 continue;
             }
             let withdrawn = match state.queued.remove(&before.now.local) {
-                Some(action) => self.withdraw(&state, &action),
+                Some(action) => self.drop_action(&state, &mut owner, action),
                 None => Ok(false),
             };
             match withdrawn {
@@ -1630,6 +1653,7 @@ impl Mailbox for Store {
                 Err(error) => problem = problem.or(Some(error)),
             }
         }
+        drop(owner);
         state.moves.save()?;
         self.enqueue_all(actions)?;
         state.update(&self.home, &self.previews)?;

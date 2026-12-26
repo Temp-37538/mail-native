@@ -7,6 +7,7 @@ use crate::{
     sheet::{Sheet, Target},
     tasks::Tasks,
     toaster::{Kind, Toast, Toasts},
+    ui::thousands,
 };
 use mail_data::{
     Accounts, Before, Change, Draft, Error, Exchange, Folder, Found, MailId, Message, Person, Place, Query, Request,
@@ -15,6 +16,7 @@ use mail_data::{
 use mail_store::Period;
 use std::{
     cell::{Cell, RefCell},
+    collections::{BTreeSet, HashSet},
     ops::Deref,
     path::PathBuf,
     rc::Rc,
@@ -28,6 +30,7 @@ use zgx::{
     background::BackgroundPool,
     compose::{NodeHandle, RowAlign},
     image::ImageData,
+    input::Modifiers,
     platform::PlatformService,
     reactive::{Runtime, Signal},
 };
@@ -63,6 +66,8 @@ type Shelf = (Place, Option<u32>);
 const TRAIL_MAX: usize = 50;
 /// How many changes can be taken back.
 const UNDO_MAX: usize = 50;
+
+const FAILED: &str = "L'action a échoué";
 
 /// The title over an answer.
 const ANSWER: &str = "Répondre";
@@ -253,6 +258,10 @@ pub struct Shared {
     pub selected: Signal<Option<MailId>>,
     /// The last one closed to come back to the list.
     left: Rc<RefCell<Option<MailId>>>,
+    /// Those chosen together, in place of the one open.
+    pub marked: Signal<HashSet<MailId>>,
+    /// The last one pressed: those up to another are taken from it.
+    anchor: RefCell<Option<MailId>>,
     pub message: Signal<Option<Rc<Message>>>,
     /// Where the message shows, when it has a page.
     pub sheet: Sheet,
@@ -278,7 +287,7 @@ pub struct Shared {
 
     /// The latest changes, with a number for a message to take back its own,
     /// and whether the mail was open then: it opens again with it.
-    undos: RefCell<Vec<(u64, Before, bool)>>,
+    undos: RefCell<Vec<(u64, Vec<Before>, bool)>>,
     changes: Cell<u64>,
     /// Those about to leave, the latest last.
     sending: RefCell<Vec<Held>>,
@@ -355,6 +364,8 @@ impl App {
             offset: r.signal(0.),
             turn: Arc::default(),
             selected: r.signal(None),
+            marked: r.signal(HashSet::new()),
+            anchor: RefCell::default(),
             left: Rc::default(),
             trail: Rc::default(),
             message: r.signal(None),
@@ -438,7 +449,7 @@ impl App {
     }
 
     fn fail(&self, error: Error) {
-        self.toast(Kind::Failed, "L'action a échoué", Some(error.to_string()), None);
+        self.toast(Kind::Failed, FAILED, Some(error.to_string()), None);
     }
 
     /// Says that an account is not whole here.
@@ -618,6 +629,13 @@ impl App {
         });
     }
 
+    /// Tells those of these mails.
+    fn tell_servers(&self, ids: &[MailId]) {
+        for account in ids.iter().map(|id| id.account).collect::<BTreeSet<_>>() {
+            self.tell_server(account);
+        }
+    }
+
     /// Closes the settings, to leave these mails for a while or for good.
     fn step_out(&self) {
         self.settings.set(None);
@@ -704,6 +722,7 @@ impl App {
                         app.folders.set(folders);
                         app.sections.set(sections);
                         app.items.set(items);
+                        app.unmark_missing();
                         app.loaded.set(true);
                     });
                     if let Some(error) = problem {
@@ -737,14 +756,16 @@ impl App {
         self.relist();
     }
 
-    /// Leaves what is in front: a dialog, the mail being written, the mail
-    /// open, then the search. Whether there was one.
+    /// Leaves what is in front: a dialog, the mail being written, the mails
+    /// chosen, the mail open, then the search. Whether there was one.
     pub fn go_back(&self) -> bool {
         if self.picture.set(None) || self.doubt.set(None) || self.settings.set(None) {
             return true;
         }
         if self.writing.with_untracked(Option::is_some) {
             self.stop_writing();
+        } else if self.is_marking() {
+            self.unmark();
         } else if self.selected.with_untracked(Option::is_some) {
             *self.left.borrow_mut() = self.selected.get_untracked();
             self.close();
@@ -769,6 +790,7 @@ impl App {
 
     /// The question changed: its answer is read from the top.
     pub fn relist(&self) {
+        self.unmark();
         self.offset.set(0.);
         self.refresh();
     }
@@ -840,6 +862,8 @@ impl App {
     }
 
     pub fn open(&self, id: &MailId) {
+        self.unmark();
+        *self.anchor.borrow_mut() = Some(id.clone());
         if !self.selected.set(Some(id.clone())) {
             return;
         }
@@ -895,6 +919,98 @@ impl App {
         }
     }
 
+    // ----------------------------------------------------- mails together --
+
+    pub fn is_marking(&self) -> bool {
+        self.marked.with_untracked(|marked| !marked.is_empty())
+    }
+
+    pub fn unmark(&self) {
+        if self.is_marking() {
+            self.marked.set(HashSet::new());
+        }
+    }
+
+    /// What is done to them is only done to those that show.
+    fn unmark_missing(&self) {
+        if !self.is_marking() {
+            return;
+        }
+        let here = self.items.with_untracked(|items| {
+            let here = |marked: &HashSet<MailId>| {
+                let shown = items.iter().filter(|mail| marked.contains(&mail.id));
+                shown.map(|mail| mail.id.clone()).collect::<HashSet<_>>()
+            };
+            self.marked.with_untracked(here)
+        });
+        self.marked.set(here);
+    }
+
+    /// A mail pressed in the list: with Ctrl it joins those chosen or leaves
+    /// them, with Shift all up to it are chosen, else it opens.
+    pub fn press(&self, id: &MailId, modifiers: Modifiers) {
+        let Modifiers { shift, control, .. } = modifiers;
+        if !shift && !control {
+            return self.choose(id);
+        }
+        self.stop_writing();
+        let mut marked = self.marked.get_untracked();
+        if shift {
+            let Some(at) = self.position_of(id) else { return };
+            let from = self.anchor.borrow().as_ref().and_then(|anchor| self.position_of(anchor)).unwrap_or(at);
+            if !control {
+                marked.clear();
+            }
+            self.items.with_untracked(|items| {
+                marked.extend(items[from.min(at)..=from.max(at)].iter().map(|mail| mail.id.clone()));
+            });
+            if from == at {
+                *self.anchor.borrow_mut() = Some(id.clone());
+            }
+        } else {
+            if marked.is_empty() {
+                // The one open is the first of them.
+                marked.extend(
+                    self.selected.get_untracked().filter(|open| open != id && self.position_of(open).is_some()),
+                );
+                marked.insert(id.clone());
+            } else if !marked.remove(id) {
+                marked.insert(id.clone());
+            }
+            *self.anchor.borrow_mut() = Some(id.clone());
+        }
+        self.marked.set(marked);
+    }
+
+    /// The mails chosen together, in the order of the list.
+    pub fn chosen(&self) -> Vec<Arc<Summary>> {
+        self.marked.with(|marked| {
+            if marked.is_empty() {
+                return Vec::new();
+            }
+            self.items.with(|items| items.iter().filter(|mail| marked.contains(&mail.id)).cloned().collect())
+        })
+    }
+
+    /// Those chosen if this one is among them, else this one.
+    pub fn with_it(&self, mail: &Arc<Summary>) -> Vec<Arc<Summary>> {
+        match self.marked.with_untracked(|marked| marked.contains(&mail.id)) {
+            true => self.runtime.untracked(|| self.chosen()),
+            false => vec![mail.clone()],
+        }
+    }
+
+    /// Does something with the mails chosen, or else with the mail open.
+    pub fn with_chosen(&self, act: impl FnOnce(&Self, &[Arc<Summary>])) {
+        let mut mails = self.runtime.untracked(|| self.chosen());
+        if mails.is_empty() {
+            mails.extend(self.runtime.untracked(|| self.current()));
+        }
+        if !mails.is_empty() {
+            act(self, &mails);
+        }
+    }
+
     // ------------------------------------------------------------- changes --
 
     fn count(&self) -> u64 {
@@ -903,7 +1019,7 @@ impl App {
     }
 
     /// Remembers what a change can be taken back to.
-    fn remember(&self, before: Before, was_open: bool) -> u64 {
+    fn remember(&self, before: Vec<Before>, was_open: bool) -> u64 {
         let number = self.count();
         let mut undos = self.undos.borrow_mut();
         if undos.len() == UNDO_MAX {
@@ -918,16 +1034,21 @@ impl App {
         let mut undos = self.undos.borrow_mut();
         let Some(at) = undos.iter().position(|(known, ..)| *known == number) else { return };
         let (_, before, was_open) = undos.remove(at);
-        let id = before.id.clone();
+        drop(undos);
+        let ids: Vec<_> = before.iter().map(|before| before.id.clone()).collect();
         self.ask(
-            move |accounts| accounts.undo(before),
-            move |app, ()| {
+            // Those it could take back are, whatever became of the others.
+            move |accounts| Ok(accounts.undo_all(&before)),
+            move |app, outcome| {
                 app.refresh();
-                app.tell_server(id.account);
+                app.tell_servers(&ids);
+                if let Err(error) = outcome {
+                    return app.fail(error);
+                }
                 // Gmail may give it back to the inbox, not to the label listed.
                 let labelled = matches!(app.place.get_untracked(), Place::Folder(Role::Own(_)));
-                if was_open && !labelled {
-                    app.open(&id);
+                if let ([id], true) = (&*ids, was_open && !labelled) {
+                    app.open(id);
                 }
             },
         );
@@ -945,92 +1066,166 @@ impl App {
         }
     }
 
-    /// Does something with the mail open, if there is one.
+    /// Does something with the mail open, if there is one and it shows.
     pub fn with_current(&self, act: impl FnOnce(&Self, &Arc<Summary>)) {
+        if self.is_marking() {
+            return;
+        }
         if let Some(mail) = self.runtime.untracked(|| self.current()) {
             act(self, &mail);
         }
     }
 
-    pub fn toggle_seen(&self, mail: &Arc<Summary>) {
-        self.change(mail, Change::Seen(!mail.seen));
+    /// Marks them all as read, or as not read when they all are.
+    pub fn toggle_seen(&self, mails: &[Arc<Summary>]) {
+        // A draft has nothing to be read.
+        let mails: Vec<_> = mails.iter().filter(|mail| mail.folder != Role::Drafts).collect();
+        let seen = mails.iter().any(|mail| !mail.seen);
+        let ids = mails.iter().filter(|mail| mail.seen != seen).map(|mail| mail.id.clone()).collect();
+        self.change(ids, Change::Seen(seen), if seen { "marqués comme lus" } else { "marqués comme non lus" });
     }
 
-    pub fn toggle_star(&self, mail: &Arc<Summary>) {
-        self.change(mail, Change::Starred(!mail.starred));
+    /// Follows them all, or no longer when they all are.
+    pub fn toggle_star(&self, mails: &[Arc<Summary>]) {
+        let starred = mails.iter().any(|mail| !mail.starred);
+        let ids = mails.iter().filter(|mail| mail.starred != starred).map(|mail| mail.id.clone()).collect();
+        self.change(ids, Change::Starred(starred), if starred { "suivis" } else { "ne sont plus suivis" });
     }
 
-    fn change(&self, mail: &Summary, change: Change) {
-        let id = mail.id.clone();
+    /// Changes mails that stay where they are. Several are said, one shows.
+    fn change(&self, ids: Vec<MailId>, change: Change, done: &'static str) {
+        if ids.is_empty() {
+            return;
+        }
+        let several = ids.len() > 1;
         self.ask(
-            move |accounts| accounts.change(&id, change),
-            |app, before| {
-                app.tell_server(before.id.account);
-                let was_open = app.is_open(&before.id);
-                app.remember(before, was_open);
+            move |accounts| Ok(accounts.change_all(&ids, change)),
+            move |app, outcomes| {
+                let was_open = matches!(&*outcomes, [Ok(before)] if app.is_open(&before.id));
+                let number = app.changed(outcomes, was_open);
+                if let Some((number, count)) = number.filter(|_| several) {
+                    app.tell_undo(number, format!("{} mails {done}", thousands(count)));
+                }
                 app.refresh();
             },
         );
     }
 
-    /// Archives a mail, or brings it back to the inbox when it is already put
-    /// away.
-    pub fn archive(&self, mail: &Arc<Summary>) {
-        match mail.folder {
-            Role::Archive | Role::Trash | Role::Spam => self.take(mail, Role::Inbox, "Mail remis en réception"),
-            Role::Drafts => self.tell("Un brouillon ne s'archive pas"),
-            // Gmail lets no sent mail out but to the trash.
-            Role::Sent => self.tell("Un mail envoyé ne s'archive pas"),
-            Role::Own(_) => self.tell("Ce mail est déjà rangé dans un dossier"),
-            Role::Inbox => self.take(mail, Role::Archive, "Mail archivé"),
+    /// Remembers what was changed, and says what could not be. Answers the
+    /// number to take it back, and how many it is about.
+    fn changed(&self, outcomes: Vec<Result<Before, Error>>, was_open: bool) -> Option<(u64, usize)> {
+        let count = outcomes.len();
+        let mut problem = None;
+        let mut done = Vec::with_capacity(count);
+        for outcome in outcomes {
+            match outcome {
+                Ok(before) => done.push(before),
+                Err(error) => problem = problem.or(Some(error)),
+            }
+        }
+        if let Some(error) = problem {
+            let title = match (count, count - done.len()) {
+                (1, _) => FAILED.to_owned(),
+                (_, 1) => "1 mail n'a pas changé".to_owned(),
+                (_, failed) => format!("{} mails n'ont pas changé", thousands(failed)),
+            };
+            self.toast(Kind::Failed, &title, Some(error.to_string()), None);
+        }
+        if done.is_empty() {
+            return None;
+        }
+        self.tell_servers(&done.iter().map(|before| before.id.clone()).collect::<Vec<_>>());
+        let count = done.len();
+        Some((self.remember(done, was_open), count))
+    }
+
+    fn tell_undo(&self, number: u64, title: String) {
+        let undo = {
+            let app = self.clone();
+            move || app.undo(number)
+        };
+        self.toast(Kind::Done, &title, None, Some(Rc::new(undo)));
+    }
+
+    /// Archives mails, or brings them back to the inbox when they are already
+    /// put away.
+    pub fn archive(&self, mails: &[Arc<Summary>]) {
+        let of =
+            |wanted: fn(Role) -> bool| -> Vec<_> { mails.iter().filter(|mail| wanted(mail.folder)).cloned().collect() };
+        let received = of(|role| role == Role::Inbox);
+        if !received.is_empty() {
+            return self.take(&received, Role::Archive, ["Mail archivé", "archivés"]);
+        }
+        let away = of(|role| matches!(role, Role::Archive | Role::Trash | Role::Spam));
+        if !away.is_empty() {
+            return self.take(&away, Role::Inbox, ["Mail remis en réception", "remis en réception"]);
+        }
+        self.tell(match mails {
+            [mail] => match mail.folder {
+                Role::Drafts => "Un brouillon ne s'archive pas",
+                // Gmail lets no sent mail out but to the trash.
+                Role::Sent => "Un mail envoyé ne s'archive pas",
+                _ => "Ce mail est déjà rangé dans un dossier",
+            },
+            _ => "Ces mails ne s'archivent pas",
+        });
+    }
+
+    pub fn delete(&self, mails: &[Arc<Summary>]) {
+        let kept: Vec<_> = mails.iter().filter(|mail| mail.folder != Role::Trash).cloned().collect();
+        match (kept.is_empty(), mails.len()) {
+            (false, _) => self.take(&kept, Role::Trash, ["Mail mis à la corbeille", "mis à la corbeille"]),
+            (_, 1) => self.tell("Ce mail est déjà dans la corbeille"),
+            _ => self.tell("Ces mails sont déjà dans la corbeille"),
         }
     }
 
-    pub fn delete(&self, mail: &Arc<Summary>) {
-        match mail.folder {
-            Role::Trash => self.tell("Ce mail est déjà dans la corbeille"),
-            _ => self.take(mail, Role::Trash, "Mail mis à la corbeille"),
-        }
-    }
-
-    /// Moves a mail. It leaves the list at once. When it was open the next one
-    /// opens: the same key again takes the next mail.
-    fn take(&self, mail: &Arc<Summary>, to: Role, message: &'static str) {
+    /// Moves mails. They leave the list at once. When the only one was open the
+    /// next one opens: the same key again takes the next mail.
+    fn take(&self, mails: &[Arc<Summary>], to: Role, [one, several]: [&'static str; 2]) {
         if to == Role::Trash {
-            self.keep_from_leaving(&mail.id);
+            mails.iter().for_each(|mail| self.keep_from_leaving(&mail.id));
         }
-        let was_open = self.is_open(&mail.id);
+        let ids: Vec<_> = mails.iter().map(|mail| mail.id.clone()).collect();
+        let is_alone = !self.is_marking() && ids.len() == 1;
+        let was_open = is_alone && self.is_open(&ids[0]);
         let leaves = to == Role::Trash || matches!(self.runtime.untracked(|| self.listed()), Place::Folder(_));
-        if let (true, Some(at)) = (leaves, self.position_of(&mail.id)) {
-            // An answer on its way still has it.
+        if leaves {
+            let at = self.position_of(&ids[0]);
+            let gone: HashSet<_> = ids.iter().collect();
+            // An answer on its way still has them.
             self.turn.fetch_add(1, Ordering::Relaxed);
             self.runtime.batch(|| {
                 self.sections.update(|sections| {
-                    sections.iter_mut().filter(|(start, _)| *start > at).for_each(|(start, _)| *start -= 1);
+                    self.items.with_untracked(|items| {
+                        for (start, _) in sections {
+                            *start -= items[..*start].iter().filter(|mail| gone.contains(&mail.id)).count();
+                        }
+                    });
                 });
-                self.items.update(|items| {
-                    items.remove(at);
-                });
+                self.items.update(|items| items.retain(|mail| !gone.contains(&mail.id)));
+                self.unmark_missing();
+                match at {
+                    Some(at) if was_open && !self.items.with_untracked(Vec::is_empty) => self.open_at(at),
+                    // Open behind those chosen, or the last of the list.
+                    _ if ids.iter().any(|id| self.is_open(id)) => self.close(),
+                    _ => {}
+                }
             });
-            match self.items.with_untracked(Vec::is_empty) {
-                _ if !was_open => {}
-                true => self.close(),
-                false => self.open_at(at),
-            }
         }
-        let id = mail.id.clone();
-        self.ask_or(
-            move |accounts| accounts.change(&id, Change::Move(to)),
-            move |app, before| {
-                app.tell_server(before.id.account);
-                let number = app.remember(before, was_open);
-                app.refresh();
-                let undo = with!([app] move || app.undo(number));
-                app.toast(Kind::Done, message, None, Some(Rc::new(undo)));
-            },
-            // It left the list too soon.
-            |app, error| {
-                app.fail(error);
+        self.ask(
+            move |accounts| Ok(accounts.change_all(&ids, Change::Move(to))),
+            move |app, outcomes| {
+                if let Some((number, count)) = app.changed(outcomes, was_open) {
+                    app.tell_undo(
+                        number,
+                        match count {
+                            1 => one.to_owned(),
+                            _ => format!("{} mails {several}", thousands(count)),
+                        },
+                    );
+                }
+                // One that could not leave comes back.
                 app.refresh();
             },
         );
@@ -1528,7 +1723,7 @@ mod tests {
     fn a_mail_deleted_before_it_leaves_stays_deleted() {
         let here = Trial::new();
         let mail = about_to_leave(&here, "Supprimé");
-        here.app.delete(&mail);
+        here.app.delete(std::slice::from_ref(&mail));
         here.go_on(DELAY);
         let count = |role| here.found(role, "Supprimé").len();
         assert_eq!([Role::Sent, Role::Drafts, Role::Trash].map(count), [0, 0, 1]);
@@ -1544,6 +1739,53 @@ mod tests {
         let count = |role| here.found(role, "Corrigé").len();
         assert_eq!([Role::Sent, Role::Drafts].map(count), [0, 1]);
         assert!(here.app.writing.get_untracked().is_some());
+    }
+
+    #[test]
+    fn mails_chosen_together_change_together_and_come_back_at_once() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        let all = app.items.get_untracked();
+        assert!(all.len() > 5);
+        let id = |at: usize| all[at].id.clone();
+        let chosen = || app.chosen().iter().map(|mail| mail.id.clone()).collect::<Vec<_>>();
+        let ctrl = Modifiers { control: true, ..Default::default() };
+        let shift = Modifiers { shift: true, ..Default::default() };
+        // The one open is among them.
+        app.press(&id(1), Modifiers::default());
+        app.press(&id(3), ctrl);
+        assert_eq!(chosen(), [id(1), id(3)]);
+        app.press(&id(1), ctrl);
+        assert_eq!(chosen(), [id(3)]);
+        app.press(&id(4), ctrl);
+        app.press(&id(2), shift);
+        assert_eq!(chosen(), [id(2), id(3), id(4)]);
+        app.press(&id(5), shift);
+        assert_eq!(chosen(), [id(4), id(5)]);
+        // Leaving them comes before leaving the mail open.
+        assert!(app.go_back() && !app.is_marking() && app.is_open(&id(1)));
+
+        app.press(&id(2), ctrl);
+        app.press(&id(4), shift);
+        app.press(&id(1), Modifiers { control: true, shift: true, ..Default::default() });
+        assert_eq!(chosen(), [id(1), id(2), id(3), id(4)]);
+        app.with_chosen(App::delete);
+        let left = || app.items.with_untracked(Vec::len);
+        assert_eq!((left(), app.is_marking()), (all.len() - 4, false));
+        here.until("c'est fait", || !app.undos.borrow().is_empty());
+        here.go_on(Duration::from_millis(50));
+        assert_eq!(left(), all.len() - 4);
+        app.undo_last();
+        here.until("ils reviennent", || left() == all.len());
+        assert!(app.undos.borrow().is_empty());
+
+        // The search tells where each part of what is left begins.
+        app.sections.set(vec![(0, Found::People), (3, Found::Text)]);
+        app.press(&id(0), ctrl);
+        app.press(&id(4), ctrl);
+        app.with_chosen(App::archive);
+        assert_eq!(app.sections.get_untracked()[1].0, 2);
     }
 
     #[test]

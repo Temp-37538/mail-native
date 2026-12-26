@@ -3,9 +3,11 @@ use super::settings::heading;
 use crate::ui::*;
 use zgx::{compose::prelude::*, scene::Insets};
 
-const SHORTCUTS: [(&str, &[&str]); 16] = [
+const SHORTCUTS: [(&str, &[&str]); 18] = [
     ("Mail suivant, précédent", &["↓", "↑", "J", "K"]),
     ("Sauter une page", &["Page ↓", "Page ↑"]),
+    ("Choisir plusieurs mails, un par un", &["Ctrl clic"]),
+    ("Choisir tous les mails jusqu'à celui-ci", &["Maj clic"]),
     ("Archiver, ou remettre en réception", &["E"]),
     ("Supprimer", &["Suppr"]),
     ("Marquer comme lu ou non lu", &["U"]),
@@ -18,7 +20,7 @@ const SHORTCUTS: [(&str, &[&str]); 16] = [
     ("Modifier un brouillon", &["M"]),
     ("Rechercher", &["/", "Ctrl K"]),
     ("Recevoir les nouveaux mails", &["F5"]),
-    ("Fermer le mail, ou vider la recherche", &["Échap"]),
+    ("Désélectionner, fermer le mail, vider la recherche", &["Échap"]),
     ("Envoyer", &["Ctrl Entrée"]),
 ];
 
