@@ -344,10 +344,11 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
         .role(Semantic::ListBoxOption)
         .focusable(false)
         .accessible_label(format!("{}, {}", who(mail), subject(&mail.subject)))
-        .hover(|s| s.bg(CARD))
-        .reactive_style(with!([selected] move || match selected() {
-            true => Styles::new().bg(RAISED),
-            false => Styles::new(),
+        // Chosen, it stays so under the pointer.
+        .reactive_style(with!([selected, over] move || match (selected(), over.get()) {
+            (true, _) => Styles::new().bg(RAISED),
+            (false, true) => Styles::new().bg(CARD),
+            (false, false) => Styles::new(),
         }))
         .selected_when(selected)
         .child(dot)
