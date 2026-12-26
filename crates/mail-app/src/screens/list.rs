@@ -259,6 +259,47 @@ fn mails(app: &App) -> View {
     .w_full()
 }
 
+/// Asks before many mails move at once.
+pub fn crowd(app: &App) -> View {
+    let app = app.clone();
+    component(move |cx| {
+        let shown = with!([app] move || app.crowd.get().is_some());
+        let close = with!([app] move || { app.crowd.set(None); });
+        // What it says stays as it fades.
+        let told: Signal<(String, &'static str, &'static str)> = cx.state(Default::default());
+        cx.retain(app.runtime.effect(with!([app, told] move || {
+            let Some(moving) = app.crowd.get() else { return };
+            let (act, about) = match moving.to {
+                Role::Trash => ("Supprimer", "Ils vont dans la corbeille."),
+                Role::Archive => ("Archiver", "Ils quittent la boîte de réception et restent dans les archives."),
+                _ => ("Remettre en réception", "Ils reviennent dans la boîte de réception."),
+            };
+            told.set((format!("{act} {} mails ?", thousands(moving.mails.len())), about, act));
+        })));
+        let title = with!([told] move || told.with(|told| told.0.clone()));
+        let about = with!([told] move || format!("{} Tu pourras annuler juste après.", told.with(|told| told.1)));
+        let act = switch(
+            with!([told] move || told.with(|told| told.2)),
+            with!([app] move |act, _| primary(None, act).on_click(with!([app] move || app.move_crowd()))),
+        );
+        let content = column()
+            .p(20.)
+            .gap(10.)
+            .items_stretch()
+            .child(text_signal(title).text_size(15.).font_weight(600))
+            .child(text_signal(about).text_size(13.).text_color(MUTED).line_height(20.).text_wrap(true))
+            .child(
+                row()
+                    .mt(8.)
+                    .gap(8.)
+                    .justify_end()
+                    .child(quiet(None, "Ne rien changer").on_click(close.clone()))
+                    .child(act),
+            );
+        dialog("Beaucoup de mails", 420., cx, shown, close, content)
+    })
+}
+
 fn title_line(name: &str) -> View {
     row()
         .w_full()
