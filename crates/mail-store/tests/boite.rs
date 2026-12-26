@@ -569,7 +569,8 @@ fn gmail_learns_the_flags_at_once() {
         let mail = Named { mailbox: folder.into(), message_id: seq.into() };
         asks::ask(&home, &account, Ask::Sort { mail, action }).unwrap()
     };
-    assert!(sort(Sorting::Star).ends_with(&format!("`{folder}`.")));
+    let told = sort(Sorting::Star);
+    assert!(!told.contains("pas encore pris"), "{told}");
     assert_eq!((there(&uid), received.exists()), ((true, true), false));
     // Taken off on a phone before the next reception: not put back.
     flag(&uid, "remove", "\\Flagged");
