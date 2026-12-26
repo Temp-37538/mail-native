@@ -6,6 +6,7 @@ pub mod erased;
 mod help;
 mod list;
 mod reader;
+mod request;
 pub mod settings;
 pub mod shell;
 mod sidebar;

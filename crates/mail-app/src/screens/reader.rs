@@ -14,7 +14,7 @@ use crate::{
     ui::*,
     with,
 };
-use mail_data::{Message, Place, Role};
+use mail_data::{Message, Place, Role, text::short_line};
 use std::{cell::RefCell, rc::Rc};
 use zgx::{
     compose::{NodeHandle, prelude::*},
@@ -24,6 +24,9 @@ use zgx::{
 
 /// Between the mail and the list: the icons above start there too.
 pub const SIDE: f32 = 36.;
+
+/// Of the names of those a mail went to, what is shown.
+const MOST_NAMED: usize = 4_000;
 
 pub fn reader(app: &App) -> View {
     let pane = switch(
@@ -260,20 +263,26 @@ fn readable(app: &App, content: View) -> View {
 
 /// From whom, to whom and when.
 fn people(app: &App, message: &Message) -> View {
-    let name = row()
-        .w_full()
-        .gap(8.)
+    // The address always has its place, under a name too long for both: the
+    // name is only what they say.
+    let named = row()
+        .gap_x(8.)
+        .flex_wrap()
         .items_center()
-        .child(text(message.from.name.clone()).text_size(14.).font_weight(600).shrink_0())
-        .child(filling(row().child(copied(app, &message.from.address))))
-        .child(
-            text(clock::medium(message.date))
-                .text_size(12.5)
-                .text_color(FAINT)
-                .shrink_0()
-                .tooltip(clock::long(message.date)),
-        );
-    let to = if message.to.trim().is_empty() { "Sans destinataire".into() } else { format!("À {}", message.to) };
+        .child(text(message.from.name.clone()).text_size(14.).font_weight(600).truncate().min_w(0.).max_w(280.))
+        .child(row().min_w(0.).child(copied(app, &message.from.address)));
+    let name = row().w_full().gap(8.).items_start().child(filling(named)).child(
+        text(clock::medium(message.date))
+            .text_size(12.5)
+            .text_color(FAINT)
+            .shrink_0()
+            .tooltip(clock::long(message.date)),
+    );
+    let to = if message.to.trim().is_empty() {
+        "Sans destinataire".into()
+    } else {
+        format!("À {}", short_line(&message.to, MOST_NAMED))
+    };
     let account = app.line(message.id.account).filter(|_| app.several());
     column().w_full().pt(16.).pb(26.).gap(5.).items_stretch().child(name).child(
         row()
@@ -335,4 +344,38 @@ fn copied(app: &App, address: &str) -> View {
             .tooltip("Copier l'adresse")
     })
     .min_w(0.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trial::Trial;
+    use mail_data::{MailId, Person};
+
+    #[test]
+    fn the_longest_name_leaves_its_address_in_sight() {
+        let here = Trial::new();
+        let address = "contact@courrier.example";
+        let message = Message {
+            id: MailId { account: 1, local: "x".into() },
+            folder: Role::Inbox,
+            from: Person { name: "Marie Durand ".repeat(30), address: address.into() },
+            to: "moi@boite.example".into(),
+            subject: String::new(),
+            date: 1_798_100_000,
+            body: String::new(),
+            page: None,
+            attachments: Vec::new(),
+        };
+        // The first in the smallest window, the last in a large one.
+        for width in [228., 420., COLUMN] {
+            let texts = here.laid_out(width, people(&here.app, &message));
+            let place = |text: &str| texts.iter().find(|(shown, _)| shown == text).expect("montré").1;
+            let (name, address) = (place(&message.from.name), place(address));
+            assert!((80. ..=280.).contains(&name.width), "{name:?}");
+            assert!(address.x >= name.x + name.width || address.y >= name.y + name.height, "{name:?} {address:?}");
+            assert!(address.width >= 80. && address.x + address.width <= width, "{address:?}");
+            assert!(width < COLUMN || address.width > 140., "{address:?}");
+        }
+    }
 }

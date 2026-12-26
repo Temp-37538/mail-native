@@ -1,8 +1,8 @@
 //! Where a mail shows as its sender laid it out: one page of WebView2, used
 //! again for each mail. Whoever wrote the mail is unknown, so the page is
 //! locked: `lock` says what it may do, and it is served from here alone.
-use crate::with;
-use mail_data::Page;
+use crate::{tasks::Tasks, with};
+use mail_data::{Page, text};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -19,7 +19,6 @@ use zgx::{
         WebView, WebViewEvent, WebViewOptions, WebViewSubscription, web_view,
     },
 };
-use zgx_desktop::TaskSpawner;
 
 /// Its own scheme: a page has no address on the internet nor on the disk.
 const SCHEME: &str = "courrier";
@@ -134,10 +133,11 @@ impl Served {
 }
 
 /// `lea@studio.example` of `mailto:lea%40studio.example?subject=x`. The rest
-/// stays out: a link does not write a mail.
+/// stays out, other people included: a link in a mail does not write one.
 fn address_of(url: &str) -> String {
-    let address = url["mailto:".len()..].split('?').next().unwrap_or_default();
-    address.replace("%40", "@").chars().filter(|c| c.is_alphanumeric() || "@.-_+,'".contains(*c)).collect()
+    let to = url["mailto:".len()..].split('?').next().unwrap_or_default();
+    let to = to.replace("%40", "@").replace("%2B", "+").replace("%2C", ",");
+    text::people(&to).next().filter(|first| !first.contains('%')).and_then(text::address_of).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -174,7 +174,7 @@ pub struct Sheet {
     web: WebView,
     served: Rc<RefCell<Served>>,
     follow: Rc<RefCell<Option<Follow>>>,
-    tasks: TaskSpawner,
+    tasks: Tasks,
     /// The showing that is on the page.
     drawn: Signal<u64>,
     /// The one asked for.
@@ -194,7 +194,7 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    pub fn new(runtime: &Runtime, tasks: &TaskSpawner) -> Self {
+    pub fn new(runtime: &Runtime, tasks: &Tasks) -> Self {
         let served = Rc::new(RefCell::new(Served::default()));
         let serve = with!([served] move |request: SchemeRequest, responder: zgx::web_view::SchemeResponder| {
             // Dropped, it fails the request.
@@ -380,12 +380,9 @@ impl Sheet {
     }
 
     /// Where the link under the pointer leads.
-    pub fn pointed(&self) -> Option<String> {
+    pub fn pointed(&self) -> Option<Target> {
         let url = self.web.hovered_link()?;
-        Some(match self.served.borrow().target(&url)? {
-            Target::Site(url) | Target::Lying(url) => url,
-            Target::Mail(address) => address,
-        })
+        self.served.borrow().target(&url)
     }
 }
 
@@ -463,6 +460,8 @@ mod tests {
         assert_eq!(served.target("https://a.example/"), Some(Target::Site("https://a.example/".into())));
         assert_eq!(served.target("courrier://m3/lien/0"), Some(Target::Lying("https://p.example/".into())));
         assert_eq!(served.target("mailto:lea%40a.example?body=x"), Some(Target::Mail("lea@a.example".into())));
+        let several = served.target("mailto:lea@a.example%2Cx@b.example,y@c.example?to=z@d.example");
+        assert_eq!(several, Some(Target::Mail("lea@a.example".into())));
         for url in ["file:///C:/a.exe", "javascript:x", "ms-settings:", "courrier://m3/lien/7", "courrier://m2/lien/0"]
         {
             assert_eq!(served.target(url), None, "{url}");

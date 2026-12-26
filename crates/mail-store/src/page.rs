@@ -8,10 +8,12 @@ use lol_html::{
     html_content::{ContentType, Element},
     rewrite_str, text,
 };
+use mail_data::text::{is_hidden, one_line};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
 };
+use url::Url;
 
 pub struct Made {
     pub html: String,
@@ -22,7 +24,7 @@ pub struct Made {
 /// Gone with all they hold. `noscript`, `xmp` and their kind are read in more
 /// than one way: nothing may hide in them.
 const GONE: &str = "script, noscript, noembed, noframes, xmp, plaintext, template, title, iframe, frame, object, \
-                    embed, applet, param, portal, link, meta, base, svg, math, audio, video, source, track, \
+                    embed, applet, param, portal, fencedframe, link, meta, base, svg, math, audio, video, source, track, \
                     input, select, textarea, dialog";
 
 /// More attributes than any page needs. Each one is looked for among the
@@ -107,17 +109,32 @@ fn unmask(html: String, lying: &mut Vec<String>) -> Option<String> {
 
 /// Whether the text of a link is the address of another site than its own.
 fn lies(to: &str, words: &str) -> bool {
-    let Some(said) = named_site(&plain(words)) else { return false };
-    match site(&plain(to)) {
-        Some(real) => owner(&said) != owner(&real),
-        // To write a mail, or to go down the page.
-        None => starts(to, "http"),
-    }
+    // To write a mail, or to go down the page.
+    let Some(real) = site(&plain(to)) else { return false };
+    let seen = one_line(&plain(words));
+    let words: Vec<&str> = seen.split(' ').map(|word| word.trim_matches(|c: char| !c.is_alphanumeric())).collect();
+    let alone = words.iter().filter(|word| !word.is_empty()).count() == 1;
+    let mut said = words.into_iter().filter(|word| alone || is_plainly_a_site(word)).filter_map(named_site);
+    said.any(|said| owner(&said) != owner(&real))
+}
+
+/// Among other words, « fini.Merci » is no site.
+fn is_plainly_a_site(word: &str) -> bool {
+    const ENDS: [&str; 24] = [
+        "com", "fr", "net", "org", "eu", "gouv", "io", "app", "dev", "be", "ch", "de", "uk", "es", "it", "lu", "ca",
+        "ma", "dz", "tn", "info", "biz", "shop", "online",
+    ];
+    let host = word.split(['/', '?', '#', ':']).next().unwrap_or_default();
+    ["http://", "https://", "www."].iter().any(|start| starts(word, start))
+        || host.rsplit_once('.').is_some_and(|(_, end)| ENDS.contains(&&*end.to_lowercase()))
 }
 
 /// The site a text names, when it is an address and nothing else.
 fn named_site(words: &str) -> Option<String> {
-    let words = words.trim();
+    // Dots of other scripts, and what joins letters, are not seen as such.
+    let words: String = words.chars().filter(|c| !is_hidden(*c)).collect();
+    let words = words.replace(['．', '。'], ".");
+    let words = words.as_str();
     if words.contains(char::is_whitespace) || words.contains('@') {
         return None;
     }
@@ -125,16 +142,28 @@ fn named_site(words: &str) -> Option<String> {
     let host = if schemed { site(words)? } else { site(&format!("https://{words}"))? };
     let last = host.rsplit('.').next()?;
     let file = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "jpg", "jpeg", "png", "zip", "txt", "csv", "html"];
-    let is_site = host.contains('.') && last.len() > 1 && last.chars().all(char::is_alphabetic);
+    let named = last.chars().all(char::is_alphabetic) || last.starts_with("xn--");
+    let is_site = host.contains('.') && last.len() > 1 && named;
     (is_site && (schemed || !file.contains(&last))).then_some(host)
 }
 
-/// `www.example.com` of `https://moi@www.example.com:443/a`
-fn site(address: &str) -> Option<String> {
-    let rest = address.split_once("://").filter(|(scheme, _)| starts(scheme, "http"))?.1;
-    let host = rest.split(['/', '?', '#', '\\']).next()?.rsplit('@').next()?.split(':').next()?;
-    let known = !host.is_empty() && host.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'));
-    known.then(|| host.to_lowercase())
+/// `www.example.com` of `https://moi@www.example.com:443/a`, as a browser
+/// reads it: letters that look like others show as `xn--…`.
+pub fn site(address: &str) -> Option<String> {
+    web(address)?.host_str().map(str::to_owned)
+}
+
+/// An address that a browser may be given: nothing in it is read in two ways.
+pub fn web_address(address: &str) -> Option<String> {
+    web(address).map(String::from)
+}
+
+/// An address of the web as a browser reads it, without the name that could be
+/// put before its site to look like another.
+fn web(address: &str) -> Option<Url> {
+    let mut url = Url::parse(address.trim()).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
+    let _ = (url.set_username(""), url.set_password(None));
+    Some(url)
 }
 
 /// `example.com` of `www.example.com`, `example.co.uk` of `www.example.co.uk`
@@ -145,6 +174,43 @@ fn owner(host: &str) -> String {
     parts[parts.len().saturating_sub(kept)..].join(".")
 }
 
+/// The names that HTML gives to what an address may hold.
+const NAMED: [(&str, char); 33] = [
+    ("amp", '&'),
+    ("lt", '<'),
+    ("gt", '>'),
+    ("quot", '"'),
+    ("apos", '\''),
+    ("nbsp", ' '),
+    ("period", '.'),
+    ("sol", '/'),
+    ("bsol", '\\'),
+    ("colon", ':'),
+    ("commat", '@'),
+    ("num", '#'),
+    ("quest", '?'),
+    ("equals", '='),
+    ("percnt", '%'),
+    ("lowbar", '_'),
+    ("hyphen", '-'),
+    ("dash", '-'),
+    ("comma", ','),
+    ("semi", ';'),
+    ("excl", '!'),
+    ("lpar", '('),
+    ("rpar", ')'),
+    ("lsqb", '['),
+    ("rsqb", ']'),
+    ("Tab", ' '),
+    ("NewLine", ' '),
+    ("shy", '\u{ad}'),
+    ("ZeroWidthSpace", '\u{200b}'),
+    ("zwnj", '\u{200c}'),
+    ("zwj", '\u{200d}'),
+    ("lrm", '\u{200e}'),
+    ("rlm", '\u{200f}'),
+];
+
 /// What is written in HTML as `&amp;` or `&#38;`.
 fn plain(written: &str) -> String {
     let mut out = String::with_capacity(written.len());
@@ -152,16 +218,13 @@ fn plain(written: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let end = rest.char_indices().take(12).find(|(_, c)| *c == ';').map(|(end, _)| end);
+        let end = rest.char_indices().take(40).find(|(_, c)| *c == ';').map(|(end, _)| end);
         let read = end.and_then(|end| {
             let name = &rest[1..end];
             let code = match name.strip_prefix('#') {
                 Some(code) if starts(code, "x") => u32::from_str_radix(&code[1..], 16).ok(),
                 Some(code) => code.parse().ok(),
-                None => [("amp", '&'), ("lt", '<'), ("gt", '>'), ("quot", '"'), ("apos", '\''), ("nbsp", ' ')]
-                    .iter()
-                    .find(|(known, _)| *known == name)
-                    .map(|(_, c)| u32::from(*c)),
+                None => NAMED.iter().find(|(known, _)| *known == name).map(|(_, c)| u32::from(*c)),
             };
             Some((code.and_then(char::from_u32)?, end + 1))
         });
@@ -205,7 +268,8 @@ fn attributes(
             "style" => Some(styles(&value, remote, image)),
             // Where a link opens is for the window to say.
             "srcset" | "imagesrcset" | "ping" | "target" | "action" | "formaction" | "poster" | "data" | "cite"
-            | "longdesc" | "manifest" | "autofocus" | "is" | "slot" | "contenteditable" | "popover" => None,
+            | "longdesc" | "attributionsrc" | "manifest" | "autofocus" | "is" | "slot" | "contenteditable"
+            | "popover" => None,
             _ if name.starts_with("on") || name.contains(':') => None,
             _ => continue,
         };
@@ -231,11 +295,14 @@ fn starts(value: &str, with: &str) -> bool {
 
 fn link(value: &str) -> Option<String> {
     let value = value.trim();
+    // Written again as it was read: a browser cannot find another site in it.
+    let web = |address: &str| web(&plain(address)).map(|url| url.as_str().replace('&', "&amp;"));
     match value {
-        _ if value.starts_with("//") => Some(format!("https:{value}")),
-        _ if ["http://", "https://", "mailto:", "#"].iter().any(|start| starts(value, start)) => Some(value.to_owned()),
+        _ if value.starts_with("//") => web(&format!("https:{value}")),
+        _ if ["http://", "https://"].iter().any(|start| starts(value, start)) => web(value),
+        _ if ["mailto:", "#"].iter().any(|start| starts(value, start)) => Some(value.to_owned()),
         // `www.example.com`, which would lead nowhere.
-        _ if starts(value, "www.") => Some(format!("https://{value}")),
+        _ if starts(value, "www.") => web(&format!("https://{value}")),
         _ => None,
     }
 }
@@ -427,6 +494,46 @@ mod tests {
         let page = harmless(html, &mut lying, &mut |_| None).unwrap();
         assert_eq!(lying, ["https://piege.example/a?b&c", "https://piege.example/d"], "{}", page.html);
         assert!(page.html.contains("lien/0") && page.html.contains("lien/1") && !page.html.contains("lien/2"));
+    }
+
+    #[test]
+    fn a_link_cannot_lie_in_the_way_it_is_written() {
+        let lying = |to: &str, words: &str| {
+            let mut lying = Vec::new();
+            harmless(&format!("<a href=\"{to}\">{words}</a>"), &mut lying, &mut |_| None).unwrap();
+            lying.pop()
+        };
+        let there = Some("https://piege.example/".to_owned());
+        for words in [
+            "mabanque&period;fr",
+            "mabanque&#0000000000000000046;fr",
+            "www.mabanque.fr &gt;",
+            "www.mabanque.fr\u{200b}",
+            "mabanque\u{ad}.fr",
+            "Aller sur www.mabanque.fr",
+            "https://mabanque.fr/compte et plus",
+        ] {
+            assert_eq!(lying("https://piege.example", words), there, "{words}");
+        }
+        for words in
+            ["Se connecter", "C'est fini.Merci", "piege.example", "Voir sur piege.example ici", "a@mabanque.fr"]
+        {
+            assert_eq!(lying("https://piege.example", words), None, "{words}");
+        }
+        assert_eq!(lying("https://café.fr/", "café.fr"), None);
+        assert!(lying("https://mаbanque.fr/", "mabanque.fr").is_some_and(|to| to.starts_with("https://xn--")));
+        for to in [
+            "https://piege.example&sol;@mabanque.fr/",
+            "https://mabanque.fr@piege.example/",
+            "https://a:b@piege.example",
+        ] {
+            let page = made(&format!("<a href='{to}'>x</a>")).html;
+            assert!(!page.contains("@mabanque.fr\"") || page.contains("piege.example/@"), "{page}");
+            assert!(!page.contains("&sol;"), "{page}");
+        }
+        // What no browser opens leads nowhere.
+        assert!(!made("<a href='https://piege.example&#0;.mabanque.fr/'>x</a>").html.contains("href"));
+        assert!(made("<a href='https://a.example/&quot; --x'>x</a>").html.contains("https://a.example/%22%20--x"));
     }
 
     #[test]

@@ -3,8 +3,9 @@
 mod mails;
 
 use crate::{
-    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Query, Role,
-    Service, Summary,
+    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, MailId, Mailbox, Message, Person, Place,
+    Query, Role, Service, Summary,
+    accounts::addressees,
     text::{fold, preview, words},
 };
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -103,6 +104,17 @@ impl Mailbox for Demo {
                 && words.iter().all(|word| mail.searched.contains(word.as_str()))
         };
         Ok(self.state().mails.iter().filter(wanted).map(|mail| mail.summary.clone()).collect())
+    }
+
+    fn written_to(&self) -> Result<Vec<Person>, Error> {
+        let query = Query {
+            place: Place::Folder(Role::Sent),
+            text: String::new(),
+            unread_only: false,
+            keep: None,
+            blocked: Arc::default(),
+        };
+        Ok(self.list(&query)?.iter().flat_map(|mail| addressees(&mail.to)).collect())
     }
 
     fn read(&self, id: &str) -> Result<Message, Error> {
