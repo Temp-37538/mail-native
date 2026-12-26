@@ -1,5 +1,5 @@
 # Mesure le lancement de l'appli sous Windows : voir lancement.yml.
-param([string]$Folder, [int]$Times = 6)
+param([string]$Exe, [int]$Times = 6)
 Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
 public static class Start {
@@ -22,6 +22,16 @@ public static class Start {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint p);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, int[] r);
+  // Combien de temps avant que la fenetre cachee de `hidden` revienne.
+  public static long Back(string exe, int hidden) {
+    var clock = Stopwatch.StartNew(); Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false }); bool shown = false;
+    while (!shown && clock.ElapsedMilliseconds < 8000) {
+      EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); var r = new int[4];
+        if (p == hidden && IsWindowVisible(w) && GetWindowRect(w, r) && r[2] - r[0] > 500) { shown = true; return false; } return true; }, IntPtr.Zero);
+      Thread.Sleep(1);
+    }
+    return clock.ElapsedMilliseconds;
+  }
   public static List<string> Run(string exe, int wait) {
     var found = new List<string>();
     var info = new ProcessStartInfo(exe) { UseShellExecute = false, RedirectStandardError = true };
@@ -44,34 +54,18 @@ public static class Start {
 }
 '@
 
-$exes = Get-ChildItem $Folder -Filter *.exe | Sort-Object Name
-$exes | ForEach-Object { "{0,10}  {1}" -f $_.Length, $_.Name }
-foreach ($mode in "tiede", "froid", "neuf") {
-  $all = [ordered]@{}
-  foreach ($i in 0..$Times) {
-    foreach ($exe in $exes) {
-      $run = $exe.FullName
-      if ($mode -eq "neuf") {
-        # Un fichier que l'antivirus n'a jamais vu.
-        $run = "$env:RUNNER_TEMP/neuf-$(Get-Random).exe"
-        Copy-Item $exe.FullName $run
-        $stream = [IO.File]::Open($run, 'Append'); $stream.Write([Guid]::NewGuid().ToByteArray(), 0, 16); $stream.Close()
-      }
-      if ($mode -eq "froid") { $bad = [Start]::Forget(); if ($bad) { "Oubli refuse : $bad" } }
-      $lines = [Start]::Run($run, 2500)
-      if ($mode -eq "neuf") { Remove-Item $run -ErrorAction SilentlyContinue }
-      # Le premier tour prepare.
-      if ($i -eq 0) { continue }
-      foreach ($line in $lines) {
-        $ms, $name = $line -split "`t", 2
-        $name = ($name -replace '^.*ms: ', '') -replace ' \(.*', ''
-        if ($name -notin "CreateProcess", "run", "app built", "window visible", "first frame presented") { continue }
-        $key = "{0,-24} {1,-12}" -f $name, $exe.BaseName
-        if (-not $all.Contains($key)) { $all[$key] = [Collections.Generic.List[int]]::new() }
-        $all[$key].Add([int]$ms)
-      }
-    }
-  }
-  "=== $mode"
-  foreach ($key in $all.Keys | Sort-Object) { $s = @($all[$key] | Sort-Object); "{0} {1,6}  ({2})" -f $key, $s[[int][Math]::Floor($s.Count / 2)], ($all[$key] -join ' ') }
+
+$data = "$env:LOCALAPPDATA/mail-native"
+function Show-Marks($lines) { ($lines | Where-Object { $_ -match "CreateProcess|: run|menus|app built|visible|presented" } | ForEach-Object { ($_ -split "`t")[0] + " " + (($_ -split "`t")[1] -replace '^.*ms: ', '' -replace ' \(.*', '') }) -join " | " }
+foreach ($i in 1..$Times) {
+  "=== deja ouverte : $(Show-Marks ([Start]::Run($Exe, 3000)))"
+  Remove-Item "$data/outils" -Recurse -Force
+  "=== nouvelle version, outils a installer : $(Show-Marks ([Start]::Run($Exe, 9000)))"
+}
+Set-Content "$data/reglages.txt" $env:REGLAGES
+foreach ($i in 1..$Times) {
+  $app = Start-Process $Exe "--arriere-plan" -PassThru
+  Start-Sleep 5
+  "=== arriere-plan : fenetre revenue en $([Start]::Back($Exe, $app.Id)) ms"
+  Stop-Process $app.Id; Start-Sleep 1
 }

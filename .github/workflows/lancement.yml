@@ -3,62 +3,21 @@ name: Lancement
 on:
   push:
     branches: ["temp/project-thread-gutfsj-lancement"]
-    paths: [".github/workflows/lancement.yml", "outils/lancement.ps1"]
+    paths: [".github/workflows/lancement.yml", ".github/lancement.ps1"]
 permissions:
   contents: read
-env:
-  RUSTFLAGS: -C target-feature=+crt-static
-defaults:
-  run:
-    shell: bash
 jobs:
-  exe:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { nom: avant, lto: "false", unites: 16, outils: oui }
-          - { nom: fin, lto: thin, unites: 16, outils: oui }
-          - { nom: serre, lto: fat, unites: 1, outils: oui }
-          - { nom: serre-nu, lto: fat, unites: 1, outils: non }
-    env:
-      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.unites }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: |
-          if [ ${{ matrix.outils }} = oui ]; then
-            outils/telecharger.sh windows paquet
-            mkdir emporte
-            for file in paquet/{neverest,himalaya,ortie}.exe paquet/microsoft.toml paquet/LICENCE*; do
-              gzip -9 -n -c "$file" > "emporte/$(basename "$file").gz"
-            done
-            export MAIL_OUTILS_GZ="$GITHUB_WORKSPACE/emporte"
-          fi
-          time cargo build --release --locked -p mail-app --bin mail-native
-          mkdir out && cp target/release/mail-native.exe out/${{ matrix.nom }}.exe && ls -l out
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with: { name: "exe-${{ matrix.nom }}", path: out/, retention-days: 7 }
   mesurer:
-    needs: exe
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    env: { ZGX_RENDERER: gpu, VERSION: essai }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { pattern: "exe-*", path: exes, merge-multiple: true }
-      - name: Connect to a fake Gmail
-        run: |
-          mkdir out && cp exes/avant.exe out/Mail-essai.exe
-          outils/telecharger.sh windows paquet
-          echo "MAIL_OUTILS=$(cygpath -w "$PWD/paquet")" >> "$GITHUB_ENV"
-          echo "MAIL_GOOGLE=$(cygpath -w "$RUNNER_TEMP/google")" >> "$GITHUB_ENV"
-          echo "VERSION=essai" >> "$GITHUB_ENV"
-          echo "ZGX_RENDERER=gpu" >> "$GITHUB_ENV"
       - shell: pwsh
         run: |
+          mkdir out | Out-Null
+          curl.exe -sfL -o out/Mail-essai.exe https://github.com/Temp-37538/mail-native/releases/download/essai/Mail-essai.exe
+          $env:MAIL_GOOGLE = "$env:RUNNER_TEMP\google"
           Start-Process node "outils/faux-google/serveur.mjs $env:RUNNER_TEMP/google" -RedirectStandardOutput google.log
           foreach ($i in 1..60) { if ((Get-Content google.log -Raw) -match "Gmail pr") { break }; Start-Sleep 1 }
           . ./outils/fenetre.ps1
@@ -68,4 +27,5 @@ jobs:
           Set-MpPreference -DisableRealtimeMonitoring $false
           Start-Sleep 10
           "Antivirus : $((Get-MpComputerStatus).RealTimeProtectionEnabled)"
-          ./outils/lancement.ps1 "$pwd/exes"
+          $env:REGLAGES = "images : non`ndelai-envoi : 5`narriere-plan : oui"
+          ./.github/lancement.ps1 "$pwd/out/Mail-essai.exe"
