@@ -9,8 +9,9 @@
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
 use mail_data::{Accounts, Change, Draft, Error, Exchange, Folder, Mailbox, Place, Query, Role, Summary};
 use mail_store::{
-    Account, Home, Homes, Period, Right, Rights, Store, Tools,
+    Account, Home, Homes, Period, Right, Rights, Sending, Store, Tools,
     asks::{self, Ask, Named, Sorting, Written},
+    commands,
 };
 use serde_json::{Value, json};
 use std::{
@@ -19,8 +20,10 @@ use std::{
     fs,
     path::PathBuf,
     process::Command,
-    sync::atomic::AtomicBool,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{sleep, spawn},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -132,6 +135,19 @@ impl Trial {
             let held = fs::read_to_string(trial.home.data.join("journal-reste.txt")).unwrap_or_default();
             println!("{name} : {count} mails, le mail y est : {}, reste : {held}", trial.find(role, subject).is_some());
         }
+    }
+
+    /// Has Himalaya do it on the fake server, as another computer would.
+    fn on_the_server(&self, words: &[&str]) {
+        let known = fs::read_to_string(self.home.data.join("neverest.toml")).unwrap();
+        let is_access = |line: &&str| {
+            line.starts_with("imap.") && !["imap.collection", "imap.item"].iter().any(|key| line.starts_with(key))
+        };
+        let imap: Vec<_> = known.lines().filter(is_access).collect();
+        let config = self.home.data.join("essai.toml");
+        fs::write(&config, format!("[accounts.a]\ndefault = true\n{}\n", imap.join("\n"))).unwrap();
+        let told = Command::new(&self.home.tools.himalaya).arg("-c").arg(&config).args(words).status();
+        assert!(told.unwrap().success());
     }
 
     fn send(&self, draft: Draft) {
@@ -287,6 +303,9 @@ fn gmail_is_connected_refused_and_left() {
 
     here.store.forget().unwrap();
     assert_eq!(Account::saved(&here.home), None);
+    // Its folder may be the one of another account: it writes nothing more there.
+    assert!(here.store.save_draft(None, Draft { subject: "Trop tard".into(), ..Draft::default() }).is_err());
+    assert!(!here.home.data.join("brouillons.json").exists() && !here.home.data.join("mails").exists());
     assert_eq!(mail_store::vault::read("compte-1").unwrap(), None);
 }
 
@@ -350,7 +369,7 @@ fn gmail_labels_are_folders_of_their_own() {
 
     // Made and removed in Gmail.
     let ask = |what: &str| {
-        elsewhere(&here.home, &["mailbox", what, "Voyages"]);
+        here.on_the_server(&["mailbox", what, "Voyages"]);
         here.store.exchange(true).unwrap();
         own().iter().any(|(name, _)| *name == "Voyages")
     };
@@ -596,7 +615,7 @@ fn gmail_learns_the_flags_at_once() {
     fs::write(&network, offline.collect::<Vec<_>>().join("\n")).unwrap();
     let told = sort(Sorting::Unstar);
     fs::write(&network, online).unwrap();
-    assert!(told.contains("did not take it yet"), "{told}");
+    assert!(told.contains("ne l'a pas encore pris"), "{told}");
     let store = open();
     store.exchange(true).unwrap();
     assert_eq!((state(&store, Role::Inbox, old), there(&uid)), (Some((false, false)), (false, false)));
@@ -641,6 +660,68 @@ fn gmail_changes_language() {
         let own = folders.iter().filter(|folder| matches!(folder.role, Role::Own(_))).count();
         assert_eq!(own, 4, "aucun de ceux de Gmail ne se montre");
     }
+}
+
+/// The person and an agent may send at the same moment.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_mails_sent_together_keep_each_their_text() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("ensemble");
+    here.store.exchange(true).expect("received");
+    let subjects = [1, 2, 3, 4, 5, 6].map(|number| format!("Ensemble {number}"));
+    let body = |subject: &str| format!("{subject}, et pas un autre.\n").repeat(200);
+    std::thread::scope(|scope| {
+        for subject in &subjects {
+            let draft =
+                Draft { to: "ami@bien.example".into(), subject: subject.clone(), body: body(subject), answers: None };
+            scope.spawn(|| here.store.send(None, draft).expect("queued"));
+        }
+    });
+    assert_eq!(here.store.exchange(false).unwrap().sent, subjects.len());
+    for subject in &subjects {
+        let mail = here.wait_for(Role::Sent, subject);
+        assert_eq!(here.store.read(&mail.id.local).unwrap().body.trim(), body(subject).trim());
+    }
+    let left = fs::read_dir(&here.home.data).unwrap().filter_map(|file| file.unwrap().file_name().into_string().ok());
+    assert_eq!(left.filter(|name| name.starts_with("envoi-")).count(), 0, "aucun texte ne reste");
+}
+
+/// The disk refuses the drafts just as a mail enters the queue: told as not
+/// sent, it does not leave, and sent again it leaves once.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_a_mail_told_as_not_sent_does_not_leave() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("refus-du-disque");
+    here.store.exchange(true).expect("received");
+    let subject = "Une seule fois";
+    let draft = Draft { to: "ami@bien.example".into(), subject: subject.into(), body: "x".into(), answers: None };
+    let saved = here.store.save_draft(None, draft.clone()).unwrap();
+    // Written under this name first.
+    let obstacle = here.home.data.join("brouillons.partiel");
+    let sent = std::thread::scope(|scope| {
+        let sending = scope.spawn(|| here.store.send(Some(&saved), draft.clone()));
+        let composing = || {
+            let mut files = fs::read_dir(&here.home.data).unwrap().flatten();
+            files.any(|file| file.file_name().to_string_lossy().starts_with("envoi-"))
+        };
+        while !composing() {
+            assert!(!sending.is_finished(), "trop tard pour cet essai");
+        }
+        fs::create_dir(&obstacle).unwrap();
+        sending.join().unwrap()
+    });
+    assert!(sent.is_err(), "c'est dit");
+    fs::remove_dir(obstacle).unwrap();
+    assert_eq!(here.store.exchange(true).unwrap().sent, 0);
+    assert!(here.find(Role::Drafts, subject).is_some() && here.find(Role::Sent, subject).is_none());
+
+    here.store.send(Some(&saved), draft).unwrap();
+    assert_eq!(here.store.exchange(true).unwrap().sent, 1);
+    here.wait_for(Role::Sent, subject);
+    let count = |role| here.list(Place::Folder(role), "").iter().filter(|mail| mail.subject == subject).count();
+    assert_eq!([Role::Sent, Role::Drafts].map(count), [1, 0]);
 }
 
 /// Gmail keeps one copy of a mail: what leaves its trash must stay the same.
@@ -769,6 +850,32 @@ fn outlook_folders_are_there_too() {
     here.store.undo(before).unwrap();
     here.store.exchange(true).unwrap();
     assert!(here.find(folder, subject).is_some() && here.find(Role::Trash, subject).is_none());
+}
+
+/// A draft begun on a phone keeps the names of those it goes to.
+#[test]
+#[ignore = "il faut le faux Microsoft"]
+fn outlook_drafts_of_elsewhere_go_to_an_address() {
+    var("MAIL_MICROSOFT").expect("jamais sur un vrai compte");
+    let here = open("brouillon-ailleurs");
+    let subject = "Commencé sur le téléphone";
+    let date = chrono::Utc::now().to_rfc2822();
+    let written = format!(
+        "Date: {date}\r\nTo: \"Ami, du club\" <ami@bien.example>, zoe@bien.example\r\n\
+         Message-ID: <telephone@bien.example>\r\n\
+         Subject: =?utf-8?q?Commenc=C3=A9_sur_le_t=C3=A9l=C3=A9phone?=\r\n\r\nBonjour\r\n"
+    );
+    let file = here.home.data.join("telephone.eml");
+    fs::write(&file, written).unwrap();
+    here.on_the_server(&["message", "add", "-m", "Drafts", "-f", "draft", file.to_str().unwrap()]);
+    let draft = here.wait_for(Role::Drafts, subject);
+    assert_eq!(draft.to, "Ami, du club, zoe@bien.example", "la liste montre les noms");
+    let to = here.store.read(&draft.id.local).unwrap().to;
+    assert_eq!(to, "ami@bien.example, zoe@bien.example", "le mail va aux adresses");
+    // The next trials find no draft.
+    here.store.change(&draft.id.local, Change::Move(Role::Trash)).unwrap();
+    here.store.exchange(true).unwrap();
+    assert!(here.find(Role::Drafts, subject).is_none());
 }
 
 /// Both at once, each with its access, its mails and what it sends.
@@ -927,7 +1034,7 @@ fn agents_change_only_what_is_allowed() {
     let count = || (list(Place::Folder(Role::Drafts)).len(), list(Place::Starred).len());
     let before = count();
     for ask in asks("Interdit") {
-        assert!(asks::ask(&home, &account, ask).unwrap_err().contains("does not allow"));
+        assert!(asks::ask(&home, &account, ask).unwrap_err().contains("ne permet pas"));
     }
     assert_eq!(count(), before);
     for right in [Right::Draft, Right::Sort, Right::Send] {
@@ -938,8 +1045,23 @@ fn agents_change_only_what_is_allowed() {
     }
     assert_eq!(count(), (before.0 + 1, before.1 + 1));
 
-    // It deletes the draft it wrote, not the one the person did.
-    let kept = store.save_draft(None, Draft { subject: "À moi".into(), ..Draft::default() }).unwrap();
+    // Whoever it writes to is in sight, and it says nothing of a mail that it
+    // may not read.
+    let padded = Written { to: format!("Léa <lea@a.example>,{}x@b.example", " ".repeat(300)), ..written("Caché") };
+    let answer = || Written { answers: Some(named()), ..written("Réponse") };
+    asks::ask(&home, &account, Ask::Draft(padded)).unwrap();
+    let hidden = list(Place::Folder(Role::Drafts)).into_iter().find(|draft| draft.subject == "Caché").unwrap();
+    assert_eq!(hidden.to, "lea@a.example, x@b.example");
+    allow(Right::Read, false);
+    assert!(asks::ask(&home, &account, Ask::Draft(answer())).unwrap_err().contains("ne permet pas"));
+    allow(Right::Read, true);
+    asks::ask(&home, &account, Ask::Draft(answer())).unwrap();
+    for draft in
+        list(Place::Folder(Role::Drafts)).iter().filter(|draft| ["Caché", "Réponse"].contains(&&*draft.subject))
+    {
+        store.change(&draft.id.local, Change::Move(Role::Trash)).unwrap();
+    }
+
     let homes = Homes { data: home.data.clone(), tools: home.tools.clone() };
     homes.write_agents().unwrap();
     let call = |name: &str, arguments: Value| {
@@ -951,10 +1073,37 @@ fn agents_change_only_what_is_allowed() {
         let text = answer["result"]["content"][0]["text"].as_str().unwrap();
         serde_json::from_str::<Value>(text).unwrap_or_else(|_| text.into())
     };
+
+    // What does not exist is told in a sentence.
+    for (name, arguments, told) in [
+        ("envelope_list", json!({"mailbox": "Rien"}), "Le dossier « Rien » n'existe pas. Les dossiers : "),
+        ("envelope_list", json!({"page": 0}), "la première est la page 1"),
+        ("message_read", json!({"mailbox": mailbox, "message-id": "999999"}), "Aucun mail « 999999 » dans le dossier"),
+        ("attachment_list", json!({"mailbox": mailbox, "message-id": "999999"}), "Aucun mail « 999999 »"),
+        ("mail_search", json!({"query": "date:zz"}), "« zz » n'est pas une date"),
+        ("mail_search", json!({"query": " "}), "Il manque ce qu'il faut chercher"),
+        ("mail_search", json!({"query": "a", "account": "x@y.example"}), "Aucun compte n'a cette adresse"),
+        ("mail_sort", json!({"mailbox": "Rien", "message-id": seq, "action": "read"}), "Le dossier « Rien » n'existe"),
+        ("mail_sort", json!({"mailbox": mailbox, "message-id": "0", "action": "read"}), "Aucun mail « 0 »"),
+    ] {
+        let answer = call(name, arguments);
+        assert!(answer.as_str().is_some_and(|text| text.contains(told)), "{name} : {answer}");
+    }
+    let run = |words: &[&str]| {
+        let mut output = Vec::new();
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        let done = commands::run(&homes, &words, &mut output).unwrap();
+        (done, String::from_utf8(output).unwrap())
+    };
+    let (done, told) = run(&["telecharger", "--dossier", mailbox, "--id", seq, "--piece", "99"]);
+    assert!(!done && told.starts_with("Ce mail n'a pas de pièce"), "{told}");
+
+    // It deletes the draft it wrote, not the one the person did.
+    let kept = store.save_draft(None, Draft { subject: "À moi".into(), ..Draft::default() }).unwrap();
     let drafts = call("draft_list", json!({}))["accounts"][0]["drafts"].clone();
     assert_eq!((drafts.as_array().unwrap().len(), &drafts[0]["subject"]), (1, &json!("Permis fenêtre ouverte")));
     let delete = |id: &str| asks::ask(&home, &account, Ask::Discard { draft: id.into() });
-    assert!(delete(&kept).unwrap_err().contains("No draft of yours"));
+    assert!(delete(&kept).unwrap_err().contains("Aucun brouillon d'agent"));
     delete(drafts[0]["id"].as_str().unwrap()).unwrap();
     assert_eq!(list(Place::Folder(Role::Drafts)).iter().map(|draft| &*draft.subject).collect::<Vec<_>>(), ["À moi"]);
 
@@ -986,13 +1135,24 @@ fn agents_change_only_what_is_allowed() {
     assert!(asks::ask(&home, &account, back).unwrap().contains("INBOX"));
     store.exchange(true).unwrap();
 
+    // An agent that expects a mail has the window receive it at once.
+    let goes_on = AtomicBool::new(true);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while goes_on.load(Ordering::Relaxed) {
+                if store.is_wanted() {
+                    store.exchange(true).expect("exchanged");
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        let began = SystemTime::now();
+        let received = call("mail_receive", json!({}));
+        goes_on.store(false, Ordering::Relaxed);
+        assert!(received.as_str().unwrap().contains("mails relevés à"), "{received}");
+        assert!(fs::metadata(home.data.join("recu.txt")).unwrap().modified().unwrap() >= began);
+    });
     // The files of a mail go to one place, whatever is asked.
-    let run = |words: &[&str]| {
-        let mut output = Vec::new();
-        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
-        let done = mail_store::commands::run(&homes, &words, &mut output).unwrap();
-        (done, String::from_utf8(output).unwrap())
-    };
     let found = call("mail_search", json!({"query": "has:attachment"}));
     if let Some(hit) = found["accounts"][0]["hits"].as_array().unwrap().first() {
         let (folder, id) = (hit["mailboxes"][0].as_str().unwrap(), hit["id"].as_str().unwrap());
@@ -1006,14 +1166,76 @@ fn agents_change_only_what_is_allowed() {
         let told: Value = serde_json::from_str(&told).unwrap();
         let file = PathBuf::from(told["attachments"][0]["path"].as_str().unwrap());
         assert!(done && file.parent().unwrap().ends_with("Downloads/Mail"), "{told}");
+        #[cfg(windows)]
+        assert!(
+            fs::read_to_string(format!("{}:Zone.Identifier", file.display())).unwrap().contains("ZoneId=3"),
+            "Windows sait que ce fichier vient d'internet"
+        );
         fs::remove_file(file).unwrap();
         println!("Pièce jointe reçue par l'agent");
     }
 
+    // One that opens while another still works loses nothing of either.
+    let late = Store::open(home.clone(), account.clone()).unwrap();
+    let save = |store: &Store, subject: &str| {
+        store.save_draft(None, Draft { subject: subject.into(), ..Draft::default() }).unwrap();
+    };
+    save(&store, "Du premier");
+    save(&late, "Du second");
+    let subjects: Vec<_> = late.list(&everywhere(Place::Folder(Role::Drafts))).unwrap();
+    for subject in ["À moi", "Du premier", "Du second"] {
+        assert!(subjects.iter().any(|draft| draft.subject == subject), "{subject}");
+    }
+    drop(late);
+
+    // The person sees a mail before it leaves, if they want to: one is sent as
+    // they saw it, the other never leaves.
+    let ask_first = |sending| Rights::open(&home.data).set_sending(&address, sending).unwrap();
+    let states = || {
+        let told = call("send_list", json!({}))["accounts"][0]["sends"].clone();
+        let states = told.as_array().unwrap().iter().map(|one| one["state"].as_str().unwrap().to_owned());
+        states.collect::<Vec<_>>()
+    };
+    ask_first(Sending::Asked);
+    for subject in ["Validé", "Refusé"] {
+        let told = asks::ask(&home, &account, Ask::Send(written(subject))).unwrap();
+        assert!(told.contains("Rien n'est parti"), "{told}");
+    }
+    let wrong = Written { to: "léa".into(), ..written("Sans adresse") };
+    assert!(asks::ask(&home, &account, Ask::Send(wrong)).is_err());
+    assert_eq!(store.exchange(true).unwrap().sent, 0);
+    assert_eq!(states(), ["attente"; 2]);
+    let [accepted, refused] = &store.requests()[..] else { panic!("deux mails attendent") };
+    assert_eq!((&accepted.draft.to, &*accepted.draft.body), (&address, "Voici"));
+    let file = home.data.join("envois-agents.json");
+    fs::write(&file, fs::read_to_string(&file).unwrap().replace("Voici", "Autre chose")).unwrap();
+    store.answer(accepted, true).unwrap();
+    store.answer(refused, false).unwrap();
+    assert!(store.answer(accepted, true).is_err() && store.answer(refused, true).is_err(), "une seule réponse");
+    assert_eq!((store.requests().len(), states()), (0, vec!["accepte".into(), "refuse".into()]));
+    assert_eq!(store.exchange(true).unwrap().sent, 1);
+    assert_eq!(states(), ["envoye", "refuse"]);
+
+    // Sent by an agent, one that has not left yet stays if the person changes
+    // their mind.
+    ask_first(Sending::Direct);
+    asks::ask(&home, &account, Ask::Send(written("Trop vite"))).unwrap();
+    allow(Right::Send, false);
+    assert_eq!(store.exchange(true).unwrap().sent, 0);
+    assert!(list(Place::Folder(Role::Drafts)).iter().any(|draft| draft.subject == "Trop vite"));
+    allow(Right::Send, true);
+    ask_first(Sending::Asked);
+
     // The window closed.
     drop(store);
-    // It then receives by itself, once the last reception is old. Not while
-    // something waits: the move above was taken by the server.
+    // It waits for the next window.
+    let told = asks::ask(&home, &account, Ask::Send(written("Fenêtre fermée"))).unwrap();
+    assert!(told.contains("Rien n'est parti"), "{told}");
+    assert_eq!(states(), ["envoye", "refuse", "attente"]);
+    ask_first(Sending::Direct);
+    // It then receives by itself, once the last reception is old, and answers
+    // meanwhile. Not while something waits: the move above was taken by the
+    // server.
     fs::remove_file(home.data.join("recu.txt")).unwrap();
     let base = rusqlite::Connection::open(home.data.join("mails").join("pimdir.db")).unwrap();
     base.execute("UPDATE sources SET covered_at = '2020-01-01T00:00:00.000Z' WHERE covered_at IS NOT NULL", [])
@@ -1022,15 +1244,22 @@ fn agents_change_only_what_is_allowed() {
     // What another program would have put there is not followed.
     fs::write(home.data.join("neverest.toml"), "rien de bon").unwrap();
     call("mail_search", json!({"query": "bonjour"}));
-    assert!(home.data.join("recu.txt").exists(), "l'agent reçoit quand la fenêtre ne le fait pas");
+    assert!(home.data.join("reception.txt").exists(), "l'agent reçoit quand la fenêtre ne le fait pas");
+    assert!(call("mail_receive", json!({})).as_str().unwrap().contains("mails relevés à"));
+    assert!(home.data.join("recu.txt").exists());
     asks::ask(&home, &account, star(Sorting::Unstar)).unwrap();
-    assert_eq!(asks::ask(&home, &account, Ask::Send(written("Permis fenêtre fermée"))).unwrap(), "The mail was sent.");
+    assert_eq!(asks::ask(&home, &account, Ask::Send(written("Permis fenêtre fermée"))).unwrap(), "Le mail est envoyé.");
     allow(Right::Send, false);
-    assert!(asks::ask(&home, &account, Ask::Send(written("Interdit"))).unwrap_err().contains("does not allow"));
+    assert!(asks::ask(&home, &account, Ask::Send(written("Interdit"))).unwrap_err().contains("ne permet pas"));
     let trial = Trial { store: Store::open(home.clone(), account).unwrap(), home };
     trial.wait_for(Role::Inbox, "Permis fenêtre ouverte");
     trial.wait_for(Role::Inbox, "Permis fenêtre fermée");
-    assert!(trial.find(Role::Sent, "Interdit").is_none());
+    let got = trial.wait_for(Role::Inbox, "Validé");
+    assert_eq!(trial.store.read(&got.id.local).unwrap().body.trim(), "Voici");
+    for never in ["Interdit", "Refusé", "Fenêtre fermée"] {
+        assert!(trial.find(Role::Sent, never).is_none() && trial.find(Role::Inbox, never).is_none(), "{never}");
+    }
+    assert_eq!(trial.store.requests().iter().map(|one| &*one.draft.subject).collect::<Vec<_>>(), ["Fenêtre fermée"]);
     assert_eq!(trial.list(Place::Starred, "").len(), before.1);
 }
 
