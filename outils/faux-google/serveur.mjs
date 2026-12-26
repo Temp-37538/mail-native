@@ -9,7 +9,8 @@
 // Usage : node serveur.mjs <dossier>, puis MAIL_GOOGLE=<dossier> pour l'appli.
 // Adresse moi@boite.example, mot de passe « abcd efgh ijkl mnop ». Il faut
 // openssl. BAVARD=1 montre les commandes reçues. BEAUCOUP=50000 ajoute autant
-// de vieux mails, un toutes les 105 minutes (50 000 font dix ans).
+// de vieux mails, un toutes les 105 minutes (50 000 font dix ans). PORT change
+// le port de l'IMAP, celui du SMTP le suit.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -18,8 +19,8 @@ import tls from "node:tls";
 import { crc32, deflateSync } from "node:zlib";
 
 const folder = path.resolve(process.argv[2]);
-const IMAP = 4021;
-const SMTP = 4022;
+const IMAP = Number(process.env.PORT ?? 4021);
+const SMTP = IMAP + 1;
 const ME = "moi@boite.example";
 const PASSWORD = "abcdefghijklmnop";
 mkdirSync(folder, { recursive: true });
@@ -40,6 +41,8 @@ const uses = new Map([
 let mails = [];
 const next = new Map(); // dossier -> prochain uid
 const lists = new Map(); // dossier -> ses mails dans l'ordre, et la place de chacun
+let changes = 1;
+const highest = new Map(); // dossier -> son dernier changement (HIGHESTMODSEQ)
 
 /// Les dossiers où un mail se voit.
 const places = ({ labels, flags }) => {
@@ -47,8 +50,11 @@ const places = ({ labels, flags }) => {
   if (apart.length) return apart;
   return [...labels, ALL, ...(flags.has("\\Flagged") ? [STARRED] : [])];
 };
+/// Un changement se voit dans les dossiers où le mail était, et où il est.
 const settle = (mail) => {
   const now = new Set(places(mail));
+  changes++;
+  for (const name of [...mail.uids.keys(), ...now]) highest.set(name, changes);
   for (const name of mail.uids.keys()) if (!now.has(name)) (mail.uids.delete(name), lists.delete(name));
   for (const name of now) {
     if (mail.uids.has(name)) continue;
@@ -89,7 +95,8 @@ const erase = (mail, from) => {
     mails = mails.filter((other) => other !== mail);
     console.log(`Perdu pour de bon : ${mail.id}`);
     mail.labels.clear();
-    for (const name of mail.uids.keys()) lists.delete(name);
+    changes++;
+    for (const name of mail.uids.keys()) (lists.delete(name), highest.set(name, changes));
     return mail.uids.clear();
   }
   // Rien n'enlève un mail des envoyés ni de « Tous les messages ».
@@ -286,7 +293,15 @@ const imap = (socket) => {
       case "LIST": {
         const shape = new RegExp(`^${String(rest[1]).replace(/[.[\]\\+?^$()|]/g, "\\$&").replace(/[*%]/g, ".*")}$`);
         say('* LIST (\\HasChildren \\Noselect) "/" "[Gmail]"');
-        for (const [name, use] of uses) if (shape.test(name)) say(`* LIST (\\HasNoChildren${use && ` ${use}`}) "/" ${quoted(name)}`);
+        // LIST-STATUS : ce que les dossiers contiennent, dans la même réponse.
+        const [, , after, [status, items] = []] = rest;
+        const told = /^return$/i.test(after) && /^status$/i.test(status) ? items : undefined;
+        for (const [name, use] of uses) {
+          if (!shape.test(name)) continue;
+          say(`* LIST (\\HasNoChildren${use && ` ${use}`}) "/" ${quoted(name)}`);
+          const values = { MESSAGES: () => ordered(name).all.length, UIDNEXT: () => next.get(name) ?? 1, UIDVALIDITY: () => 1, HIGHESTMODSEQ: () => highest.get(name) ?? 1 };
+          if (told) say(`* STATUS ${quoted(name)} (${told.map((item) => `${item} ${values[item]()}`).join(" ")})`);
+        }
         return say(`${tag} OK Success`);
       }
       case "CREATE":
@@ -306,7 +321,7 @@ const imap = (socket) => {
         say(`* ${listed().length} EXISTS`);
         say("* 0 RECENT");
         say(`* OK [UIDNEXT ${next.get(name) ?? 1}] Predicted next UID.`);
-        say("* OK [HIGHESTMODSEQ 1]");
+        say(`* OK [HIGHESTMODSEQ ${highest.get(name) ?? 1}]`);
         return say(`${tag} OK [READ-WRITE] ${name} selected. (Success)`);
       case "APPEND": {
         if (!uses.has(name)) return say(`${tag} NO [TRYCREATE] No folder ${name} (Failure)`);
