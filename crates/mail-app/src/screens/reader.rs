@@ -283,6 +283,8 @@ fn people(app: &App, message: &Message) -> View {
     } else {
         format!("À {}", short_line(&message.to, MOST_NAMED))
     };
+    let copies = [("Cc", &message.cc), ("Cci", &message.bcc)].into_iter().filter(|(_, line)| !line.trim().is_empty());
+    let copies = copies.map(|(label, line)| unrolled(format!("{label} {}", short_line(line, MOST_NAMED))));
     let account = app.line(message.id.account).filter(|_| app.several());
     column().w_full().pt(16.).pb(26.).gap(5.).items_stretch().child(name).child(
         row()
@@ -290,7 +292,7 @@ fn people(app: &App, message: &Message) -> View {
             .gap(7.)
             .items_start()
             .when_some(account, |view, line| view.child(account_mark(line, 13.).h(20.)))
-            .child(filling(unrolled(to))),
+            .child(filling(column().items_stretch().gap(3.).child(unrolled(to)).children(copies.collect::<Vec<_>>()))),
     )
 }
 
@@ -361,6 +363,8 @@ mod tests {
             folder: Role::Inbox,
             from: Person { name: "Marie Durand ".repeat(30), address: address.into() },
             to: "moi@boite.example".into(),
+            cc: String::new(),
+            bcc: String::new(),
             subject: String::new(),
             date: 1_798_100_000,
             body: String::new(),

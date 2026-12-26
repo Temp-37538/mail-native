@@ -11,6 +11,10 @@ const PREFIX: &str = "brouillon-";
 pub struct Entry {
     number: u64,
     pub to: String,
+    #[serde(default)]
+    pub cc: String,
+    #[serde(default)]
+    pub bcc: String,
     pub subject: String,
     pub body: String,
     #[serde(default)]
@@ -115,7 +119,7 @@ impl Drafts {
 
     /// Saves over the draft `id`, or a new one.
     pub fn save(&mut self, id: Option<&str>, draft: Draft, date: i64) -> Result<String, Error> {
-        let Draft { to, subject, body, answers } = draft;
+        let Draft { to, cc, bcc, subject, body, answers } = draft;
         let answers = answers.map(|id| id.local);
         let known = id.filter(|id| is_draft(id));
         let id = match known {
@@ -123,14 +127,16 @@ impl Drafts {
                 let entry = self.find(id)?;
                 // What the person touched is theirs. An agent may have deleted
                 // it while they were writing: it is back.
-                let same = (&entry.to, &entry.subject, &entry.body) == (&to, &subject, &body);
+                let same = (&entry.to, &entry.cc, &entry.bcc, &entry.subject, &entry.body)
+                    == (&to, &cc, &bcc, &subject, &body);
                 (entry.by_agent, entry.trashed, entry.unseen) = (entry.by_agent && same, false, false);
-                (entry.to, entry.subject, entry.body, entry.answers, entry.date) = (to, subject, body, answers, date);
+                (entry.to, entry.cc, entry.bcc) = (to, cc, bcc);
+                (entry.subject, entry.body, entry.answers, entry.date) = (subject, body, answers, date);
                 id.to_owned()
             }
             None => {
                 let number = self.entries.iter().map(|entry| entry.number).max().unwrap_or(0) + 1;
-                self.entries.push(Entry { number, to, subject, body, answers, date, ..Entry::default() });
+                self.entries.push(Entry { number, to, cc, bcc, subject, body, answers, date, ..Entry::default() });
                 format!("{PREFIX}{number}")
             }
         };

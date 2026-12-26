@@ -8,7 +8,7 @@ use crate::{
     with,
 };
 use mail_data::text::{address_of, people};
-use std::time::Duration;
+use std::{cell::Cell, time::Duration};
 use zgx::{
     compose::prelude::*,
     input::{EventContext, InputEvent, Key},
@@ -39,25 +39,88 @@ fn goes_to(line: &str) -> Option<String> {
     }
 }
 
+/// A line of the form.
+fn line(label: &str, field: View) -> View {
+    row()
+        .w_full()
+        .h(LINE_HEIGHT)
+        .shrink_0()
+        .items_center()
+        .border_edges(Insets { bottom: 1., ..Default::default() })
+        .border_color(BORDER)
+        .child(text(label.to_owned()).w(LABEL).shrink_0().text_size(13.).text_color(FAINT))
+        .child(field)
+}
+
+fn field(label: &str, value: &Signal<String>) -> View {
+    text_input(label, value.clone()).apply(bare_field).text_size(14.).flex_grow(1.).flex_basis(0.).min_w(0.)
+}
+
+/// A line of people: what is typed, who may be meant, and to whom it goes. What
+/// is offered lies over the lines that follow.
+fn people_line(
+    app: &App,
+    label: &str,
+    who: &Signal<String>,
+    takes_keys: bool,
+    end: Option<View>,
+    cx: &mut Context,
+) -> View {
+    let suggestions = Suggestions::new(app, who, cx);
+    let input = if takes_keys { focused(field(label, who), 0, cx) } else { field(label, who) };
+    let told = switch_or_none(with!([who] move || goes_to(&who.get())), |told, _| {
+        told.map(|told| muted(told, 13.).w_full().pl(LABEL).py(8.).shrink_0().text_wrap(true))
+    });
+    let content = row().w_full().gap(12.).items_center().child(suggestions.field(filling(editing(input))));
+    column()
+        .w_full()
+        .shrink_0()
+        .items_stretch()
+        .relative()
+        .child(line(label, filling(content.when_some(end, |view, end| view.child(end)))))
+        .child(told)
+        .child(suggestions.list().absolute().left(LABEL - 10.).top(LINE_HEIGHT - 4.))
+}
+
 /// Takes the place of the mail open: what is quoted is in the text.
 pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
-    let field = |label: &str, value: &Signal<String>| {
-        text_input(label, value.clone()).apply(bare_field).text_size(14.).flex_grow(1.).flex_basis(0.).min_w(0.)
-    };
-    let line = |label: &str, field: View| {
-        row()
-            .w_full()
-            .h(LINE_HEIGHT)
-            .shrink_0()
-            .items_center()
-            .border_edges(Insets { bottom: 1., ..Default::default() })
-            .border_color(BORDER)
-            .child(text(label.to_owned()).w(LABEL).shrink_0().text_size(13.).text_color(FAINT))
-            .child(field)
-    };
-    let (mut to, subject) = (field("À", &writing.to), field("Objet", &writing.subject));
-    let suggestions = Suggestions::new(app, &writing.to, cx);
-    let sent_to = writing.to.clone();
+    // The lines of those in copy show once asked for, or when there are some.
+    let copied = [&writing.cc, &writing.bcc].iter().any(|line| !line.with_untracked(String::is_empty));
+    let (copies, asked) = (cx.state(copied), Cell::new(false));
+    let add = switch_or_none(with!([copies] move || copies.get()), {
+        let copies = copies.clone();
+        move |shown, _| {
+            let show = with!([copies] move || {
+                copies.set(true);
+            });
+            (!shown).then(|| {
+                quiet(None, "Cc Cci")
+                    .h(28.)
+                    .px(10.)
+                    .mr(-10.)
+                    .text_color(MUTED)
+                    // Tab goes on to the next field.
+                    .focusable(false)
+                    .on_click(show)
+                    .tooltip("Ajouter une copie")
+            })
+        }
+    });
+    let to = people_line(app, "À", &writing.to, !writing.is_addressed(), Some(add), cx).z(3);
+    let copies = switch_or_none(with!([copies] move || copies.get()), {
+        let (app, cc, bcc) = (app.clone(), writing.cc.clone(), writing.bcc.clone());
+        move |shown, cx| {
+            // Asked for just now, it is to be typed in.
+            let takes_keys = asked.replace(true) || !copied;
+            shown.then(|| {
+                column()
+                    .w_full()
+                    .items_stretch()
+                    .child(people_line(&app, "Cc", &cc, takes_keys, None, cx).z(1))
+                    .child(people_line(&app, "Cci", &bcc, false, None, cx))
+            })
+        }
+    });
     let mut body = text_area("Texte du mail", writing.body.clone())
         .apply(bare_field)
         .scrollbar_style(edge_bar())
@@ -69,9 +132,8 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .text_size(15.)
         .line_height(25.)
         .text_wrap(true);
-    match writing.is_addressed() {
-        true => body = focused(body, writing.caret(), cx),
-        false => to = focused(to, 0, cx),
+    if writing.is_addressed() {
+        body = focused(body, writing.caret(), cx);
     }
     let keys_down = with!([app] move |event: &mut EventContext| {
         if let InputEvent::KeyDown { key: Key::Enter, modifiers, repeat: false } = &event.event
@@ -114,22 +176,11 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .on_event(keys_down)
         .child(top)
         .when(app.several(), |view| view.child(line("De", sender(app, writing))))
-        .child(line("À", suggestions.field(filling(editing(to)))))
-        .child(switch_or_none(with!([sent_to] move || goes_to(&sent_to.get())), |told, _| {
-            told.map(|told| muted(told, 13.).w_full().pl(LABEL).py(8.).shrink_0().text_wrap(true))
-        }))
-        .child(line("Objet", filling(editing(subject))))
+        .child(to)
+        .child(copies.flex_col().items_stretch().w_full().shrink_0().z(2))
+        .child(line("Objet", filling(editing(field("Objet", &writing.subject)))))
         .child(editing(body).w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
-        .child(bottom)
-        .relative()
-        .child(
-            suggestions
-                .list()
-                .absolute()
-                .left(SIDE + LABEL - 10.)
-                .top(TOP + 6. + LINE_HEIGHT * if app.several() { 2. } else { 1. } - 4.)
-                .z(1),
-        );
+        .child(bottom);
     entering(column().w_full().h_full().items_start().child(content), Duration::from_millis(160), 8.)
 }
 

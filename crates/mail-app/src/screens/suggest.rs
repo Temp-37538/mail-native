@@ -1,4 +1,4 @@
-//! The addresses offered under the « À » field while a few letters are typed.
+//! The addresses offered under a field of people while a few letters are typed.
 use crate::{
     app::{App, Peek},
     menu::surface,

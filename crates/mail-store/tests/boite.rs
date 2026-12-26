@@ -203,7 +203,7 @@ fn a_mailbox_from_end_to_end() {
     let subject = format!("Essai de la fenêtre {stamp}");
     let word = format!("mot{stamp}");
     let body = format!("Bonjour,\n\nVoilà un « essai » avec {word} dedans.");
-    here.send(Draft { to: address.clone(), subject: subject.clone(), body: body.clone(), answers: None });
+    here.send(Draft { to: address.clone(), subject: subject.clone(), body: body.clone(), ..Draft::default() });
     let start = Instant::now();
     let mail = here.wait_for(Role::Inbox, &subject);
     println!("Mail reçu {:.0} s après l'envoi", start.elapsed().as_secs_f32());
@@ -217,8 +217,13 @@ fn a_mailbox_from_end_to_end() {
 
     // Answered.
     let answer = format!("Re: {subject}");
-    let draft =
-        Draft { to: address, subject: answer.clone(), body: "Bien reçu.".into(), answers: Some(mail.id.clone()) };
+    let draft = Draft {
+        to: address,
+        subject: answer.clone(),
+        body: "Bien reçu.".into(),
+        answers: Some(mail.id.clone()),
+        ..Draft::default()
+    };
     here.send(draft);
     here.wait_for(Role::Inbox, &answer);
     println!("Copie dans les envoyés : {}", here.find(Role::Sent, &subject).is_some());
@@ -428,7 +433,7 @@ fn gmail_is_read_again_only_when_it_changed() {
     let subject = "Veille";
     let me = var("MAIL_ESSAI_ADRESSE").unwrap();
     there.store.exchange(true).unwrap();
-    there.send(Draft { to: me.clone(), subject: subject.into(), body: "x".into(), answers: None });
+    there.send(Draft { to: me.clone(), subject: subject.into(), body: "x".into(), ..Draft::default() });
     check("nouveau mail");
     let mail = here.find(Role::Inbox, subject).expect("reçu");
     assert!(here.store.read(&mail.id.local).unwrap().body.starts_with('x'));
@@ -674,8 +679,12 @@ fn gmail_mails_sent_together_keep_each_their_text() {
     let body = |subject: &str| format!("{subject}, et pas un autre.\n").repeat(200);
     std::thread::scope(|scope| {
         for subject in &subjects {
-            let draft =
-                Draft { to: "ami@bien.example".into(), subject: subject.clone(), body: body(subject), answers: None };
+            let draft = Draft {
+                to: "ami@bien.example".into(),
+                subject: subject.clone(),
+                body: body(subject),
+                ..Draft::default()
+            };
             scope.spawn(|| here.store.send(None, draft).expect("queued"));
         }
     });
@@ -697,7 +706,7 @@ fn gmail_a_mail_told_as_not_sent_does_not_leave() {
     let here = open("refus-du-disque");
     here.store.exchange(true).expect("received");
     let subject = "Une seule fois";
-    let draft = Draft { to: "ami@bien.example".into(), subject: subject.into(), body: "x".into(), answers: None };
+    let draft = Draft { to: "ami@bien.example".into(), subject: subject.into(), body: "x".into(), ..Draft::default() };
     let saved = here.store.save_draft(None, draft.clone()).unwrap();
     // Written under this name first.
     let obstacle = here.home.data.join("brouillons.partiel");
@@ -725,6 +734,36 @@ fn gmail_a_mail_told_as_not_sent_does_not_leave() {
     assert_eq!([Role::Sent, Role::Drafts].map(count), [1, 0]);
 }
 
+/// The one in hidden copy gets the mail, and no one can read it there.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_sends_copies() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("copies");
+    here.store.exchange(true).expect("received");
+    let me = var("MAIL_ESSAI_ADRESSE").unwrap();
+    let draft = Draft {
+        to: "ami@bien.example".into(),
+        cc: "Zoé <zoe@bien.example>, max@bien.example".into(),
+        bcc: me.clone(),
+        subject: "En copie".into(),
+        body: "x".into(),
+        answers: None,
+    };
+    let saved = here.store.save_draft(None, draft.clone()).unwrap();
+    let kept = here.store.read(&saved).unwrap();
+    assert_eq!((&kept.cc, &kept.bcc), (&draft.cc, &draft.bcc));
+    here.store.send(Some(&saved), draft).unwrap();
+    // The fake Gmail puts in the inbox what is sent to this address: only the
+    // hidden copy is.
+    for role in [Role::Inbox, Role::Sent] {
+        let mail = here.wait_for(role, "En copie");
+        let mail = here.store.read(&mail.id.local).unwrap();
+        assert_eq!((&*mail.to, &*mail.cc), ("ami@bien.example", "zoe@bien.example, max@bien.example"));
+        assert_eq!(mail.bcc, "");
+    }
+}
+
 /// Gmail keeps one copy of a mail: what leaves its trash must stay the same.
 #[test]
 #[ignore = "il faut le faux Gmail"]
@@ -733,7 +772,7 @@ fn gmail_gives_back_what_was_deleted() {
     let here = open("corbeille");
     here.store.exchange(true).expect("received");
     let sent = "Envoyé puis repris";
-    here.send(Draft { to: "ami@bien.example".into(), subject: sent.into(), body: "x".into(), answers: None });
+    here.send(Draft { to: "ami@bien.example".into(), subject: sent.into(), body: "x".into(), ..Draft::default() });
     here.wait_for(Role::Sent, sent);
     let there = open("corbeille-ailleurs");
     let check = |role: Role, subject: &str| {
@@ -815,7 +854,7 @@ fn outlook_says_when_it_may_not_be_read_or_sent_from() {
         to: "a@b.example".into(),
         subject: subject.into(),
         body: "Bonjour".into(),
-        answers: None,
+        ..Draft::default()
     };
     for (whole, subject) in [(false, "Un"), (true, "Deux")] {
         here.store.send(None, draft(subject)).expect("queued");
@@ -927,7 +966,7 @@ fn two_accounts_live_side_by_side() {
         let mail = list(Some(number), Role::Inbox)[0].clone();
         let subject = format!("Re: {}", mail.subject);
         let (to, body) = ("a@b.example".to_owned(), "Merci".to_owned());
-        let draft = Draft { to, subject: subject.clone(), body, answers: Some(mail.id.clone()) };
+        let draft = Draft { to, subject: subject.clone(), body, answers: Some(mail.id.clone()), ..Draft::default() };
         accounts.send(None, mail.id.account, draft).unwrap();
         assert_eq!(accounts.of(number).unwrap().exchange(false).unwrap().sent, 1);
         exchange();

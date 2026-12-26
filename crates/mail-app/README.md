@@ -133,6 +133,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Les raccourcis sont dans `screens/shell.rs`, et leur liste affichée dans `screens/help.rs` : changer les deux ensemble.
 - Échap et le bouton « retour » de la souris passent par `App::go_back` : dialogue, écriture, mail ouvert, puis recherche. La souris revient ensuite aux dossiers d'avant.
 - Un mail s'écrit à la place du mail ouvert (`screens/write.rs`), sur toute la largeur : aucun écran ne limite celle de ses lignes. Seuls les dialogues et la connexion sont centrés. Ouvrir un autre mail pendant ce temps enregistre le brouillon.
+- « Cc Cci », au bout de « À », ouvre ces deux champs ; ils sont déjà là quand un brouillon en a. Les adresses en Cci vont au serveur seulement (`recipients` de l'envoi) : le mail n'en dit rien, sa copie dans « Envoyés » non plus.
 - Pas de cartes : le propriétaire ne les aime pas. Des lignes fines séparent, et les boutons `quiet` n'ont pas de bordure.
 - Un bouton de zgx se peint lui-même en gris au survol et à l'appui : `plain` l'en empêche.
 - Les notifications apparaissent et partent sur place (`toaster.rs`). Sur une page web, Windows les dessine à part, et un déplacement s'y voit.
