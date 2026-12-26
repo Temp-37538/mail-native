@@ -14,6 +14,7 @@ use mail_store::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     env::{consts::EXE_SUFFIX, temp_dir, var},
     fs,
     path::PathBuf,
@@ -388,11 +389,16 @@ fn gmail_is_read_again_only_when_it_changed() {
         shown.sort_unstable();
         shown
     };
-    // One exchange is enough, and it shows what a new reception does.
+    // One exchange is enough, and it shows what a new reception does. In a folder
+    // of its own: Windows keeps files of the last one, which was still open.
+    let count = Cell::new(0);
     let check = |what: &str| {
         here.store.exchange(true).unwrap();
-        let new = open_in(Home { number: 9, ..home("veille-neuve") });
-        new.store.exchange(true).unwrap();
+        count.set(count.get() + 1);
+        let new = open_in(Home { number: 9, ..home(&format!("veille-neuve-{}", count.get())) });
+        if let Err(error) = new.store.exchange(true) {
+            panic!("{what} : {error:?}, {:?}", fs::read_to_string(new.home.data.join("journal-echange.txt")));
+        }
         assert_eq!(shown(&here), shown(&new), "{what}");
         here.store.exchange(true).unwrap();
         assert!(is_spared(), "{what} : rien d'autre n'a changé");
