@@ -307,6 +307,14 @@ pub trait Mailbox: Send + Sync {
     fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error>;
     fn change(&self, id: &str, change: Change) -> Result<Before, Error>;
     fn undo(&self, before: Before) -> Result<(), Error>;
+    /// The same change to many mails at once, with what became of each.
+    fn change_all(&self, ids: &[String], change: Change) -> Vec<Result<Before, Error>> {
+        ids.iter().map(|id| self.change(id, change)).collect()
+    }
+    /// Takes many changes back at once.
+    fn undo_all(&self, before: Vec<Before>) -> Result<(), Error> {
+        before.into_iter().try_for_each(|one| self.undo(one))
+    }
     /// Saves over the draft `id`, or a new one. Answers its id.
     fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error>;
     /// Whether a mail could be sent as it is, for one that waits before.

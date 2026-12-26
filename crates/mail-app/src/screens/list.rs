@@ -285,7 +285,11 @@ pub fn subject(subject: &str) -> &str {
 
 fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
     let id = mail.id.clone();
-    let selected = with!([app, id] move || app.selected.with(|now| now.as_ref() == Some(&id)));
+    // Those chosen together, or the one open.
+    let selected = with!([app, id] move || {
+        let marked = app.marked.with(|marked| (!marked.is_empty()).then(|| marked.contains(&id)));
+        marked.unwrap_or_else(|| app.selected.with(|now| now.as_ref() == Some(&id)))
+    });
     let strong = if mail.seen { 400 } else { 600 };
     let found = app.runtime.untracked(|| app.listed()) == Place::Everywhere;
     let over = cx.state(false);
@@ -340,18 +344,19 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
         .role(Semantic::ListBoxOption)
         .focusable(false)
         .accessible_label(format!("{}, {}", who(mail), subject(&mail.subject)))
-        .hover(|s| s.bg(CARD))
-        .reactive_style(with!([selected] move || match selected() {
-            true => Styles::new().bg(RAISED),
-            false => Styles::new(),
+        // Chosen, it stays so under the pointer.
+        .reactive_style(with!([selected, over] move || match (selected(), over.get()) {
+            (true, _) => Styles::new().bg(RAISED),
+            (false, true) => Styles::new().bg(CARD),
+            (false, false) => Styles::new(),
         }))
         .selected_when(selected)
         .child(dot)
         .child(filling(words))
         .on_event(watch_pointer(over))
-        .on_click(with!([app] move || {
+        .on_click_with(with!([app] move |modifiers| {
             app.leave_search();
-            app.choose(&id);
+            app.press(&id, modifiers);
         }));
     on_right_click(line, with!([app, mail] move || for_mail(&app, &mail)))
 }
@@ -369,8 +374,9 @@ fn facts(mail: &Summary) -> View {
 /// What is done most, in the place of the date. As tall as the line of text it
 /// is on, for nothing to move.
 fn quick(app: &App, mail: &Arc<Summary>) -> View {
-    let button = |symbol: Icon, label: &str, act: fn(&App, &Arc<Summary>)| {
-        square_button(icon(symbol, 16., MUTED), 28., label, label, with!([app, mail] move || act(&app, &mail)))
+    let button = |symbol: Icon, label: &str, act: fn(&App, &[Arc<Summary>])| {
+        let click = with!([app, mail] move || act(&app, &app.with_it(&mail)));
+        square_button(icon(symbol, 16., MUTED), 28., label, label, click)
     };
     let seen = match mail.seen {
         true => button(Icon::Mail, "Marquer comme non lu", App::toggle_seen),
@@ -385,6 +391,53 @@ fn quick(app: &App, mail: &Arc<Summary>) -> View {
         .when(mail.folder != Role::Trash, |view| view.child(button(Icon::Trash, "Supprimer", App::delete)))
 }
 
+/// Its icon, its name, its key, and what it does to the mails chosen.
+pub type Offer = (Icon, &'static str, &'static str, fn(&App, &[Arc<Summary>]));
+
+/// What can be done with several mails at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offered {
+    can_archive: bool,
+    is_away: bool,
+    can_delete: bool,
+    /// Whether they are all read, unless they are only drafts.
+    seen: Option<bool>,
+    starred: bool,
+}
+
+impl Offered {
+    pub fn of(app: &App, mails: &[Arc<Summary>]) -> Self {
+        let mut read = mails.iter().filter(|mail| mail.folder != Role::Drafts).map(|mail| mail.seen).peekable();
+        Self {
+            can_archive: mails.iter().any(|mail| can_archive(app, mail)),
+            is_away: !mails.iter().any(|mail| mail.folder == Role::Inbox) && mails.iter().any(|mail| put_away(mail)),
+            can_delete: mails.iter().any(|mail| mail.folder != Role::Trash),
+            seen: read.peek().is_some().then(|| read.all(|seen| seen)),
+            starred: mails.iter().all(|mail| mail.starred),
+        }
+    }
+
+    /// As the keys do them.
+    pub fn offers(self) -> Vec<Offer> {
+        let mut offers: Vec<Offer> = Vec::new();
+        if self.can_archive {
+            offers.push((Icon::Archive, "Archiver", "E", App::archive));
+        } else if self.is_away {
+            offers.push((Icon::Back, "Remettre en réception", "E", App::archive));
+        }
+        match self.seen {
+            Some(true) => offers.push((Icon::Mail, "Marquer comme non lus", "U", App::toggle_seen)),
+            Some(false) => offers.push((Icon::MailOpen, "Marquer comme lus", "U", App::toggle_seen)),
+            None => {}
+        }
+        offers.push((Icon::Star, if self.starred { "Ne plus suivre" } else { "Suivre" }, "S", App::toggle_star));
+        if self.can_delete {
+            offers.push((Icon::Trash, "Supprimer", "Suppr", App::delete));
+        }
+        offers
+    }
+}
+
 fn put_away(mail: &Summary) -> bool {
     matches!(mail.folder, Role::Archive | Role::Trash | Role::Spam)
 }
@@ -393,8 +446,22 @@ fn can_archive(app: &App, mail: &Summary) -> bool {
     mail.folder == Role::Inbox && app.runtime.untracked(|| app.has(Role::Archive, Some(mail.id.account)))
 }
 
-/// What a right click offers for a mail. Nothing here opens it.
+/// What a right click offers for a mail, or for all those chosen with it.
+/// Nothing here opens it.
 pub fn for_mail(app: &App, mail: &Arc<Summary>) -> Vec<Item> {
+    let mails = app.with_it(mail);
+    if mails.len() > 1 {
+        let offers = app.runtime.untracked(|| Offered::of(app, &mails)).offers();
+        let offer =
+            |(symbol, label, keys, act): Offer| entry(symbol, label, keys, with!([app] move || app.with_chosen(act)));
+        let mut items: Vec<_> = offers.into_iter().map(offer).collect();
+        items.push(Item::Rule);
+        items.push(entry(Icon::X, "Tout désélectionner", "Échap", with!([app] move || app.unmark())));
+        return items;
+    }
+    let all = |symbol: Icon, label: &str, keys: &'static str, act: fn(&App, &[Arc<Summary>])| {
+        entry(symbol, label, keys, with!([app, mail] move || act(&app, std::slice::from_ref(&mail))))
+    };
     let act = |symbol: Icon, label: &str, keys: &'static str, act: fn(&App, &Arc<Summary>)| {
         entry(symbol, label, keys, with!([app, mail] move || act(&app, &mail)))
     };
@@ -408,19 +475,19 @@ pub fn for_mail(app: &App, mail: &Arc<Summary>) -> Vec<Item> {
     }
     items.push(Item::Rule);
     items.push(match mail.starred {
-        true => act(Icon::Star, "Ne plus suivre", "S", App::toggle_star),
-        false => act(Icon::Star, "Suivre", "S", App::toggle_star),
+        true => all(Icon::Star, "Ne plus suivre", "S", App::toggle_star),
+        false => all(Icon::Star, "Suivre", "S", App::toggle_star),
     });
     if mail.folder != Role::Drafts {
         items.push(match mail.seen {
-            true => act(Icon::Mail, "Marquer comme non lu", "U", App::toggle_seen),
-            false => act(Icon::MailOpen, "Marquer comme lu", "U", App::toggle_seen),
+            true => all(Icon::Mail, "Marquer comme non lu", "U", App::toggle_seen),
+            false => all(Icon::MailOpen, "Marquer comme lu", "U", App::toggle_seen),
         });
     }
     if put_away(mail) {
-        items.push(act(Icon::Back, "Remettre en réception", "E", App::archive));
+        items.push(all(Icon::Back, "Remettre en réception", "E", App::archive));
     } else if can_archive(app, mail) {
-        items.push(act(Icon::Archive, "Archiver", "E", App::archive));
+        items.push(all(Icon::Archive, "Archiver", "E", App::archive));
     }
     // About whom it is from; those written here are from oneself.
     if !matches!(mail.folder, Role::Drafts | Role::Sent) {
@@ -442,7 +509,7 @@ pub fn for_mail(app: &App, mail: &Arc<Summary>) -> Vec<Item> {
     }
     if mail.folder != Role::Trash {
         items.push(Item::Rule);
-        items.push(act(Icon::Trash, "Supprimer", "Suppr", App::delete));
+        items.push(all(Icon::Trash, "Supprimer", "Suppr", App::delete));
     }
     items
 }

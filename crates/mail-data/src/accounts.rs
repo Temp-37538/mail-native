@@ -6,7 +6,7 @@ use crate::{
     text::{fold, is_address},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
@@ -30,6 +30,15 @@ pub struct Look {
     pub sections: Vec<(usize, Found)>,
     /// Why an account is missing from it.
     pub problem: Option<Error>,
+}
+
+/// Those of each account together.
+fn by_account<T: Clone>(all: &[T], account: impl Fn(&T) -> u32) -> BTreeMap<u32, Vec<T>> {
+    let mut parts: BTreeMap<u32, Vec<T>> = BTreeMap::new();
+    for one in all {
+        parts.entry(account(one)).or_default().push(one.clone());
+    }
+    parts
 }
 
 impl Accounts {
@@ -145,6 +154,28 @@ impl Accounts {
 
     pub fn undo(&self, before: Before) -> Result<(), Error> {
         self.of(before.id.account)?.undo(before)
+    }
+
+    /// The same change to many mails, with what became of each, in no order.
+    pub fn change_all(&self, ids: &[MailId], change: Change) -> Vec<Result<Before, Error>> {
+        let mut outcomes = Vec::new();
+        for (account, ids) in by_account(ids, |id| id.account) {
+            let locals: Vec<String> = ids.into_iter().map(|id| id.local).collect();
+            outcomes.extend(match self.of(account) {
+                Ok(mailbox) => mailbox.change_all(&locals, change),
+                Err(error) => locals.iter().map(|_| Err(error.clone())).collect(),
+            });
+        }
+        outcomes
+    }
+
+    /// Takes many changes back. An account that fails does not hold the others.
+    pub fn undo_all(&self, before: &[Before]) -> Result<(), Error> {
+        let mut problem = None;
+        for (account, before) in by_account(before, |before| before.id.account) {
+            problem = problem.or(self.of(account).and_then(|mailbox| mailbox.undo_all(before)).err());
+        }
+        problem.map_or(Ok(()), Err)
     }
 
     /// Saves over the draft `id`, or a new one, in the account it is `from`.
