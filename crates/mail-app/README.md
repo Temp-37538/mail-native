@@ -141,7 +141,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Les menus du clic droit passent par `menu.rs`, champs de texte compris : ceux de zgx sont en anglais. `screens/list.rs::for_mail` dit ce qu'ils proposent pour un mail. Rien n'y ouvre le mail.
 - `App::reply`, `archive`, `delete` et les autres prennent le mail en paramètre ; pour le mail ouvert, passer par `App::with_current`.
 - Les animations sont dans `motion.rs` et répondent toutes à un geste (déplier, ouvrir, survoler), sauf la flèche de réception, qui tourne pendant l'échange. Changer de mail n'est pas animé : la vitesse d'abord. Le réglage de Windows qui réduit les animations est suivi.
-- Les adresses proposées en écrivant viennent des mails déjà là (`Accounts::people`), sans carnet ni réseau.
+- Les adresses proposées en écrivant viennent des mails déjà là (`Accounts::people`), sans carnet ni réseau : d'abord celles qui commencent par ce qui est tapé, puis les noms, puis le milieu. Celles du propriétaire viennent en dernier. Quelqu'un dont aucun mail n'est dans la période reçue n'est pas proposé.
 - Des bordures blanches ont été essayées et jugées trop fortes. Sous Windows 11, `native.rs` donne la même couleur au bord de la fenêtre.
 - Les pièges de zgx sont dans `REPRISE.md` d'`iptv-native`.
 - Ce qui est posé sur la page d'un mail, même vide, arrête la souris (molette, liens) : lui mettre `pointer_events(false)`.

@@ -51,7 +51,8 @@ impl Accounts {
 
     /// Who the mails were exchanged with, those written to most often first:
     /// whoever only writes here comes after them, however many mails they send.
-    /// The trash, the spam and the blocked senders are left out.
+    /// The person's own addresses come last. The trash, the spam and the
+    /// blocked senders are left out.
     pub fn people(&self) -> Vec<Person> {
         let query = Query {
             place: Place::Everywhere,
@@ -60,7 +61,10 @@ impl Accounts {
             keep: None,
             blocked: Arc::default(),
         };
-        let own: Vec<String> = self.owners().into_iter().map(|(_, owner)| owner.address.to_lowercase()).collect();
+        let mut own: Vec<Person> = self.owners().into_iter().map(|(_, owner)| owner).collect();
+        // A mailbox that does not know whose it is says its address.
+        own.iter_mut().filter(|owner| owner.name == owner.address).for_each(|owner| owner.name.clear());
+        let is_own = |address: &str| own.iter().any(|owner| owner.address.eq_ignore_ascii_case(address));
         // By address: the person, and the mails written to them, then received.
         let mut known: HashMap<String, (Person, [usize; 2])> = HashMap::new();
         let written = self.boxes.iter().filter_map(|one| one.written_to().ok()).flatten().map(|person| (person, 0));
@@ -70,7 +74,7 @@ impl Accounts {
             let address = person.address.to_lowercase();
             // Whoever writes a mail chooses its « From »: one that holds two
             // addresses would add the second unseen.
-            if !is_address(&address) || own.contains(&address) || is_unread(&address) {
+            if !is_address(&address) || is_own(&address) || is_unread(&address) {
                 continue;
             }
             let (kept, count) = known.entry(address).or_insert_with(|| (person.clone(), [0; 2]));
@@ -82,7 +86,7 @@ impl Accounts {
         }
         let mut people: Vec<_> = known.into_values().collect();
         people.sort_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.address.cmp(&b.address)));
-        people.into_iter().map(|(person, _)| person).collect()
+        people.into_iter().map(|(person, _)| person).chain(own).collect()
     }
 
     pub fn of(&self, account: u32) -> Result<&dyn Mailbox, Error> {
@@ -212,25 +216,33 @@ pub(crate) fn addressees(line: &str) -> Vec<Person> {
     line.split([',', ';']).map(one).filter(|person| !person.address.is_empty()).collect()
 }
 
-/// Those a few letters may mean: the start of the name or of the address
-/// first, then that of any word in them, accents and case ignored.
+/// Those a few letters may mean, accents and case ignored: the start of the
+/// address first, then of the name, then of any word in them, then any part of
+/// what is before the « @ » of the address.
 pub fn suggest<'a>(people: &'a [Person], typed: &str, most: usize) -> Vec<&'a Person> {
     let typed = fold(typed.trim());
     if typed.is_empty() {
         return Vec::new();
     }
-    let (mut first, mut then) = (Vec::new(), Vec::new());
-    for person in people {
-        let texts = [fold(&person.name), fold(&person.address)];
+    let rank = |person: &Person| {
+        let (name, address) = (fold(&person.name), fold(&person.address));
         let in_word =
-            |text: &String| text.match_indices(&typed).any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric));
-        if texts.iter().any(|text| text.starts_with(&typed)) {
-            first.push(person);
-        } else if texts.iter().any(in_word) {
-            then.push(person);
+            |text: &str| text.match_indices(&typed).any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric));
+        // One letter is in every address.
+        let inside =
+            || typed.chars().count() > 1 && address.split('@').next().is_some_and(|user| user.contains(&typed));
+        match () {
+            () if address.starts_with(&typed) => Some(0),
+            () if name.starts_with(&typed) => Some(1),
+            () if in_word(&name) || in_word(&address) => Some(2),
+            () if inside() => Some(3),
+            () => None,
         }
-    }
-    first.into_iter().chain(then).take(most).collect()
+    };
+    let mut found: Vec<_> = people.iter().filter_map(|person| Some((rank(person)?, person))).collect();
+    // Those of a same rank stay in their order.
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, person)| person).take(most).collect()
 }
 
 #[cfg(test)]
@@ -275,7 +287,8 @@ mod tests {
             accounts.send(None, 1, draft.clone()).unwrap();
         }
         let people = accounts.people();
-        assert!(people.iter().all(|person| person.address != "moi@boite.example"));
+        let own = |person: &Person| ["moi@boite.example", "contact@mon-atelier.example"].contains(&&*person.address);
+        assert_eq!(people.iter().position(own), Some(people.len() - 2));
         let find = |typed: &str| suggest(&people, typed, 3).into_iter().map(|one| &*one.address).collect::<Vec<_>>();
         assert_eq!(find("zoe")[0], "zoe@nord.example");
         assert_eq!(find("MARTIN Z").len(), 0);
@@ -283,9 +296,28 @@ mod tests {
         assert!(find("lea").len() > 1);
         assert!(is_unread("no-reply@shop.example") && is_unread("ne_pas_repondre@shop.example"));
         assert!(!is_unread("reply@shop.example"));
-        // Not in the middle of a word, and nothing typed suggests no one.
+        // Not in the middle of a name, and nothing typed suggests no one.
         assert!(!find("artin").contains(&"zoe@nord.example"));
         assert!(find(" ").is_empty());
+    }
+
+    #[test]
+    fn the_start_of_an_address_comes_before_a_name() {
+        let person = |name: &str, address: &str| Person { name: name.into(), address: address.into() };
+        let people = [
+            person("Service Paulo", "x1@shop.example"),
+            person("Paul Durand", "pdurand@sud.example"),
+            person("Jean", "jean.paul@sud.example"),
+            person("", "contactpaul@nord.example"),
+            person("Zoé", "paulette@nord.example"),
+        ];
+        let find = |typed: &str| suggest(&people, typed, 9).into_iter().map(|one| &*one.address).collect::<Vec<_>>();
+        let all = ["paulette@nord.example", "pdurand@sud.example", "x1@shop.example", "jean.paul@sud.example"];
+        assert_eq!(find("paul")[..4], all);
+        assert_eq!((find("paul").len(), find("PDUR")), (5, vec!["pdurand@sud.example"]));
+        assert_eq!(find("pdurand@su"), ["pdurand@sud.example"]);
+        // A name is wanted from its start, and so is what comes after the « @ ».
+        assert_eq!((find("urand"), find("hop").len()), (vec!["pdurand@sud.example"], 0));
     }
 
     #[test]

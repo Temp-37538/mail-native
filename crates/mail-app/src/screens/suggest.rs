@@ -16,7 +16,7 @@ use zgx::{
     reactive::Signal,
 };
 
-const MOST: usize = 5;
+const MOST: usize = 8;
 /// The address keeps its place beside the longest name.
 const LONGEST_NAME: f32 = 180.;
 
