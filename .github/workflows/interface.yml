@@ -99,7 +99,7 @@ jobs:
           Save-Screen 20-mail-html
           Get-Content $env:MAIL_MESURE
           if ((Get-Item $visits).Length -ne 0) { Get-Content $visits; Write-Error "Le mail a appele son expediteur"; exit 1 }
-          Click-At $app 925 306 5
+          Click-At $app 925 325 5
           Save-Screen 21-images-affichees
           if ((Get-Item $visits).Length -eq 0) { Get-Content $env:MAIL_MESURE; Write-Error "Les images n'ont pas ete demandees"; exit 1 }
           Measure-Wheel "mail mis en page" 760 560 1
@@ -110,7 +110,7 @@ jobs:
           # L'image verte du haut est partie : la souris atteint la page.
           $color = Get-Color 800 420
           if ($color.G - $color.R -gt 50) { Write-Error "La molette ne fait pas defiler le mail"; exit 1 }
-          Click-At $app 737 225 2
+          Click-At $app 737 245 2
           # Sans carte graphique, elle peut tarder.
           foreach ($i in 1..20) { if ((Get-Color 512 420).R -gt 60) { break }; Start-Sleep -Seconds 1 }
           "Image jointe : $i s"

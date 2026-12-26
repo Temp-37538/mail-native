@@ -3,7 +3,7 @@
 //! the window takes them from here, once the person said so.
 use mail_data::{Draft, Error, MailId, Request};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{fs, io::ErrorKind, path::PathBuf};
 
 pub const FILE: &str = "envois-agents.json";
 /// How many may wait for the person: past this, an agent has lost its way.
@@ -45,9 +45,21 @@ pub struct Requests {
 }
 
 impl Requests {
-    pub fn open(file: PathBuf, account: u32) -> Self {
-        let all = fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        Self { file, all, account }
+    pub fn open(file: PathBuf, account: u32) -> Result<Self, Error> {
+        let mut requests = Self { file, all: Vec::new(), account };
+        requests.read_again()?;
+        Ok(requests)
+    }
+
+    /// Takes what another program may have written since.
+    pub fn read_again(&mut self) -> Result<(), Error> {
+        self.all = match fs::read(&self.file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            // Held for a moment: taken as empty, the next save would erase it.
+            Err(error) => return Err(error.into()),
+        };
+        Ok(())
     }
 
     pub fn all(&self) -> &[One] {
@@ -128,11 +140,11 @@ mod tests {
     fn a_mail_is_answered_once_and_its_text_forgotten() {
         let file = std::env::temp_dir().join(format!("mail-envois-{}.json", std::process::id()));
         let draft = || Draft { to: "a@b.example".into(), body: "Voici".into(), ..Draft::default() };
-        let mut requests = Requests::open(file.clone(), 1);
+        let mut requests = Requests::open(file.clone(), 1).unwrap();
         let ids = [(); 2].map(|()| requests.add(draft(), Timestamp::UNIX_EPOCH).unwrap());
         assert_ne!(ids[0], ids[1]);
 
-        let mut requests = Requests::open(file.clone(), 1);
+        let mut requests = Requests::open(file.clone(), 1).unwrap();
         assert_eq!((requests.waiting().len(), requests.waiting()[0].draft.clone()), (2, draft()));
         requests.mark(&ids[0], State::Attente, State::Refuse).unwrap();
         assert!(requests.mark(&ids[0], State::Attente, State::Accepte).is_err(), "refusé, il ne part plus");

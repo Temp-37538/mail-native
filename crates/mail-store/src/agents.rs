@@ -479,14 +479,16 @@ pub(crate) fn call(homes: &Homes, receptions: &mut Receptions, name: &str, argum
     }
     if name == "send_list" {
         let told = accounts.iter().map(|(home, account)| {
-            let requests = Requests::open(home.data.join(requests::FILE), home.number);
+            let requests =
+                Requests::open(home.data.join(requests::FILE), home.number).map_err(|error| error.to_string())?;
             let told = requests.all().iter().map(|one| {
                 let date = Timestamp::from_second(one.date).unwrap_or_default().to_string();
                 json!({"id": one.id, "to": one.to, "subject": one.subject, "date": date, "state": one.state})
             });
-            json!({"account": account.address, "sends": told.collect::<Vec<_>>()})
+            Ok(json!({"account": account.address, "sends": told.collect::<Vec<_>>()}))
         });
-        return Ok(result(vec![json!({"accounts": told.collect::<Vec<_>>()}).to_string()], false));
+        let told = told.collect::<Result<Vec<_>, String>>()?;
+        return Ok(result(vec![json!({"accounts": told}).to_string()], false));
     }
     let [(home, account)] = &accounts[..] else {
         return Err(several(&accounts));

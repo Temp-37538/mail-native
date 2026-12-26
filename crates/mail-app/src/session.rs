@@ -4,6 +4,7 @@ use crate::{
     erase,
     layout::Layout,
     preferences::Preferences,
+    tasks::Tasks,
 };
 use mail_data::{Accounts, Error, Mailbox, Service};
 use mail_store::{Account, Home, Homes, Store, commands};
@@ -21,7 +22,6 @@ use zgx::{
     background::BackgroundPool,
     reactive::{Runtime, Signal},
 };
-use zgx_desktop::TaskSpawner;
 
 /// What the window shows.
 #[derive(Clone)]
@@ -56,7 +56,7 @@ pub struct Shared {
     /// The mails, while an account is being connected too.
     mails: RefCell<Option<App>>,
     runtime: Runtime,
-    pub tasks: TaskSpawner,
+    pub tasks: Tasks,
     worker: BackgroundPool,
     pub stage: Signal<Stage>,
     pub busy: Signal<bool>,
@@ -83,12 +83,7 @@ impl Deref for Session {
 
 impl Session {
     /// Goes on with the accounts of the last time, if there are any.
-    pub fn new(
-        homes: Homes,
-        preferences: Rc<Preferences>,
-        runtime: &Runtime,
-        tasks: &TaskSpawner,
-    ) -> Result<Self, String> {
+    pub fn new(homes: Homes, preferences: Rc<Preferences>, runtime: &Runtime, tasks: &Tasks) -> Result<Self, String> {
         let r = runtime;
         let session = Self(Rc::new(Shared {
             runtime: r.clone(),

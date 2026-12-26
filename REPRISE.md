@@ -41,7 +41,7 @@
 
 ## Sécurité
 
-- 25 décembre 2026 : destinataires, mails démesurés et téléchargements des agents revus. À essayer par le propriétaire. Voir `crates/mail-app/README.md`.
+- 25 décembre 2026 : destinataires, mails démesurés et téléchargements des agents revus, puis liens, brouillons, envoi, pièces jointes et retrait d'un compte. À essayer par le propriétaire. Voir `crates/mail-app/README.md`.
 
 ## Le code
 

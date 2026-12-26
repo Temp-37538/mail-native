@@ -284,6 +284,8 @@ pub trait Mailbox: Send + Sync {
     fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error>;
     /// The latest first.
     fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error>;
+    /// Those its sent mails went to, once for each mail.
+    fn written_to(&self) -> Result<Vec<Person>, Error>;
     fn read(&self, id: &str) -> Result<Message, Error>;
     /// What is in the attachment at this place of the list of `read`.
     fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error>;
