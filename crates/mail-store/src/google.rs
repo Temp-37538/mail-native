@@ -4,11 +4,12 @@
 use crate::{
     Home,
     account::NAME,
-    tools::{self, command_line, quoted},
+    tools::{self, Answer, command_line, quoted},
 };
 use mail_data::Error;
 use serde::{Deserialize, Serialize};
-use std::{env, fs, path::PathBuf};
+use serde_json::Value;
+use std::{collections::BTreeMap, env, fs, path::PathBuf, time::Duration};
 
 /// The label that stands for the archives. Gmail has none: archiving there
 /// takes a mail out of the inbox, and this program would lose sight of it.
@@ -16,6 +17,11 @@ const ARCHIVE: &str = "Archive";
 const SERVERS: &str = "imap.server = \"imaps://imap.gmail.com:993\"\nsmtp.server = \"smtps://smtp.gmail.com:465\"\n";
 /// How long an app password is. Google shows it in four groups.
 const LENGTH: usize = 16;
+/// What tells whether a folder changed: a mail that comes moves the second, one
+/// that leaves the first, and any other change the last.
+const MARKS: [&str; 4] = ["MESSAGES", "UIDNEXT", "UIDVALIDITY", "HIGHESTMODSEQ"];
+/// The longest their question may take. Past it, the exchange goes on without.
+const ANSWER: Duration = Duration::from_secs(10);
 
 /// For tests: the folder of a Gmail of this computer (`outils/faux-google`).
 fn fake() -> Option<PathBuf> {
@@ -155,6 +161,61 @@ pub fn relocate(home: &Home, address: &str, from: &str, to: &str, uids: &[String
     }
 }
 
+/// What Gmail says of each folder, in one question: the same twice, nothing
+/// changed there between. Nothing when the answer is late or not clear.
+pub fn marks(home: &Home, address: &str) -> Option<BTreeMap<String, String>> {
+    let config = home.data.join("serveur.toml");
+    fs::write(&config, format!("[accounts.{NAME}]\ndefault = true\n{}", servers(home, address).ok()?)).ok()?;
+    let question = format!("a LIST \"\" \"*\" RETURN (STATUS ({}))", MARKS.join(" "));
+    let mut command = tools::command(&home.tools.himalaya, &config, &["imap", "raw", "--json"]);
+    command.args(["--", &question]);
+    let output = tools::output_within(command, ANSWER);
+    let _ = fs::remove_file(config);
+    let printed = output.as_ref().ok().filter(|output| output.status.success());
+    let marks = printed.and_then(|output| marks_in(&String::from_utf8_lossy(&output.stdout)));
+    if marks.is_none() {
+        home.log("veille", &output.map_or_else(|error| error.to_string(), |output| Answer::new(&output).reason()));
+    }
+    marks
+}
+
+/// The marks of the folders, by their names as IMAP writes them. Nothing unless
+/// each folder that holds mails has all of its own.
+fn marks_in(printed: &str) -> Option<BTreeMap<String, String>> {
+    let (mut folders, mut marks) = (Vec::new(), BTreeMap::new());
+    let bare = |name: &str| name.trim_matches('"').to_owned();
+    for line in printed.lines() {
+        let line: Value = serde_json::from_str(line).ok()?;
+        if line["completions"].is_array() {
+            continue;
+        }
+        let text = line["text"].as_str();
+        match line["kind"].as_str()? {
+            "LIST" => {
+                let (attributes, name) = text?.split_once(") ")?;
+                let (_, name) = name.split_once(' ')?;
+                if !attributes.to_lowercase().contains("\\noselect") {
+                    folders.push(bare(name));
+                }
+            }
+            "STATUS" => {
+                let (name, values) = text?.trim_end().strip_suffix(')')?.rsplit_once(" (")?;
+                let words: Vec<&str> = values.split(' ').collect();
+                let (pairs, _) = words.as_chunks::<2>();
+                let value = |mark: &str| pairs.iter().find(|pair| pair[0] == mark)?[1].parse().ok();
+                // At zero, the server does not count the changes.
+                if MARKS.iter().any(|mark| value(mark).is_none()) || value("HIGHESTMODSEQ") == Some(0u64) {
+                    return None;
+                }
+                marks.insert(bare(name), values.to_owned());
+            }
+            _ => {}
+        }
+    }
+    let all = !folders.is_empty() && folders.iter().all(|name| marks.contains_key(name));
+    all.then_some(marks)
+}
+
 /// Whether Google said no to the password, rather than being out of reach or
 /// asked too much, which passes.
 pub fn is_refused(reason: &str) -> bool {
@@ -191,6 +252,27 @@ mod tests {
         for typed in ["", "abcd efgh ijkl", "MonMotDePasse123", "abcd efgh ijkl mno1", "motdepassebeaucouptroplong"] {
             assert!(matches!(app_password(typed), Err(Error::Refused(_))), "{typed}");
         }
+    }
+
+    #[test]
+    fn the_marks_are_taken_when_each_folder_has_all_of_them() {
+        let printed = |lines: &[(&str, &str)]| {
+            let lines = lines.iter().map(|(kind, text)| serde_json::json!({ "kind": kind, "text": text }).to_string());
+            let end = r#"{"completions":[{"tag":"a","status":"OK"}]}"#.to_owned();
+            marks_in(&lines.chain([end]).collect::<Vec<_>>().join("\n"))
+        };
+        let gmail = ("LIST", r#"(\HasChildren \Noselect) "/" "[Gmail]""#);
+        let label = ("LIST", r#"(\HasNoChildren) "/" "Reçus (2026)""#);
+        let status = |values: &str| format!(r#""Reçus (2026)" ({values})"#);
+        let whole = "MESSAGES 7 UIDNEXT 8 UIDVALIDITY 1 HIGHESTMODSEQ 11";
+        let marks = printed(&[gmail, label, ("STATUS", &status(whole))]).unwrap();
+        assert_eq!(marks, BTreeMap::from([("Reçus (2026)".to_owned(), whole.to_owned())]));
+        for values in ["MESSAGES 7 UIDNEXT 8 UIDVALIDITY 1", &whole.replace("11", "0"), &whole.replace("7", "x"), ""] {
+            assert_eq!(printed(&[gmail, label, ("STATUS", &status(values))]), None, "{values}");
+        }
+        assert_eq!(printed(&[gmail, label]), None);
+        assert_eq!(printed(&[]), None);
+        assert_eq!(marks_in("undecoded"), None);
     }
 
     #[test]

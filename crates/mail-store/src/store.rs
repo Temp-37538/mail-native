@@ -33,7 +33,7 @@ use mail_data::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     sync::{
         Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard,
@@ -58,6 +58,9 @@ const RESULTS: usize = 2_000;
 const INCOMPLETE: i32 = 4;
 /// The longest an agent keeps a mailbox from the window.
 const AGENT: Duration = Duration::from_secs(10);
+
+/// The longest Gmail is believed when it says that nothing changed.
+const BELIEVED: Duration = Duration::from_secs(60 * 60);
 
 /// A mail as the store has it.
 struct Mail {
@@ -118,6 +121,23 @@ struct State {
     moves: Moves,
 }
 
+/// What Gmail said of its folders just before an exchange that brought all.
+struct Watch {
+    marks: BTreeMap<String, String>,
+    /// How the exchange was asked: another period or access brings other mails.
+    account: Account,
+    days: u32,
+    at: Instant,
+}
+
+impl Watch {
+    /// Whether there is nothing to bring since `before`.
+    fn is_as(&self, before: &Self) -> bool {
+        let same = (&self.marks, &self.account, self.days) == (&before.marks, &before.account, before.days);
+        same && before.at.elapsed() < BELIEVED
+    }
+}
+
 pub struct Store {
     home: Home,
     account: RwLock<Account>,
@@ -128,6 +148,8 @@ pub struct Store {
     /// One exchange at a time. Holds what the last one could not believe,
     /// see [`Store::receive`].
     exchange: Mutex<Vec<Value>>,
+    /// See [`Store::watch`]. Not kept: the first exchange of a start is whole.
+    watched: Mutex<Option<Watch>>,
     /// What the agents ask for, as written in the configuration they use.
     recent: AtomicU32,
     /// Tells agents that this program has the mailbox, see [`crate::asks`].
@@ -472,6 +494,7 @@ impl Store {
             state: Mutex::new(state),
             previews,
             exchange: Mutex::new(Vec::new()),
+            watched: Mutex::new(None),
             recent,
             lock: Mutex::new(held),
         })
@@ -810,6 +833,25 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// Asks Gmail for the marks of its folders, before an exchange that they may
+    /// spare. Nothing when it has to be whole anyway: a change waits here.
+    fn watch(&self, days: u32) -> Result<Option<Watch>, Error> {
+        let account = self.account().clone();
+        if !account.is_gmail() {
+            return Ok(None);
+        }
+        {
+            let state = self.state()?;
+            let is_calm = state.stamp.as_ref().is_some_and(|stamp| stamp.queue.is_empty());
+            if !is_calm || !state.moves.all().is_empty() || !state.drafts.leaving().is_empty() {
+                return Ok(None);
+            }
+        }
+        let at = Instant::now();
+        let marks = google::marks(&self.home, &account.address);
+        Ok(marks.map(|marks| Watch { marks, account, days, at }))
     }
 
     /// Neverest keeps the mails here when the server suddenly shows a folder
@@ -1174,7 +1216,15 @@ impl Mailbox for Store {
             true => reached.next(period, Timestamp::now()),
             false => (Look::Recent, u32::MAX),
         };
+        let before = lock(&self.watched).take();
+        let watch = match whole && asked.0 == Look::Recent && doubts.is_empty() {
+            true => self.watch(asked.1)?,
+            false => None,
+        };
+        // The marks of the last exchange stay, with their age.
+        let unchanged = before.filter(|before| watch.as_ref().is_some_and(|now| now.is_as(before)));
         let mut answer = match whole {
+            true if unchanged.is_some() => Answer::nothing_new(),
             true => self.receive(&mut doubts, asked, &mut reached)?,
             false => self.sync(&["--intents-only"])?,
         };
@@ -1231,6 +1281,9 @@ impl Mailbox for Store {
             let (period, now) = (self.period(), Timestamp::now());
             exchange.goes_on = matches!(answer.code, 0 | 3) && reached.may_go_on(period, now);
             exchange.since = reached.since(now).filter(|_| reached.is_behind(period)).map(Timestamp::as_second);
+            if answer.code == 0 && doubts.is_empty() && exchange.held == 0 {
+                *lock(&self.watched) = unchanged.or(watch);
+            }
         }
         Ok(exchange)
     }

@@ -7,7 +7,7 @@
 //! servers other than those the address is known for. `MAIL_GOOGLE`, the folder
 //! of `outils/faux-google`, stands for the last two, and so does
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
-use mail_data::{Accounts, Change, Draft, Error, Mailbox, Place, Query, Role, Summary};
+use mail_data::{Accounts, Change, Draft, Error, Exchange, Folder, Mailbox, Place, Query, Role, Summary};
 use mail_store::{
     Account, Home, Homes, Period, Right, Rights, Store, Tools,
     asks::{self, Ask, Named, Sorting, Written},
@@ -369,6 +369,118 @@ fn gmail_labels_are_folders_of_their_own() {
     assert!(ask("create"));
     assert!(!ask("delete"));
     assert_eq!(own(), first);
+}
+
+/// Neverest is not called when Gmail says that nothing changed, and all that is
+/// changed elsewhere is seen at the next exchange.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_is_read_again_only_when_it_changed() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let (here, there) = (open("veille"), open("veille-ailleurs"));
+    let config = here.home.data.join("neverest.toml");
+    let whole = fs::read_to_string(&config).unwrap();
+    // Whether an exchange goes well without Neverest.
+    let is_spared = || {
+        fs::write(&config, "rien").unwrap();
+        let exchange = here.store.exchange(true);
+        fs::write(&config, &whole).unwrap();
+        exchange.is_ok_and(|exchange| exchange == Exchange::default())
+    };
+    let shown = |trial: &Trial| {
+        let folders = trial.store.folders(&Default::default()).unwrap().into_iter();
+        let mut shown: Vec<_> = folders
+            .map(|Folder { role, total, unread }| {
+                let mails = trial.list(Place::Folder(role), "").into_iter();
+                let mails = mails.map(|mail| (mail.subject.clone(), mail.date, mail.seen, mail.starred, mail.attached));
+                let mut mails: Vec<_> = mails.collect();
+                mails.sort_unstable();
+                (format!("{role:?}"), total, unread, mails)
+            })
+            .collect();
+        shown.sort_unstable();
+        shown
+    };
+    // One exchange is enough, and it shows what a new reception does.
+    let check = |what: &str| {
+        here.store.exchange(true).unwrap();
+        let new = open_in(Home { number: 9, ..home("veille-neuve") });
+        new.store.exchange(true).unwrap();
+        assert_eq!(shown(&here), shown(&new), "{what}");
+        here.store.exchange(true).unwrap();
+        assert!(is_spared(), "{what} : rien d'autre n'a changé");
+    };
+    assert!(!is_spared(), "la première réception est entière");
+    check("première réception");
+
+    let subject = "Veille";
+    let me = var("MAIL_ESSAI_ADRESSE").unwrap();
+    there.store.exchange(true).unwrap();
+    there.send(Draft { to: me.clone(), subject: subject.into(), body: "x".into(), answers: None });
+    check("nouveau mail");
+    let mail = here.find(Role::Inbox, subject).expect("reçu");
+    assert!(here.store.read(&mail.id.local).unwrap().body.starts_with('x'));
+
+    let change = |from: Role, change: Change| {
+        let mail = there.wait_for(from, subject);
+        there.store.change(&mail.id.local, change).unwrap();
+        there.store.exchange(true).unwrap();
+    };
+    change(Role::Inbox, Change::Seen(true));
+    check("lu ailleurs");
+    change(Role::Inbox, Change::Starred(true));
+    check("suivi ailleurs");
+    change(Role::Inbox, Change::Move(Role::Archive));
+    check("archivé ailleurs");
+    assert!(here.find(Role::Archive, subject).is_some_and(|mail| mail.seen && mail.starred));
+    change(Role::Archive, Change::Move(Role::Inbox));
+    // A folder just emptied is believed the second time, see `Store::receive`.
+    here.store.exchange(true).unwrap();
+    check("remis ailleurs");
+
+    // What Neverest never does, asked of Gmail directly.
+    let network = fs::read_to_string(PathBuf::from(var("MAIL_GOOGLE").unwrap()).join("reseau.toml")).unwrap();
+    let imap: String =
+        network.lines().filter(|line| line.starts_with("imap.")).map(|line| format!("{line}\n")).collect();
+    let direct = here.home.data.join("essai.toml");
+    let key = GMAIL.replace(' ', "");
+    let text = format!(
+        "[accounts.a]\ndefault = true\n{imap}imap.sasl.plain.username = \"{me}\"\n\
+         imap.sasl.plain.password.raw = \"{key}\"\n"
+    );
+    fs::write(&direct, text).unwrap();
+    let ask = |commands: &str| {
+        let mut himalaya = Command::new(&here.home.tools.himalaya);
+        let told = himalaya.args(["imap", "raw", "--json", "-c"]).arg(&direct).args(["--", commands]).output().unwrap();
+        assert!(told.status.success(), "{commands}");
+        String::from_utf8(told.stdout).unwrap()
+    };
+    let found = ask(&format!(r#"a SELECT INBOX\r\nb UID SEARCH HEADER Subject "{subject}""#));
+    let found = found.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).find(|l| l["kind"] == "SEARCH");
+    let uid = found.unwrap()["text"].as_str().unwrap().trim().to_owned();
+    ask(&format!(r"a SELECT INBOX\r\nb UID STORE {uid} +FLAGS (\Deleted)\r\nc UID EXPUNGE {uid}"));
+    check("effacé ailleurs");
+    assert!(here.find(Role::Inbox, subject).is_none());
+    ask("a CREATE Voyages");
+    check("libellé créé ailleurs");
+    ask("a DELETE Voyages");
+    check("libellé effacé ailleurs");
+
+    // Changed here: Neverest has to tell Gmail.
+    let mail = here.find(Role::Inbox, "Clés du local").expect("là");
+    for seen in [!mail.seen, mail.seen] {
+        here.store.change(&mail.id.local, Change::Seen(seen)).unwrap();
+        assert!(!is_spared(), "un changement attend");
+        check("lu ici");
+    }
+    // Another period brings other mails, and the marks do not say it.
+    for days in [30, 90] {
+        Period::ALL.into_iter().find(|one| one.limit() == Some(days)).unwrap().keep(&here.home.data).unwrap();
+        here.store.exchange(true).unwrap();
+        here.store.exchange(true).unwrap();
+        assert!(is_spared());
+    }
+    check("période changée");
 }
 
 /// The folders of Gmail change names with its language: « Tous les messages »
