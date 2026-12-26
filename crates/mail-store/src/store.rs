@@ -4,6 +4,7 @@ use crate::{
     account::{Account, NAME},
     agents, asks, body_text,
     drafts::{self, Drafts, Entry, is_draft},
+    ear::Ear,
     flags, google,
     moves::{self, Move, Moves},
     parts::{self, Parts},
@@ -177,8 +178,11 @@ pub struct Store {
     account: RwLock<Account>,
     /// The person is giving the access again: nothing is exchanged meanwhile.
     renewing: AtomicBool,
-    /// An agent waits for the new mails.
-    wanted: AtomicBool,
+    /// An agent waits for the new mails, or the server has some.
+    wanted: Arc<AtomicBool>,
+    /// Whether to have the server tell of the new mails, see [`Store::listen`].
+    listens: AtomicBool,
+    ear: Mutex<Option<Ear>>,
     state: Mutex<State>,
     /// Apart, to be read while the state is busy.
     requests: Mutex<Requests>,
@@ -644,7 +648,9 @@ impl Store {
             home,
             account: RwLock::new(account),
             renewing: AtomicBool::new(false),
-            wanted: AtomicBool::new(false),
+            wanted: Arc::default(),
+            listens: AtomicBool::new(false),
+            ear: Mutex::new(None),
             state: Mutex::new(state),
             requests: Mutex::new(requests),
             previews,
@@ -677,6 +683,31 @@ impl Store {
     /// Has the window receive the new mails now, see [`Mailbox::is_wanted`].
     pub(crate) fn want(&self) {
         self.wanted.store(true, Ordering::Relaxed);
+    }
+
+    /// Has the server tell of the new mails as they come, from the next whole
+    /// exchange that goes well. For the window: an agent does not stay.
+    pub fn listen(&self) {
+        self.listens.store(true, Ordering::Relaxed);
+    }
+
+    /// Starts to listen, unless it does. Without it, the window asks each
+    /// minute.
+    fn keep_listening(&self) {
+        if !self.listens.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut ear = lock(&self.ear);
+        if ear.as_mut().is_some_and(Ear::is_alive) {
+            return;
+        }
+        *ear = Ear::start(&self.home, self.wanted.clone())
+            .inspect_err(|error| self.home.log("ecoute", &error.to_string()))
+            .ok();
+    }
+
+    fn stop_listening(&self) {
+        *lock(&self.ear) = None;
     }
 
     /// Puts what an agent wrote among the drafts.
@@ -716,6 +747,8 @@ impl Store {
     pub fn renew(&self, connect: impl FnOnce(&Home) -> Result<Account, Error>) -> Result<(), Error> {
         self.renewing.store(true, Ordering::Relaxed);
         let _alone = lock(&self.exchange);
+        // The next exchange listens again, with the new access.
+        self.stop_listening();
         let outcome = connect(&self.home).and_then(|account| {
             account.write_configs(&self.home)?;
             *self.account.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = account;
@@ -732,6 +765,7 @@ impl Store {
     /// Takes the account off this computer. See [`Account::forget`].
     pub fn forget(&self) -> Result<(), Error> {
         let _alone = lock(&self.exchange);
+        self.stop_listening();
         let mut state = lock(&self.state);
         self.removed.store(true, Ordering::Relaxed);
         // Its files are open until then.
@@ -1733,6 +1767,10 @@ impl Mailbox for Store {
         self.wanted.swap(false, Ordering::Relaxed)
     }
 
+    fn is_listening(&self) -> bool {
+        lock(&self.ear).as_ref().is_some_and(Ear::is_open)
+    }
+
     fn exchange(&self, whole: bool) -> Result<Exchange, Error> {
         let began = Utc::now();
         let outcome = self.exchange_since(began, whole);
@@ -1814,7 +1852,11 @@ impl Store {
                 reached.keep(&self.home)?;
             }
             return match self.account().failure(&self.home, &reason) {
-                Error::SignIn => Err(Error::SignIn),
+                Error::SignIn => {
+                    // It would be refused as well, again and again.
+                    self.stop_listening();
+                    Err(Error::SignIn)
+                }
                 // What was sent or refused is worth more than the failure.
                 _ if answer.code == INCOMPLETE && (exchange.sent > 0 || !exchange.refused.is_empty()) => Ok(exchange),
                 _ if answer.code == INCOMPLETE => Err(Error::Offline),
@@ -1837,6 +1879,7 @@ impl Store {
             if answer.code == 0 && doubts.is_empty() && exchange.held == 0 {
                 *lock(&self.watched) = unchanged.or(watch);
             }
+            self.keep_listening();
         }
         Ok(exchange)
     }
@@ -1857,7 +1900,14 @@ mod tests {
     #[test]
     fn a_folder_read_by_pages_has_all_its_mails_in_order() {
         let none = PathBuf::new;
-        let tools = Tools { neverest: none(), himalaya: none(), ortie: none(), microsoft: none(), vault: Vec::new() };
+        let tools = Tools {
+            neverest: none(),
+            himalaya: none(),
+            ortie: none(),
+            carillon: none(),
+            microsoft: none(),
+            vault: Vec::new(),
+        };
         let data = std::env::temp_dir().join(format!("mail-pages-{}", std::process::id()));
         let home = Home { data, tools, number: 1 };
         fs::create_dir_all(&home.data).unwrap();
@@ -1980,8 +2030,14 @@ mod tests {
         fn new(name: &str) -> Self {
             let data = std::env::temp_dir().join(format!("mail-relecture-{name}-{}", std::process::id()));
             let none = PathBuf::new;
-            let tools =
-                Tools { neverest: none(), himalaya: none(), ortie: none(), microsoft: none(), vault: Vec::new() };
+            let tools = Tools {
+                neverest: none(),
+                himalaya: none(),
+                ortie: none(),
+                carillon: none(),
+                microsoft: none(),
+                vault: Vec::new(),
+            };
             let home = Home { data: data.clone(), tools, number: 1 };
             fs::create_dir_all(&data).unwrap();
             let store = PimdirStore::open(home.store()).unwrap().for_account(NAME).for_source("a").unwrap();

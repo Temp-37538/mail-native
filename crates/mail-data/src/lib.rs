@@ -330,9 +330,14 @@ pub trait Mailbox: Send + Sync {
     fn answer(&self, _request: &Request, _send: bool) -> Result<(), Error> {
         Err(Error::Missing)
     }
-    /// Whether an agent asked for the new mails since the last time this was
-    /// asked. Answers at once.
+    /// Whether an agent asked for the new mails, or the server told of some,
+    /// since the last time this was asked. Answers at once.
     fn is_wanted(&self) -> bool {
+        false
+    }
+    /// Whether the server tells of the new mails as they come: they need not be
+    /// asked for as often.
+    fn is_listening(&self) -> bool {
         false
     }
     /// Sends what waits, and with `whole` brings the rest up to date. Long:

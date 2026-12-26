@@ -41,6 +41,10 @@ programme ortie v3.1.0 \
   2ea194ef3d83b992bca31171c1b7700c36dbaec90e9a9bd8c2cb84f3c8b83c60 \
   38ad31f1a349413669d25419d55f5ff2a78a180471be090d2e2b10846cc9b65d \
   19a9986beb0800ddd72034fcef1601ee02440203aca4fb444f3eecd04e23ce30
+programme carillon v1.0.0 \
+  9878f4f58f0f1a300a9eb2845bc8d4e85e5bb4b1f0abc842ca7083165de0d59f \
+  ce55a7c4b74e52b4ebdc71f8c99d8bd84a9e3931d5524cae3e1cc259dc52e06b \
+  7de53e8a5165ccbacea541484cc25b7de493914a09333c295e690f242249f285
 
 # Les applications de Pimalaya chez Google et Microsoft, publiées dans la
 # documentation d'Ortie.

@@ -43,6 +43,11 @@ const next = new Map(); // dossier -> prochain uid
 const lists = new Map(); // dossier -> ses mails dans l'ordre, et la place de chacun
 let changes = 1;
 const highest = new Map(); // dossier -> son dernier changement (HIGHESTMODSEQ)
+const ears = new Set(); // ceux qui attendent (IDLE) : { dossier, dire }
+/// Prévient ceux qui attendent dans un dossier, une fois le mail rangé.
+const ring = (names) => {
+  for (const ear of ears) if (names.has(ear.name)) setImmediate(() => ears.has(ear) && ear.tell());
+};
 
 /// Les dossiers où un mail se voit.
 const places = ({ labels, flags }) => {
@@ -54,7 +59,9 @@ const places = ({ labels, flags }) => {
 const settle = (mail) => {
   const now = new Set(places(mail));
   changes++;
-  for (const name of [...mail.uids.keys(), ...now]) highest.set(name, changes);
+  const touched = new Set([...mail.uids.keys(), ...now]);
+  for (const name of touched) highest.set(name, changes);
+  ring(touched);
   for (const name of mail.uids.keys()) if (!now.has(name)) (mail.uids.delete(name), lists.delete(name));
   for (const name of now) {
     if (mail.uids.has(name)) continue;
@@ -97,6 +104,7 @@ const erase = (mail, from) => {
     mail.labels.clear();
     changes++;
     for (const name of mail.uids.keys()) (lists.delete(name), highest.set(name, changes));
+    ring(new Set(mail.uids.keys()));
     return mail.uids.clear();
   }
   // Rien n'enlève un mail des envoyés ni de « Tous les messages ».
@@ -170,7 +178,8 @@ const CAPABILITY =
 const quoted = (name) => `"${name.replace(/["\\]/g, "\\$&")}"`;
 
 const imap = (socket) => {
-  let [entered, selected, waiting] = [false, undefined, undefined];
+  let [entered, selected, waiting, ear] = [false, undefined, undefined, undefined];
+  socket.on("close", () => ears.delete(ear));
   const say = (text) => socket.write(`${text}\r\n`);
   const listed = () => ordered(selected).all;
   const among = (set) => {
@@ -290,6 +299,10 @@ const imap = (socket) => {
     const name = String(rest[0] ?? "").replace(/^inbox$/i, "INBOX");
     switch (verb) {
       case "ENABLE": return say("* ENABLED"), say(`${tag} OK Success`);
+      case "IDLE":
+        if (!selected) return say(`${tag} BAD IDLE not allowed now.`);
+        ear = { tag, name: selected, tell: () => say(`* ${listed().length} EXISTS`) };
+        return ears.add(ear), say("+ idling");
       case "LIST": {
         const shape = new RegExp(`^${String(rest[1]).replace(/[.[\]\\+?^$()|]/g, "\\$&").replace(/[*%]/g, ".*")}$`);
         say('* LIST (\\HasChildren \\Noselect) "/" "[Gmail]"');
@@ -361,6 +374,12 @@ const imap = (socket) => {
       const tag = waiting;
       waiting = undefined;
       return enter(tag, ...plain(parts[0]));
+    }
+    if (ear) {
+      const { tag } = ear;
+      ears.delete(ear);
+      ear = undefined;
+      return say(/^done$/i.test(parts[0]) ? `${tag} OK IDLE terminated (Success)` : `${tag} BAD Expected DONE`);
     }
     const [tag, verb = "", ...rest] = words(parts);
     const secret = /^(login|authenticate)$/i.test(verb);

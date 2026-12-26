@@ -48,7 +48,10 @@ const READ_AFTER: Duration = Duration::from_millis(600);
 const TELL_AFTER: Duration = Duration::from_millis(1500);
 /// How often new mails are asked for.
 const ASK_EVERY: Duration = Duration::from_secs(60);
-/// How often agents that ask for them too are looked for.
+/// The same while the server tells of those of the inbox: for the other
+/// folders, and in case the server forgets.
+const ASK_LISTENING: Duration = Duration::from_secs(5 * 60);
+/// How often agents that ask for them too, and the server, are heard.
 const HEAR_EVERY: Duration = Duration::from_secs(1);
 /// An exchange that is long, over many mails, is not done again before this many
 /// times what it took, nor so late that agents would think the window closed.
@@ -172,6 +175,8 @@ pub struct Line {
     pub since: Signal<Option<i64>>,
     /// When new mails are next asked for.
     rests: Cell<Option<Instant>>,
+    /// When they were last asked for.
+    asked: Cell<Option<Instant>>,
 }
 
 /// The first letter of each address, else the next one no other has.
@@ -356,6 +361,7 @@ impl App {
                 goes_on: Cell::new(false),
                 since: r.signal(None),
                 rests: Cell::new(None),
+                asked: Cell::new(None),
             }))
         };
         let lines: std::io::Result<Vec<_>> = owners.into_iter().zip(marks).map(line).collect();
@@ -500,7 +506,7 @@ impl App {
         self.tasks.spawn(async move {
             while !app.closed.get() {
                 for line in &app.lines {
-                    if line.rests.get().is_none_or(|end| end <= Instant::now()) {
+                    if line.rests.get().is_none_or(|end| end <= Instant::now()) && app.is_due(line) {
                         app.exchange_of(line, true);
                     }
                 }
@@ -521,6 +527,18 @@ impl App {
         });
     }
 
+    /// Whether new mails are to be asked for, though the server told of none.
+    fn is_due(&self, line: &Line) -> bool {
+        let listens = self.accounts.of(line.number).is_ok_and(|mailbox| mailbox.is_listening());
+        // What the server did not take is tried again soon.
+        let is_calm = matches!(line.link.get_untracked(), Link::UpToDate(_))
+            && line.waiting.get_untracked() == 0
+            && line.held.get() == 0;
+        // Asked at the end of a turn, it is not to skip the one that is due.
+        let late = ASK_LISTENING - ASK_EVERY / 2;
+        !(listens && is_calm) || line.asked.get().is_none_or(|asked| asked.elapsed() >= late)
+    }
+
     /// Sends what waits, and with `whole` brings the rest up to date. The
     /// accounts do not wait for one another.
     pub fn exchange(&self, whole: bool) {
@@ -535,6 +553,9 @@ impl App {
             return;
         }
         line.exchanging.set(true);
+        if whole {
+            line.asked.set(Some(Instant::now()));
+        }
         if line.link.get_untracked() == Link::Starting {
             self.show_arrivals(line);
         }

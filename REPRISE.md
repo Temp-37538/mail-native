@@ -36,7 +36,7 @@
 - `Mail.exe agents` (commandes et skill, ou MCP) donne les mails de tous les comptes à un agent, fenêtre ouverte ou fermée. Essayé sur les faux Gmail et Outlook. Voir `crates/mail-app/README.md`.
 - L'agent lit seulement, sauf ce que le propriétaire permet, adresse par adresse. Un envoi peut attendre sa validation dans la fenêtre : c'est un choix, pas imposé. L'écran est dans les réglages, « IA ».
 - Essayé par le propriétaire avec Claude Code (25/12/2026). Corrigé ensuite : jusqu'à 25 s d'attente pendant une synchro, l'ancien dossier montré après un rangement, pas de commande pour supprimer un brouillon d'agent.
-- Son inspection du 25/12/2026 : les réponses donnent l'heure de la dernière relève au lieu de « up to date », disent quand la recherche est incomplète, et `relever` va chercher les nouveaux mails. L'appli relève chaque minute ; le serveur ne la prévient pas (IDLE), à essayer plus tard.
+- Son inspection du 25/12/2026 : les réponses donnent l'heure de la dernière relève au lieu de « up to date », disent quand la recherche est incomplète, et `relever` va chercher les nouveaux mails. Depuis le 26 décembre, le serveur prévient l'appli (IDLE, par Carillon).
 - Un envoi mis en file par un autre programme que la fenêtre devient un brouillon.
 
 ## Sécurité
@@ -46,6 +46,7 @@
 ## Vitesse
 
 - 26 décembre 2026 : mesuré avec 50 000 mails sur un faux Gmail. Ce qui coûtait : toute la boîte relue après chaque réception (0,9 s, contre 4 ms), Neverest qui recharge toute la boîte chaque minute (12 s), un vieux mail marqué « lu » ou « suivi » qui n'arrive dans Gmail qu'après 15 s, et la mémoire. Une PR par sujet, « 10WH (10x Win Hunt) ». À essayer par le propriétaire.
+- 26 décembre 2026 : un mail arrive dès que le serveur le reçoit, au lieu d'attendre la minute. Essayé sur les faux Gmail et Outlook : à confirmer par le propriétaire sur ses vraies boîtes. Voir `crates/mail-app/README.md`, « À savoir ».
 - Déjà rapide, à ne pas reprendre : dessin de la fenêtre, passage d'un mail à l'autre, ouverture, démarrage d'une petite boîte.
 - Lire la boîte à part, sans la bloquer, a été essayé et écarté : la base répond parfois par une erreur.
 
@@ -53,7 +54,7 @@
 
 - `crates/coffre` : lit et enregistre les jetons dans le coffre de Windows. Ortie l'appelle (`coffre lire <nom>`, `coffre ecrire <nom>`). Une entrée du coffre est limitée à 2560 octets : les secrets y sont découpés.
 - `crates/essai` : le parcours de l'étape 1, le même en répétition et sur Gmail. À retirer quand la base sera acquise.
-- `outils/telecharger.sh` : les programmes de Pimalaya, versions et empreintes figées. Neverest 1.0.0 et Himalaya 3.0.0 partagent `io-pimdir` 1.0.0 : les changer ensemble.
+- `outils/telecharger.sh` : les programmes de Pimalaya, versions et empreintes figées. Neverest 1.0.0 et Himalaya 3.0.0 partagent `io-pimdir` 1.0.0 : les changer ensemble. Carillon 1.0.0 ne lit pas le stockage.
 
 Répéter sous Linux : `outils/telecharger.sh linux paquet`, `cargo build -p essai`, copier `target/debug/essai` dans `paquet/`, puis `paquet/essai repetition paquet/greenmail.jar` (il faut Java).
 

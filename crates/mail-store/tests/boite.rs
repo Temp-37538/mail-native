@@ -54,6 +54,7 @@ fn home(name: &str) -> Home {
         neverest: program("neverest"),
         himalaya: program("himalaya"),
         ortie: program("ortie"),
+        carillon: program("carillon"),
         microsoft: tools.join("microsoft.toml"),
         vault,
     };
@@ -281,6 +282,51 @@ fn a_mailbox_from_end_to_end() {
         there.store.exchange(true).unwrap();
     }
     println!("Lu, suivi, mis à la corbeille : vu aussi depuis un autre ordinateur");
+}
+
+/// The window does not ask: the server tells.
+#[test]
+#[ignore = "il faut un faux serveur"]
+fn hears_of_a_mail_as_it_comes() {
+    let here = open("ecoute");
+    let store = &here.store;
+    let within = |most: u64, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(most), "rien en {most} s");
+            sleep(Duration::from_millis(20));
+        }
+        start.elapsed()
+    };
+    store.exchange(true).expect("received");
+    sleep(Duration::from_secs(1));
+    assert!(!store.is_listening() && !store.is_wanted(), "un agent n'écoute pas");
+
+    store.listen();
+    store.exchange(true).expect("received");
+    println!("À l'écoute en {:.1} s", within(20, &|| store.is_listening()).as_secs_f32());
+    // What came before it listened is asked for once, then nothing.
+    within(5, &|| store.is_wanted());
+    store.exchange(true).expect("received");
+    sleep(Duration::from_secs(3));
+    store.is_wanted();
+    sleep(Duration::from_secs(3));
+    assert!(!store.is_wanted(), "rien n'est arrivé");
+
+    let subject = format!("Écoute {}", UNIX_EPOCH.elapsed().unwrap().as_secs());
+    let to = var("MAIL_ESSAI_ADRESSE").unwrap();
+    here.send(Draft { to, subject: subject.clone(), body: "Bonjour".into(), ..Draft::default() });
+    println!("Prévenu {:.2} s après l'envoi", within(10, &|| store.is_wanted()).as_secs_f32());
+    store.exchange(true).expect("received");
+    assert!(here.find(Role::Inbox, &subject).is_some());
+
+    // The access given again, it listens again.
+    store.renew(|home| Ok(connect(home))).expect("renewed");
+    assert!(!store.is_listening());
+    store.exchange(true).expect("received");
+    within(20, &|| store.is_listening());
+    store.forget().expect("forgotten");
+    assert!(!store.is_listening());
 }
 
 #[test]
