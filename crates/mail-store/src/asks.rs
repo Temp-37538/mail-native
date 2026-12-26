@@ -5,7 +5,7 @@
 //! leaves its asks in a folder and the window does them; otherwise it does them
 //! itself. Either way [`Store::grant`] looks at the rights first.
 use crate::{Account, Home, Right, Rights, Store};
-use mail_data::{Change, Draft, Error, Mailbox, Role};
+use mail_data::{Change, Draft, Error, Exchange, Mailbox, Role};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, TryLockError},
@@ -244,7 +244,8 @@ fn alone(store: &Store, ask: Ask) -> Result<String, String> {
     if local {
         return Ok(done);
     }
-    Ok(match store.exchange(!sending) {
+    let told = if sending { Ok(false) } else { store.tell_flags_alone() };
+    Ok(match told.and_then(|told| if told { Ok(Exchange::default()) } else { store.exchange(!sending) }) {
         Ok(exchange) if sending && !exchange.refused.is_empty() => {
             return Err("The mail server refused the mail. It is in the drafts of the Mail window.".into());
         }
