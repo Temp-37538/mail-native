@@ -1,9 +1,5 @@
 //! The mail being written.
-use super::{
-    reader::{COLUMN, SIDE},
-    sidebar::symbol_of,
-    suggest::Suggestions,
-};
+use super::{reader::SIDE, sidebar::symbol_of, suggest::Suggestions};
 use crate::{
     app::{App, Writing},
     menu::{Item, editing, under},
@@ -111,7 +107,6 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .child(quiet(None, "Abandonner").on_click(with!([app] move || app.drop_writing())));
     let content = column()
         .w_full()
-        .max_w(COLUMN)
         .h_full()
         .px(SIDE)
         .items_stretch()

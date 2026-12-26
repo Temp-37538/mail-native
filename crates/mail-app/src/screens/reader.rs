@@ -22,8 +22,6 @@ use zgx::{
     theme::mix,
 };
 
-/// The widest a line of text is comfortable to read.
-pub const COLUMN: f32 = 760.;
 /// Between the mail and the list: the icons above start there too.
 pub const SIDE: f32 = 36.;
 
@@ -109,7 +107,7 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
                 .w_full()
                 .flex_grow(1.)
                 .flex_basis(0.)
-                .child(readable(&app, content::plain(&message.body).px(SIDE).pb(56.).max_w(COLUMN))),
+                .child(readable(&app, content::plain(&message.body).px(SIDE).pb(56.))),
         });
         return column()
             .flex_grow(1.)
@@ -121,7 +119,7 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
             .child(body.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.));
     }
     let content = head(column().w_full().px(SIDE).pt(22.).pb(56.).items_stretch())
-        .child(content::plain(&message.body).max_w(COLUMN))
+        .child(content::plain(&message.body))
         .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mt(28.)))
         .child(div().h(1.).mt(32.).mb(10.).bg(BORDER))
         // The first words, not their button, are under the text.
@@ -370,14 +368,15 @@ mod tests {
             attachments: Vec::new(),
         };
         // The first in the smallest window, the last in a large one.
-        for width in [228., 420., COLUMN] {
+        const WIDE: f32 = 760.;
+        for width in [228., 420., WIDE] {
             let texts = here.laid_out(width, people(&here.app, &message));
             let place = |text: &str| texts.iter().find(|(shown, _)| shown == text).expect("montré").1;
             let (name, address) = (place(&message.from.name), place(address));
             assert!((80. ..=280.).contains(&name.width), "{name:?}");
             assert!(address.x >= name.x + name.width || address.y >= name.y + name.height, "{name:?} {address:?}");
             assert!(address.width >= 80. && address.x + address.width <= width, "{address:?}");
-            assert!(width < COLUMN || address.width > 140., "{address:?}");
+            assert!(width < WIDE || address.width > 140., "{address:?}");
         }
     }
 }
