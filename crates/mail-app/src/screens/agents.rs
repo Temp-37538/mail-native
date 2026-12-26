@@ -2,7 +2,7 @@
 //! each one.
 use super::settings::{heading, setting, symbol};
 use crate::{app::App, motion::unfold, ui::*, with};
-use mail_store::Right;
+use mail_store::{Right, Sending};
 use std::rc::Rc;
 use zgx::{compose::prelude::*, reactive::Signal, scene::Insets};
 
@@ -82,6 +82,9 @@ fn claude_code(app: &App) -> View {
 
 fn rights(app: &App, addresses: &Rc<[String]>) -> View {
     column().items_stretch().children(Right::ALL.map(|right| {
+        if right == Right::Send {
+            return setting(symbol(of(right)), right.name(), right.about(), sending(app, addresses));
+        }
         let state = with!([app, addresses] move || -> State {
             app.preferences.rights_changed.get();
             let rights = app.preferences.rights.borrow();
@@ -101,5 +104,29 @@ fn rights(app: &App, addresses: &Rc<[String]>) -> View {
             app.kept(app.preferences.allow(&addresses, right, on));
         });
         setting(symbol(of(right)), right.name(), right.about(), toggle(right.name(), state, able, click))
+    }))
+}
+
+/// How a mail of an agent leaves. None is marked when the addresses differ.
+fn sending(app: &App, addresses: &Rc<[String]>) -> View {
+    row().gap(2.).mr(-10.).children(Sending::ALL.map(|sending| {
+        let chosen = with!([app, addresses] move || {
+            app.preferences.rights_changed.get();
+            let rights = app.preferences.rights.borrow();
+            addresses.iter().all(|address| rights.sending(address) == sending)
+        });
+        plain(sending.name())
+            .h(28.)
+            .px(10.)
+            .rounded(7.)
+            .items_center()
+            .hover(|s| s.bg(RAISED))
+            .reactive_style(with!([chosen] move || match chosen() {
+                true => Styles::new().bg(RAISED_MORE).text_color(TEXT),
+                false => Styles::new().text_color(MUTED),
+            }))
+            .selected_when(chosen)
+            .child(text(sending.name()).text_size(13.))
+            .on_click(with!([app, addresses] move || app.kept(app.preferences.let_send(&addresses, sending))))
     }))
 }

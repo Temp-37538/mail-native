@@ -2,7 +2,7 @@
 //! given. A mail being sent stays among them, hidden, until it has left.
 use mail_data::{Before, Draft, Error, MailId, Person, Role, Summary, text::preview};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{fs, io::ErrorKind, path::PathBuf, sync::Arc};
 
 pub const FILE: &str = "brouillons.json";
 const PREFIX: &str = "brouillon-";
@@ -27,6 +27,13 @@ pub struct Entry {
     /// Written by an agent, and as it left it: the agent may delete it.
     #[serde(default)]
     by_agent: bool,
+    /// Sent by an agent that needs no one's word for it: it leaves only as long
+    /// as that is so.
+    #[serde(default)]
+    pub unseen: bool,
+    /// The request of an agent that it answers, see [`crate::requests`].
+    #[serde(default)]
+    pub request: Option<String>,
 }
 
 impl Entry {
@@ -52,13 +59,22 @@ pub fn is_draft(id: &str) -> bool {
 
 impl Drafts {
     pub fn open(file: PathBuf, account: u32) -> Result<Self, Error> {
-        let mut entries: Vec<Entry> = match fs::read(&file) {
+        let mut drafts = Self { file, entries: Vec::new(), account };
+        drafts.read_again()?;
+        drafts.entries.retain(|entry| !entry.trashed);
+        Ok(drafts)
+    }
+
+    /// Takes what another program may have written since.
+    pub fn read_again(&mut self) -> Result<(), Error> {
+        self.entries = match fs::read(&self.file) {
             Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|_| Error::Storage(format!("Brouillons illisibles : {}", file.display())))?,
-            Err(_) => Vec::new(),
+                .map_err(|_| Error::Storage(format!("Brouillons illisibles : {}", self.file.display())))?,
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            // Held for a moment: taken as empty, the next save would erase it.
+            Err(error) => return Err(error.into()),
         };
-        entries.retain(|entry| !entry.trashed);
-        Ok(Self { file, entries, account })
+        Ok(())
     }
 
     fn id(&self, local: &str) -> MailId {
@@ -108,7 +124,7 @@ impl Drafts {
                 // What the person touched is theirs. An agent may have deleted
                 // it while they were writing: it is back.
                 let same = (&entry.to, &entry.subject, &entry.body) == (&to, &subject, &body);
-                (entry.by_agent, entry.trashed) = (entry.by_agent && same, false);
+                (entry.by_agent, entry.trashed, entry.unseen) = (entry.by_agent && same, false, false);
                 (entry.to, entry.subject, entry.body, entry.answers, entry.date) = (to, subject, body, answers, date);
                 id.to_owned()
             }
@@ -125,6 +141,14 @@ impl Drafts {
     pub fn save_of_agent(&mut self, draft: Draft, date: i64) -> Result<String, Error> {
         let id = self.save(None, draft, date)?;
         self.find(&id)?.by_agent = true;
+        self.write()?;
+        Ok(id)
+    }
+
+    /// A mail that the person let an agent send, while it leaves.
+    pub fn save_accepted(&mut self, request: &str, draft: Draft, date: i64) -> Result<String, Error> {
+        let id = self.save(None, draft, date)?;
+        self.find(&id)?.request = Some(request.to_owned());
         self.write()?;
         Ok(id)
     }
@@ -151,7 +175,16 @@ impl Drafts {
     }
 
     pub fn set_leaving(&mut self, id: &str, row: Option<String>) -> Result<(), Error> {
-        self.find(id)?.leaving = row;
+        let before = std::mem::replace(&mut self.find(id)?.leaving, row);
+        let written = self.write();
+        if written.is_err() {
+            self.find(id)?.leaving = before;
+        }
+        written
+    }
+
+    pub fn set_unseen(&mut self, id: &str) -> Result<(), Error> {
+        self.find(id)?.unseen = true;
         self.write()
     }
 
@@ -168,6 +201,15 @@ impl Drafts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drafts_that_cannot_be_read_are_not_taken_as_none() {
+        let folder = std::env::temp_dir().join(format!("mail-brouillons-tenus-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        assert!(Drafts::open(folder.join("absent.json"), 1).is_ok());
+        assert!(Drafts::open(folder.clone(), 1).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn an_agent_deletes_only_what_it_wrote() {

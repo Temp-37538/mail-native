@@ -6,6 +6,8 @@ description = "Une vraie boîte mail : le stockage local de Pimalaya, tenu à jo
 publish = false
 
 [dependencies]
+# L'heure du PC, comme la fenêtre.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 coffre = { path = "../coffre" }
 # Figée avec Neverest et Himalaya, qui partagent ce stockage (outils/telecharger.sh).
 io-pimdir = { version = "=1.0.0", features = ["mail", "search"] }
@@ -19,6 +21,12 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 mail-data = { path = "../mail-data" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Reads the address of a link as a browser does.
+url = "2"
+
+# Tells Windows that a file comes from the internet.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 
 [dev-dependencies]
 # The one of io-pimdir: a trial makes a reception old in the store.

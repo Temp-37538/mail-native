@@ -77,9 +77,7 @@ impl Answer {
         for account in self.json["accounts"].as_array().into_iter().flatten() {
             for list in ["errors", "parked", "forbidden"] {
                 for one in account["report"][list].as_array().into_iter().flatten() {
-                    let said = ["kind", "action", "collection", "reason", "error", "sources"];
-                    let said = said.iter().filter_map(|name| one.get(name)).map(Value::to_string);
-                    held.push(format!("{list} : {}", said.collect::<Vec<_>>().join(", ")));
+                    held.push(format!("{list} : {}", said(one)));
                 }
             }
         }
@@ -98,22 +96,37 @@ impl Answer {
         })
     }
 
+    /// Why mails did not leave. The senders of the mails received choose their
+    /// names, which are in the rest: nothing is looked for there.
+    pub fn sending_errors(&self) -> String {
+        let accounts = self.json["accounts"].as_array().into_iter().flatten();
+        let errors = accounts.flat_map(|account| account["report"]["errors"].as_array().into_iter().flatten());
+        errors.filter(|error| error["kind"] == "submitted").map(said).collect::<Vec<_>>().join("\n")
+    }
+
     /// Why it failed. The rest of a result names messages, which have no
     /// place in a log.
     pub fn reason(&self) -> String {
         let mut reasons = Vec::new();
         for part in std::iter::once(&self.json).chain(self.json["accounts"].as_array().into_iter().flatten()) {
-            for value in [&part["code"], &part["error"], &part["sources"], &part["report"]["errors"]] {
+            for value in [&part["code"], &part["error"], &part["sources"]] {
                 if !value.is_null() && value.as_array().is_none_or(|list| !list.is_empty()) {
                     reasons.push(value.to_string());
                 }
             }
+            reasons.extend(part["report"]["errors"].as_array().into_iter().flatten().map(said));
         }
         if let Some(text) = self.json.as_str() {
             reasons.push(text.into());
         }
         format!("code {} : {}", self.code, reasons.join(", "))
     }
+}
+
+/// What a line of a report says, but for the name of the message.
+fn said(one: &Value) -> String {
+    let said = ["kind", "action", "collection", "reason", "error", "sources"];
+    said.iter().filter_map(|name| one.get(name)).map(Value::to_string).collect::<Vec<_>>().join(", ")
 }
 
 /// A program with its configuration, showing no window.
@@ -208,7 +221,7 @@ mod tests {
     fn a_failure_says_why_and_names_no_message() {
         let sync = r#"{"accounts":[{"error":null,"report":{"itemPatch":[{"id":"secret@example.org"}],"errors":[{"kind":"unreached"}]}}]}"#;
         let answer = Answer { code: 4, json: serde_json::from_str(sync).unwrap() };
-        assert_eq!(answer.reason(), r#"code 4 : [{"kind":"unreached"}]"#);
+        assert_eq!(answer.reason(), r#"code 4 : "unreached""#);
     }
 
     #[test]
