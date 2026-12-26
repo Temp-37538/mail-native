@@ -19,7 +19,7 @@ use zgx::{
 
 const WIDTH: f32 = 420.;
 
-pub const SERVICES: [(&str, Service); 2] = [("Gmail", Service::Google), ("Outlook ou Hotmail", Service::Microsoft)];
+pub const SERVICES: [(&str, Service); 2] = [("Gmail", Service::Google), ("Outlook", Service::Microsoft)];
 
 pub fn connect(session: &Session) -> View {
     let session = session.clone();
@@ -216,7 +216,7 @@ fn microsoft(session: &Session, cx: &mut Context) -> View {
         .justify_start()
         .child(text("Règles de confidentialité").text_size(12.5).text_color(FAINT))
         .on_click(with!([session] move || session.visit("https://pimalaya.org/privacy/")));
-    let field = boxed("Ton adresse Outlook ou Hotmail", "prenom.nom@outlook.com", &session.address, false, Some(cx));
+    let field = boxed("Ton adresse Outlook", "prenom.nom@outlook.com", &session.address, false, Some(cx));
     let content = column().gap(18.).items_stretch().child(paragraph(what)).child(field);
     form(session, Service::Microsoft, "Continuer", content).child(privacy)
 }

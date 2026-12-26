@@ -64,17 +64,17 @@ pub fn place_icon(place: Place) -> Icon {
 pub fn sidebar(app: &App) -> View {
     let app = app.clone();
     component(move |cx| {
-        // Seen all day: it stands back, and leaves the white to what is new.
-        let write = tinted(plain("Nouveau mail"), fade(RAISED, 0.), RAISED)
-            .h(34.)
+        // The one white part of the sidebar: it is what is looked for here.
+        let write = tinted(plain("Nouveau mail").text_color(ON_PRIMARY), PRIMARY, PRIMARY_HOVER)
+            .h(36.)
             .px(11.)
             .gap(10.)
             .shrink_0()
             .rounded(8.)
             .items_center()
             .child(icon_plain(Icon::Write, 15.))
-            .child(filling(text("Nouveau mail").text_size(13.).font_weight(500)))
-            .child(text("C").text_size(12.).text_color(FAINT))
+            .child(filling(text("Nouveau mail").text_size(13.).font_weight(600)))
+            .child(text("C").text_size(12.).text_color(fade(ON_PRIMARY, 0.55)))
             .on_click(with!([app] move || app.write()));
         let places = column()
             .w_full()
@@ -110,7 +110,7 @@ pub fn sidebar(app: &App) -> View {
             .border_edges(Insets { right: 1., ..Default::default() })
             .border_color(BORDER)
             .child(title_strip())
-            .child(column().w_full().mt(2.).mb(14.).pr(BAR).items_stretch().shrink_0().child(write))
+            .child(column().w_full().mt(2.).mb(12.).pr(BAR).items_stretch().shrink_0().child(write))
             .child(places)
             .child(column().pr(BAR).gap(2.).items_stretch().child(state(&app)).child(settings))
     })

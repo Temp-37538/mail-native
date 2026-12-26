@@ -19,7 +19,7 @@ use mail_store::Period;
 use std::{rc::Rc, time::Duration};
 use zgx::{compose::prelude::*, reactive::Signal, scene::Insets};
 
-const WIDTH: f32 = 960.;
+const WIDTH: f32 = 1200.;
 const HEIGHT: f32 = 640.;
 const BLUR: f32 = 9.;
 const VEIL: Duration = Duration::from_millis(140);
