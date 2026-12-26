@@ -205,7 +205,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     native::outline();
                 });
             });
-            cx.render(
+            let size = ui::WindowSize(cx.viewport.clone());
+            cx.render(provide(
+                size,
                 column()
                     .w_full()
                     .h_full()
@@ -216,7 +218,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .text_size(14.)
                     .on_mount(outlined)
                     .child(stage),
-            );
+            ));
         })?;
     Ok(())
 }
