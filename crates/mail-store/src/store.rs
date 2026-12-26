@@ -78,7 +78,7 @@ struct Mail {
     /// one that shows it.
     still: Option<String>,
     summary: Arc<Summary>,
-    flags: PimdirFlags,
+    flags: Arc<PimdirFlags>,
     object: Option<PimdirHash>,
     /// Those it goes to, for a mail of the person: a name is only what someone
     /// calls themselves.
@@ -223,34 +223,43 @@ fn collections(reader: &PimdirReader) -> Result<Vec<PimdirCollection>, Error> {
 fn read_all(reader: &PimdirReader, home: &Home, previews: &Previews) -> Result<Vec<Mails>, Error> {
     let mut folders: Vec<Mails> = Vec::new();
     let mut collections = collections(reader)?;
+    // Those aside whatever they hold are not read.
+    collections.retain(|collection| !repeats(collection.role.as_deref()));
     // What the server says goes before a name, and « Archive » before
     // « Famille/Archive », which is the person's.
     collections.sort_by_key(|one| (one.role.is_none(), one.name.matches('/').count()));
     for collection in collections {
-        let items = summaries(reader, &collection.id)?;
-        if is_aside(&collection.name, collection.role.as_deref(), items.is_empty()) {
-            continue;
-        }
         let usual = role(&collection).filter(|role| folders.iter().all(|folder| folder.role != *role));
         let role = usual.unwrap_or_else(|| Role::own(own_name(&collection.name)));
-        let mails =
-            items.into_iter().map(|item| Mail::new(item, home.number, role, &collection.id, previews)).collect();
+        let mail = |item| Mail::new(item, home.number, role, &collection.id, previews);
+        let mails = mails_of(reader, &collection.id, mail)?;
+        if is_aside(&collection.name, collection.role.as_deref(), mails.is_empty()) {
+            continue;
+        }
         folders.push(Mails { role, collection: collection.id, mails });
     }
     Ok(folders)
 }
 
-/// The mails of a folder, the latest first.
-fn summaries(reader: &PimdirReader, collection: &str) -> Result<Vec<PimdirItem>, Error> {
-    let mut items: Vec<PimdirItem> = Vec::new();
+/// The mails of a folder, the latest first. Each page is made into mails at
+/// once: what the store tells takes far more memory than what is kept.
+fn mails_of(reader: &PimdirReader, collection: &str, mail: impl Fn(PimdirItem) -> Mail) -> Result<Vec<Mail>, Error> {
+    let mut mails: Vec<Mail> = Vec::new();
+    let mut last: Option<(String, i64)> = None;
     loop {
-        let after = items.last().map(|item| (item.sort_key.clone(), item.seq));
-        let after = after.as_ref().map(|(key, seq)| (key.as_str(), *seq));
+        let after = last.as_ref().map(|(key, seq)| (key.as_str(), *seq));
         let page = reader.list_summaries(collection, after, PAGE).map_err(told)?;
         let is_last = page.len() < PAGE;
-        items.extend(page);
+        last = page.last().map(|item| (item.sort_key.clone(), item.seq));
+        for mut mail in page.into_iter().map(&mail) {
+            // Most have the same: a set of its own for each takes much more.
+            if let Some(before) = mails.last().filter(|before| before.flags == mail.flags) {
+                mail.flags = before.flags.clone();
+            }
+            mails.push(mail);
+        }
         if is_last {
-            return Ok(items);
+            return Ok(mails);
         }
     }
 }
@@ -313,6 +322,7 @@ impl Mail {
             starred: flags.contains(STARRED),
             attached: mail.and_then(|mail| mail.attachment).unwrap_or_default(),
         };
+        let flags = Arc::new(flags);
         Self { seq, link, still: None, summary: Arc::new(summary), flags, object, to: known, searched }
     }
 }
@@ -817,7 +827,7 @@ impl Store {
         if !changed {
             return Ok(());
         }
-        let base = (!mail.flags.is_unknown()).then(|| mail.flags.clone());
+        let base = (!mail.flags.is_unknown()).then(|| (*mail.flags).clone());
         self.enqueue(collection, &PimdirAction::SetFlags { seq: mail.seq, flags: PimdirFlags::Known(flags), base })
             .map(drop)
     }
@@ -1503,6 +1513,77 @@ mod tests {
         placement::{PimdirBase, PimdirHandle, PimdirLevel, PimdirPlacement, PimdirStatus},
     };
     use std::path::PathBuf;
+
+    #[test]
+    fn a_folder_read_by_pages_has_all_its_mails_in_order() {
+        let none = PathBuf::new;
+        let tools = Tools { neverest: none(), himalaya: none(), ortie: none(), microsoft: none(), vault: Vec::new() };
+        let data = std::env::temp_dir().join(format!("mail-pages-{}", std::process::id()));
+        let home = Home { data, tools, number: 1 };
+        fs::create_dir_all(&home.data).unwrap();
+        let mut store = PimdirStore::open(home.store()).unwrap().for_account(NAME).for_source("a").unwrap();
+        let folders = [
+            ("Famille/Archive", None, 1),
+            ("Tous les messages", Some("all"), 1),
+            ("Outbox", None, 0),
+            ("Notes", None, PAGE),
+            ("Archive", None, 0),
+            ("INBOX", Some("inbox"), 2 * PAGE + 10),
+        ];
+        for (name, role, count) in folders {
+            store.ensure_collection(name, KIND).unwrap();
+            store.set_collection_name(name, name).unwrap();
+            store.set_collection_role(name, role).unwrap();
+            let put = |number: usize| {
+                let summary = mail::PimdirMailSummary {
+                    subject: format!("Mail {number}"),
+                    // Many at the same time, on both sides of a page.
+                    date: Some(format!("2026-01-{:02}T10:00:00Z", 1 + number / 100)),
+                    ..Default::default()
+                };
+                PimdirWriteOp::UpsertPlacement(PimdirPlacement {
+                    sort_key: Default::default(),
+                    collection: name.into(),
+                    handle: PimdirHandle(number.to_string()),
+                    link_id: Some(PimdirLinkId(format!("mid:{name}:{number}"))),
+                    object: None,
+                    level: PimdirLevel::Meta,
+                    summary: Some(PimdirSummary::Mail(summary)),
+                    flags: PimdirFlags::from_iter([SEEN, STARRED].into_iter().take(number % 7 % 3)),
+                    status: PimdirStatus::Clean,
+                    conflict_revision: None,
+                    conflict_object: None,
+                    base: None,
+                    origin: None,
+                    server_object_id: None,
+                })
+            };
+            store.write((0..count).map(put).collect()).unwrap();
+        }
+        let previews = Previews::open(home.data.join(previews::FILE));
+        let reader = PimdirReader::open(home.store()).unwrap().with_pending();
+        let read = read_all(&reader, &home, &previews).unwrap();
+
+        let shown: Vec<_> = read.iter().map(|folder| (&*folder.collection, folder.role, folder.mails.len())).collect();
+        let expected = [
+            ("INBOX", Role::Inbox, 2 * PAGE + 10),
+            ("Notes", Role::own("Notes"), PAGE),
+            ("Archive", Role::Archive, 0),
+            ("Famille/Archive", Role::own("Famille/Archive"), 1),
+        ];
+        assert_eq!(shown.len(), expected.len());
+        assert!(expected.iter().all(|one| shown.contains(one)), "{shown:?}");
+        assert_eq!((shown[0].0, shown[3].0), ("INBOX", "Famille/Archive"));
+        let told = |mail: &Mail| format!("{} {:?} {:?} {:?}", mail.seq, mail.link, mail.summary, mail.flags);
+        for folder in &read {
+            let whole = reader.list_summaries(&folder.collection, None, 10 * PAGE).unwrap();
+            let whole = whole.into_iter().map(|item| Mail::new(item, 1, folder.role, &folder.collection, &previews));
+            assert!(folder.mails.iter().map(told).eq(whole.map(|mail| told(&mail))), "{}", folder.collection);
+        }
+        // The room taken by what the store told is given back.
+        assert!(read[0].mails.capacity() <= 2 * read[0].mails.len());
+        let _ = fs::remove_dir_all(&home.data);
+    }
 
     #[test]
     fn the_people_to_write_to_are_read_or_refused() {
