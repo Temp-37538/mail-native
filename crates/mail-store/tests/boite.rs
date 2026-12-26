@@ -1382,3 +1382,61 @@ fn the_period_goes_back_and_comes_forward() {
     here.store.change(&back.id.local, Change::Starred(false)).unwrap();
     here.store.exchange(true).unwrap();
 }
+
+/// A whole folder is put away and found again as it was, told to the server or
+/// not, and a mail that is no longer there does not hold the others.
+#[test]
+#[ignore = "il faut le faux Gmail ou le faux Outlook"]
+fn many_mails_change_at_once() {
+    var("MAIL_GOOGLE").or(var("MAIL_MICROSOFT")).expect("jamais sur un vrai compte");
+    let here = open("lot");
+    here.store.exchange(true).expect("received");
+    let inbox = |trial: &Trial| trial.store.list(&everywhere(Place::Folder(Role::Inbox))).unwrap();
+    let mut ids: Vec<String> = inbox(&here).iter().map(|mail| mail.id.local.clone()).collect();
+    assert!(ids.len() > 1);
+    // One of each kind at least, to come back as it was.
+    here.store.change(&ids[0], Change::Seen(true)).unwrap();
+    here.store.change(&ids[1], Change::Seen(false)).unwrap();
+    here.store.exchange(true).unwrap();
+    let before = inbox(&here);
+    let done = |ids: &[String], change| -> Vec<_> {
+        here.store.change_all(ids, change).into_iter().map(Result::unwrap).collect()
+    };
+    for change in [Change::Seen(true), Change::Starred(true), Change::Move(Role::Archive), Change::Move(Role::Trash)] {
+        let changed = done(&ids, change);
+        let now = inbox(&here);
+        match change {
+            Change::Seen(_) => assert!(now.iter().all(|mail| mail.seen)),
+            Change::Starred(_) => assert!(now.iter().all(|mail| mail.starred)),
+            Change::Move(_) => assert!(now.is_empty()),
+        }
+        here.store.undo_all(changed).unwrap();
+        assert_eq!(inbox(&here), before, "{change:?}");
+    }
+    let subjects = |trial: &Trial| {
+        let mut all: Vec<_> = inbox(trial).iter().map(|mail| (mail.subject.clone(), mail.seen)).collect();
+        all.sort();
+        all
+    };
+    let expected = subjects(&here);
+    let deleted = done(&ids, Change::Move(Role::Trash));
+    for _ in 0..2 {
+        here.store.exchange(true).unwrap();
+    }
+    let there = open("lot-ailleurs");
+    there.store.exchange(true).unwrap();
+    assert!(inbox(&here).is_empty() && inbox(&there).is_empty());
+    here.store.undo_all(deleted).unwrap();
+    for _ in 0..3 {
+        here.store.exchange(true).unwrap();
+        there.store.exchange(true).unwrap();
+    }
+    assert_eq!((subjects(&here), subjects(&there)), (expected.clone(), expected));
+
+    ids = inbox(&here).iter().map(|mail| mail.id.local.clone()).collect();
+    ids.insert(1, "0:absent".into());
+    let outcomes = here.store.change_all(&ids, Change::Move(Role::Archive));
+    let refused: Vec<_> = (0..ids.len()).filter(|at| outcomes[*at].is_err()).collect();
+    assert_eq!(refused, [1]);
+    assert!(inbox(&here).is_empty());
+}
