@@ -68,6 +68,7 @@ fn window(app: &App) -> View {
         .child(request::dialog(app))
         .child(content::doubt(app))
         .child(content::picture(app))
+        .child(list::crowd(app))
         .child(toaster::host(app))
 }
 
@@ -82,6 +83,7 @@ fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bo
     if app.settings.with_untracked(Option::is_some)
         || app.doubt.with_untracked(Option::is_some)
         || app.picture.with_untracked(Option::is_some)
+        || app.crowd.with_untracked(Option::is_some)
         || app.request.with_untracked(Option::is_some)
     {
         return false;
@@ -105,6 +107,8 @@ fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bo
                 "k" | "f" => focus_search(app),
                 "n" => app.write(),
                 "z" if !typing => app.undo_last(),
+                // In a field, it is its text.
+                "a" if !typing => app.mark_all(),
                 _ => return false,
             },
             _ => return false,

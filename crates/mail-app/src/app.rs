@@ -69,6 +69,9 @@ const UNDO_MAX: usize = 50;
 
 const FAILED: &str = "L'action a échoué";
 
+/// More mails than this do not move before the person says so again.
+const MANY: usize = 50;
+
 /// The title over an answer.
 const ANSWER: &str = "Répondre";
 
@@ -90,6 +93,15 @@ pub struct Writing {
     pub problem: Signal<Option<String>>,
     /// Being handed over: a second press sends nothing more.
     leaving: Cell<bool>,
+}
+
+/// Mails about to move.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moving {
+    pub mails: Vec<Arc<Summary>>,
+    pub to: Role,
+    /// What is said once it is done, for one and for several.
+    done: [&'static str; 2],
 }
 
 /// The parts of the settings.
@@ -260,6 +272,8 @@ pub struct Shared {
     left: Rc<RefCell<Option<MailId>>>,
     /// Those chosen together, in place of the one open.
     pub marked: Signal<HashSet<MailId>>,
+    /// Too many to move without asking.
+    pub crowd: Signal<Option<Moving>>,
     /// The last one pressed: those up to another are taken from it.
     anchor: RefCell<Option<MailId>>,
     pub message: Signal<Option<Rc<Message>>>,
@@ -365,6 +379,7 @@ impl App {
             turn: Arc::default(),
             selected: r.signal(None),
             marked: r.signal(HashSet::new()),
+            crowd: r.signal(None),
             anchor: RefCell::default(),
             left: Rc::default(),
             trail: Rc::default(),
@@ -759,7 +774,7 @@ impl App {
     /// Leaves what is in front: a dialog, the mail being written, the mails
     /// chosen, the mail open, then the search. Whether there was one.
     pub fn go_back(&self) -> bool {
-        if self.picture.set(None) || self.doubt.set(None) || self.settings.set(None) {
+        if self.crowd.set(None) || self.picture.set(None) || self.doubt.set(None) || self.settings.set(None) {
             return true;
         }
         if self.writing.with_untracked(Option::is_some) {
@@ -982,6 +997,12 @@ impl App {
         self.marked.set(marked);
     }
 
+    /// Chooses all the mails listed: those of the folder, or found, or not read.
+    pub fn mark_all(&self) {
+        self.stop_writing();
+        self.marked.set(self.items.with_untracked(|items| items.iter().map(|mail| mail.id.clone()).collect()));
+    }
+
     /// The mails chosen together, in the order of the list.
     pub fn chosen(&self) -> Vec<Arc<Summary>> {
         self.marked.with(|marked| {
@@ -1180,9 +1201,28 @@ impl App {
         }
     }
 
+    /// Moves mails, once the person is sure when they are many.
+    fn take(&self, mails: &[Arc<Summary>], to: Role, done: [&'static str; 2]) {
+        let moving = Moving { mails: mails.to_vec(), to, done };
+        if mails.len() > MANY {
+            self.crowd.set(Some(moving));
+        } else {
+            self.move_all(&moving);
+        }
+    }
+
+    /// The person is sure.
+    pub fn move_crowd(&self) {
+        if let Some(moving) = self.crowd.get_untracked() {
+            self.crowd.set(None);
+            self.move_all(&moving);
+        }
+    }
+
     /// Moves mails. They leave the list at once. When the only one was open the
     /// next one opens: the same key again takes the next mail.
-    fn take(&self, mails: &[Arc<Summary>], to: Role, [one, several]: [&'static str; 2]) {
+    fn move_all(&self, moving: &Moving) {
+        let Moving { mails, to, done: [one, several] } = moving.clone();
         if to == Role::Trash {
             mails.iter().for_each(|mail| self.keep_from_leaving(&mail.id));
         }
@@ -1786,6 +1826,32 @@ mod tests {
         app.press(&id(4), ctrl);
         app.with_chosen(App::archive);
         assert_eq!(app.sections.get_untracked()[1].0, 2);
+    }
+
+    #[test]
+    fn many_mails_do_not_move_before_the_person_is_sure() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        let all = app.items.with_untracked(Vec::len);
+        assert!(all > MANY);
+        app.mark_all();
+        assert_eq!(app.chosen().len(), all);
+        app.with_chosen(App::delete);
+        assert_eq!(app.items.with_untracked(Vec::len), all);
+        assert!(app.go_back() && app.crowd.get_untracked().is_none() && app.is_marking());
+        app.with_chosen(App::archive);
+        app.move_crowd();
+        assert!(app.items.with_untracked(Vec::is_empty) && !app.is_marking());
+        here.until("c'est fait", || !app.undos.borrow().is_empty());
+        app.undo_last();
+        here.until("ils reviennent", || app.items.with_untracked(Vec::len) == all);
+        // Only those that show.
+        app.unread_only.set(true);
+        app.relist();
+        here.until("les non lus", || app.items.with_untracked(Vec::len) < all);
+        app.mark_all();
+        assert!(app.chosen().iter().all(|mail| !mail.seen));
     }
 
     #[test]
