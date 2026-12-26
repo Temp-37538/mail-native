@@ -56,6 +56,19 @@ function Open-App {
   Show-App $app
   $app
 }
+# Le faux Gmail, depuis l'ecran de connexion.
+function Connect-Gmail {
+  $app = Open-App
+  Save-Screen 1-connexion
+  Press "{TAB}{ENTER}" 2
+  Save-Screen 2-gmail
+  Press "moi@boite.example" 1
+  Press "{TAB}" 1
+  Press "abcd efgh ijkl mnop" 1
+  Press "{ENTER}" 25
+  Save-Screen 3-reception
+  $app
+}
 function Close-App($app) {
   Test-Alive $app
   $app.CloseMainWindow() | Out-Null
