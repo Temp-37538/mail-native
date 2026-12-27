@@ -9,7 +9,10 @@ use crate::{
     search::{Looked, searched},
     text::{fold, preview},
 };
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
 
 const HOUR: i64 = 3_600;
 
@@ -21,6 +24,8 @@ struct Mail {
     attachments: Vec<Attachment>,
     /// See [`Draft::instead_of`].
     instead_of: Option<String>,
+    /// See [`Draft::answers`].
+    answers: Option<MailId>,
     /// See [`searched`].
     searched: String,
     /// Its text, folded.
@@ -33,7 +38,7 @@ impl Mail {
         let searched = searched(&format!("{} {}", from.name, from.address), [&**to].into_iter(), subject);
         let text = fold(&body);
         let summary = Arc::new(summary);
-        Self { summary, body, copies: Default::default(), attachments, instead_of: None, searched, text }
+        Self { summary, body, copies: Default::default(), attachments, instead_of: None, answers: None, searched, text }
     }
 }
 
@@ -56,6 +61,8 @@ pub const ACCOUNTS: u32 = 3;
 pub struct Demo {
     number: u32,
     state: Mutex<State>,
+    /// Whether its server is out of reach.
+    cut: AtomicBool,
     clock: fn() -> i64,
 }
 
@@ -64,12 +71,16 @@ impl Demo {
     pub fn new(number: u32, clock: fn() -> i64) -> Self {
         let mut mails = mails::all(number, clock());
         mails.sort_by_key(|mail| std::cmp::Reverse(mail.summary.date));
-        Self { number, state: Mutex::new(State { mails, made: 0 }), clock }
+        Self { number, state: Mutex::new(State { mails, made: 0 }), cut: AtomicBool::new(false), clock }
     }
 
     /// A mailbox with nothing in it yet.
     pub fn empty(number: u32, clock: fn() -> i64) -> Self {
-        Self { number, state: Mutex::new(State { mails: Vec::new(), made: 0 }), clock }
+        Self { number, state: Mutex::new(State { mails: Vec::new(), made: 0 }), cut: AtomicBool::new(false), clock }
+    }
+
+    pub fn cut(&self, cut: bool) {
+        self.cut.store(cut, Ordering::Relaxed);
     }
 
     /// Has a mail come to the inbox. Answers its id.
@@ -187,6 +198,8 @@ impl Mailbox for Demo {
             page: None,
             attachments: mail.attachments.clone(),
             reply_to: mails::reply_to(&mail.summary.from.address),
+            went_to: addressees(&mail.summary.to).into_iter().map(|person| person.address).collect(),
+            answers: mail.answers.clone(),
             instead_of: mail.instead_of.clone(),
         })
     }
@@ -248,8 +261,8 @@ impl Mailbox for Demo {
             attached: false,
         };
         let at = state.mails.partition_point(|mail| mail.summary.date > summary.date);
-        let (copies, instead_of) = ([draft.cc, draft.bcc], draft.instead_of);
-        let mail = Mail { copies, instead_of, ..Mail::new(summary, draft.body, Vec::new()) };
+        let (copies, instead_of, answers) = ([draft.cc, draft.bcc], draft.instead_of, draft.answers);
+        let mail = Mail { copies, instead_of, answers, ..Mail::new(summary, draft.body, Vec::new()) };
         state.mails.insert(at, mail);
         Ok(id)
     }
@@ -272,7 +285,7 @@ impl Mailbox for Demo {
     }
 
     fn exchange(&self, _: bool) -> Result<Exchange, Error> {
-        Ok(Exchange::default())
+        if self.cut.load(Ordering::Relaxed) { Err(Error::Offline) } else { Ok(Exchange::default()) }
     }
 }
 

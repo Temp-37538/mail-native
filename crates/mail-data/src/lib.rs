@@ -128,7 +128,11 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
     /// Where the sender asks the answers to go. Empty when that is to them.
     pub reply_to: Vec<String>,
-    /// Known of a draft alone, see [`Draft::instead_of`].
+    /// The addresses it went to: `to` says their names.
+    pub went_to: Vec<String>,
+    /// Known of a draft alone, see [`Draft::answers`].
+    pub answers: Option<MailId>,
+    /// The same, see [`Draft::instead_of`].
     pub instead_of: Option<String>,
 }
 

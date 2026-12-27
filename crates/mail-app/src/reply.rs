@@ -1,6 +1,6 @@
 //! What a new mail starts from when it answers or forwards another.
 use crate::clock;
-use mail_data::{Draft, Message};
+use mail_data::{Draft, Message, text::is_address};
 
 /// A hundred pages: laying out more would hold the window.
 const LONGEST: usize = 200_000;
@@ -19,12 +19,17 @@ fn prefixed(prefix: &str, subject: &str) -> String {
     if known { subject.to_owned() } else { format!("{prefix} {subject}") }
 }
 
-pub fn reply(message: &Message) -> Draft {
+/// `is_own` tells the person's own addresses: the answer to a mail they sent
+/// goes on with those it went to.
+pub fn reply(message: &Message, is_own: impl Fn(&str) -> bool) -> Draft {
     let quoted: String = shortened(&message.body).lines().map(|line| format!("> {line}\n")).collect();
     // Where the sender asks for it: the person is told, see `Draft::instead_of`.
-    let elsewhere = !message.reply_to.is_empty();
+    let went_to = || message.went_to.iter().filter(|address| is_address(address)).cloned().collect::<Vec<_>>();
+    let others = if is_own(&message.from.address) { went_to() } else { Vec::new() };
+    let elsewhere = others.is_empty() && !message.reply_to.is_empty();
+    let to = if elsewhere { message.reply_to.clone() } else { others };
     Draft {
-        to: if elsewhere { message.reply_to.join(", ") } else { message.from.address.clone() },
+        to: if to.is_empty() { message.from.address.clone() } else { to.join(", ") },
         instead_of: elsewhere.then(|| message.from.address.clone()),
         subject: prefixed("Re:", &message.subject),
         body: format!("\n\nLe {}, {} a écrit :\n{quoted}", clock::long(message.date), message.from.name),
@@ -58,6 +63,10 @@ pub fn forward(message: &Message) -> Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reply(message: &Message) -> Draft {
+        super::reply(message, |address| address == "moi@boite.example")
+    }
     use mail_data::{MailId, Person, Role};
 
     fn message(subject: &str) -> Message {
@@ -74,6 +83,8 @@ mod tests {
             page: None,
             attachments: Vec::new(),
             reply_to: Vec::new(),
+            went_to: vec!["moi@boite.example".into()],
+            answers: None,
             instead_of: None,
         }
     }
@@ -103,6 +114,22 @@ mod tests {
         assert_eq!(draft.to, "aide@atelier.example, lea@atelier.example");
         assert_eq!(reply(&message("Plans")).instead_of, None);
         assert_eq!(forward(&Message { reply_to: asked.to_vec(), ..message("Plans") }).instead_of, None);
+    }
+
+    #[test]
+    fn a_reply_to_ones_own_mail_goes_to_those_it_went_to() {
+        let from = Person { name: "Moi".into(), address: "moi@boite.example".into() };
+        let sent = |to: &[&str]| Message {
+            from: from.clone(),
+            went_to: to.iter().map(|one| one.to_string()).collect(),
+            reply_to: vec!["ailleurs@boite.example".into()],
+            ..message("Plans")
+        };
+        let draft = reply(&sent(&["lea@atelier.example", "zoe@c.example", "groupe"]));
+        assert_eq!((&*draft.to, draft.instead_of), ("lea@atelier.example, zoe@c.example", None));
+        // To hidden people alone, or to oneself.
+        assert_eq!(reply(&sent(&[])).to, "ailleurs@boite.example");
+        assert_eq!(reply(&sent(&["moi@boite.example"])).to, "moi@boite.example");
     }
 
     #[test]

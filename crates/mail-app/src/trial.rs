@@ -27,7 +27,7 @@ use zgx::{
 
 pub struct Trial {
     pub app: App,
-    demo: Arc<Demo>,
+    pub demo: Arc<Demo>,
     ui: RefCell<Ui>,
     timers: Hosted,
     executor: Rc<RefCell<LocalExecutor>>,

@@ -20,7 +20,7 @@ use std::{
     cell::Cell,
     env::{consts::EXE_SUFFIX, temp_dir, var},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
         Arc, LazyLock,
@@ -836,6 +836,44 @@ fn gmail_sends_copies() {
     let query = Query { search: Some(Search::new(&named)), ..query };
     let found = here.store.list(&query).unwrap();
     assert!(found.contains(&all[0]), "{named}");
+}
+
+/// The mail answered may be gone when the answer, kept as a draft, leaves.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_an_answer_taken_up_again_follows_its_conversation() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("reprise");
+    here.store.exchange(true).expect("received");
+    let me = var("MAIL_ESSAI_ADRESSE").unwrap();
+    here.send(Draft { to: me.clone(), subject: "À suivre".into(), body: "Alors ?".into(), ..Draft::default() });
+    let mail = here.wait_for(Role::Inbox, "À suivre");
+    let answers = Some(mail.id.clone());
+    let draft = Draft { to: me, subject: "Re: À suivre".into(), body: "Oui".into(), answers, ..Draft::default() };
+    let saved = here.store.save_draft(None, draft.clone()).unwrap();
+    assert_eq!(here.store.read(&saved).unwrap().answers, draft.answers);
+    here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    here.store.exchange(true).unwrap();
+
+    here.store.send(Some(&saved), Draft { body: "Oui, bien sûr".into(), ..draft }).unwrap();
+    assert_eq!(here.store.exchange(true).unwrap().waiting, 0);
+    here.wait_for(Role::Sent, "Re: À suivre");
+    let sent = received(&here.home.data.join("mails").join("objects")).into_iter();
+    let sent: Vec<_> = sent.filter(|mail| mail.contains("Oui, bien s")).collect();
+    assert!(!sent.is_empty() && sent.iter().all(|mail| mail.contains("In-Reply-To: <")), "{sent:?}");
+}
+
+/// The mails kept in a folder, as they came.
+fn received(folder: &Path) -> Vec<String> {
+    let mut mails = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => mails.extend(received(&path)),
+            false => mails.push(String::from_utf8_lossy(&fs::read(path).unwrap()).into_owned()),
+        }
+    }
+    mails
 }
 
 /// Gmail keeps one copy of a mail: what leaves its trash must stay the same.

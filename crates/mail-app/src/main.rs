@@ -189,9 +189,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 notices.clear();
             });
             let windows = cx.windows.clone();
-            preferences.quit.replace(Some(Rc::new(with!([let_go] move || {
+            let end: Rc<dyn Fn()> = Rc::new(with!([let_go] move || {
                 let_go();
                 windows.quit();
+            }));
+            // Not before the mails to send have left, or the person was told.
+            let may_close = with!([app, end] move || app().is_none_or(|app| app.may_close(end.clone())));
+            preferences.quit.replace(Some(Rc::new(with!([may_close] move || {
+                if may_close() {
+                    end();
+                }
             }))));
             let window = cx.window.clone();
             let desk = Desk {
@@ -207,7 +214,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if stays {
                     window.set_visible(false);
                 }
-                !stays
+                !stays && may_close()
             }));
             cx.on_closed(let_go);
             front.replace(Some((window, app)));

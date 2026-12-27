@@ -758,6 +758,11 @@ impl Store {
         })
     }
 
+    /// The name of the file of drafts that could not be understood, now aside.
+    pub fn drafts_aside(&self) -> Option<String> {
+        lock(&self.state).drafts.aside.clone()
+    }
+
     pub(crate) fn home(&self) -> &Home {
         &self.home
     }
@@ -808,7 +813,12 @@ impl Store {
 
     /// Puts what an agent wrote among the drafts.
     pub(crate) fn save_of_agent(&self, draft: Draft) -> Result<String, Error> {
-        self.own()?.drafts.save_of_agent(draft, Timestamp::now().as_second())
+        let answers = draft.answers.clone();
+        let id = self.own()?.drafts.save_of_agent(draft, Timestamp::now().as_second())?;
+        if let Some(answers) = answers {
+            let _ = self.follow(&id, &answers);
+        }
+        Ok(id)
     }
 
     /// Has the person see what an agent wants to send, before it leaves.
@@ -1185,7 +1195,7 @@ impl Store {
     }
 
     /// The mail as it leaves, built by Himalaya.
-    fn compose(&self, draft: &Draft, source: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
+    fn compose(&self, draft: &Draft, thread: Option<String>) -> Result<Vec<u8>, Error> {
         // One of its own: an agent may send at the same time.
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
@@ -1211,20 +1221,20 @@ impl Store {
             self.home.log("envoi", &String::from_utf8_lossy(&output.stderr));
             return Err(Error::Storage("Le mail n'a pas pu être préparé.".into()));
         }
-        let mut message = source.map(|source| thread_fields(&source)).unwrap_or_default();
+        let mut message = thread.unwrap_or_default();
         message += &String::from_utf8_lossy(&output.stdout);
         Ok(message.replace("\r\n", "\n").replace('\n', "\r\n").into_bytes())
     }
 
-    fn enqueue_mail(&self, draft: Draft, recipients: Vec<String>) -> Result<PimdirActionHandle, Error> {
-        let (sent, source) = {
+    fn enqueue_mail(&self, saved: &str, draft: Draft, recipients: Vec<String>) -> Result<PimdirActionHandle, Error> {
+        let (sent, thread) = {
             let state = self.state()?;
             let sent = state.folder(Role::Sent).or(state.folder(Role::Inbox)).map(|folder| folder.collection.clone());
             let sent =
                 sent.ok_or_else(|| Error::Refused("Attends la fin de la première réception, puis renvoie-le.".into()))?;
-            (sent, draft.answers.as_ref().and_then(|id| self.body(&state, &id.local).ok()))
+            (sent, state.drafts.get(saved)?.thread.clone())
         };
-        let message = self.compose(&draft, source)?;
+        let message = self.compose(&draft, thread)?;
         let mut queue = self.queue()?;
         let submit = PimdirSubmit {
             source: queue.performer(&sent, "mail.submit", None).map_err(told)?,
@@ -1498,6 +1508,19 @@ impl Store {
         Ok(exchange)
     }
 
+    /// Keeps with a draft what makes it follow the mail it answers, unless it
+    /// is there: that mail may move, or leave this computer, before it does.
+    fn follow(&self, draft: &str, answers: &MailId) -> Result<(), Error> {
+        // Every few seconds as it is written: the folders are not read for it.
+        if self.own()?.drafts.get(draft)?.thread.is_some() {
+            return Ok(());
+        }
+        let mut state = self.state()?;
+        // Without it, the answer leaves all the same, alone.
+        let Ok(source) = self.body(&state, &answers.local) else { return Ok(()) };
+        state.drafts.set_thread(draft, thread_fields(&source))
+    }
+
     fn body(&self, state: &State, id: &str) -> Result<Vec<u8>, Error> {
         let (_, mail) = state.find(id)?;
         let reader = state.reader.as_ref().ok_or(Error::Missing)?;
@@ -1696,15 +1719,18 @@ impl Mailbox for Store {
                 page: None,
                 attachments: Vec::new(),
                 reply_to: Vec::new(),
+                went_to: Vec::new(),
+                answers: entry.answers.map(|local| self.id(&local)),
                 instead_of: entry.instead_of,
             });
         }
         let body = self.body(&state, id)?;
         let mail = state.find(id)?.1;
         let Summary { id, folder, from, mut to, subject, date, .. } = (*mail.summary).clone();
+        let went_to: Vec<String> = mail.to.iter().map(|one| one.address.clone()).collect();
         if folder == Role::Drafts {
             // It can be sent from here: to these, not to what they call themselves.
-            to = mail.to.iter().map(|one| &*one.address).collect::<Vec<_>>().join(", ");
+            to = went_to.join(", ");
         }
         let [cc, bcc] = state.copies(&id.local)?;
         // The rest is work on this mail alone.
@@ -1724,6 +1750,8 @@ impl Mailbox for Store {
             page,
             attachments,
             reply_to,
+            went_to,
+            answers: None,
             instead_of: None,
         })
     }
@@ -1848,7 +1876,13 @@ impl Mailbox for Store {
     }
 
     fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error> {
-        self.own()?.drafts.save(id, draft, Timestamp::now().as_second())
+        let answers = draft.answers.clone();
+        let id = self.own()?.drafts.save(id, draft, Timestamp::now().as_second())?;
+        if let Some(answers) = answers {
+            // Saved all the same.
+            let _ = self.follow(&id, &answers);
+        }
+        Ok(id)
     }
 
     fn drop_draft(&self, id: &str) -> Result<(), Error> {
@@ -1868,7 +1902,7 @@ impl Mailbox for Store {
         let recipients = all_recipients(&draft)?;
         // A draft first: nothing that follows can lose it.
         let saved = self.save_draft(id, draft.clone())?;
-        let outcome = self.enqueue_mail(draft, recipients);
+        let outcome = self.enqueue_mail(&saved, draft, recipients);
         let mut state = self.own()?;
         match outcome {
             Ok(row) => {

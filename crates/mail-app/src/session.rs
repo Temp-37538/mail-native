@@ -102,12 +102,13 @@ impl Session {
             stores: RefCell::default(),
             mails: RefCell::default(),
         }));
-        let mut failures = Vec::new();
+        let (mut failures, mut aside) = (Vec::new(), Vec::new());
         for (home, account) in session.homes.saved() {
             let address = account.address.clone();
             match Store::open(home, account) {
                 Ok(store) => {
                     let store = Arc::new(store);
+                    aside.extend(store.drafts_aside().map(|name| (address, name)));
                     mail_store::asks::watch(&store);
                     store.listen();
                     session.stores.borrow_mut().push(store);
@@ -125,6 +126,7 @@ impl Session {
         // One that does not open leaves the others working.
         if let Some(app) = &*session.mails.borrow() {
             failures.into_iter().for_each(|failure| app.missing(failure));
+            aside.into_iter().for_each(|(address, name)| app.lost_drafts(&address, &name));
         }
         Ok(session)
     }

@@ -28,6 +28,7 @@ mod store;
 mod told;
 mod tools;
 pub mod vault;
+mod whole;
 
 pub use account::Account;
 pub use dark::dark;

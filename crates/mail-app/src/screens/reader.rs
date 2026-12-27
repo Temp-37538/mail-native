@@ -422,6 +422,8 @@ mod tests {
             page: None,
             attachments: Vec::new(),
             reply_to: Vec::new(),
+            went_to: Vec::new(),
+            answers: None,
             instead_of: None,
         };
         // The first in the smallest window, the last in a large one.

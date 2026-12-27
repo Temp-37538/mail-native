@@ -39,6 +39,10 @@
 - Son inspection du 25/12/2026 : les réponses donnent l'heure de la dernière relève au lieu de « up to date », disent quand la recherche est incomplète, et `relever` va chercher les nouveaux mails. Depuis le 26 décembre, le serveur prévient l'appli (IDLE, par Carillon).
 - Un envoi mis en file par un autre programme que la fenêtre devient un brouillon.
 
+## Écrire et répondre
+
+- 27 décembre 2026 : fermer juste après « Envoyer » ne retarde plus le mail, répondre à son propre envoi s'adresse aux bonnes personnes, une réponse reprise des brouillons reste dans sa conversation, un fichier de brouillons abîmé ne bloque plus le compte. À essayer par le propriétaire. Voir `crates/mail-app/README.md`, « Les réglages ».
+
 ## Sécurité
 
 - 25 décembre 2026 : destinataires, mails démesurés et téléchargements des agents revus, puis liens, brouillons, envoi, pièces jointes et retrait d'un compte. À essayer par le propriétaire. Voir `crates/mail-app/README.md`.
