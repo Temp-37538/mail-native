@@ -196,6 +196,8 @@ impl Mailbox for Demo {
         let mail = state.find(id)?;
         let Summary { id, folder, from, to, subject, date, .. } = (*mail.summary).clone();
         let [cc, bcc] = mail.copies.clone();
+        let addresses = |line: &str| addressees(line).into_iter().map(|person| person.address).collect();
+        let copied_to = addresses(&cc);
         Ok(Message {
             id,
             folder,
@@ -210,7 +212,8 @@ impl Mailbox for Demo {
             attachments: mail.attachments.clone(),
             files: mail.files.clone(),
             reply_to: mails::reply_to(&mail.summary.from.address),
-            went_to: addressees(&mail.summary.to).into_iter().map(|person| person.address).collect(),
+            went_to: addresses(&mail.summary.to),
+            copied_to,
             answers: mail.answers.clone(),
             instead_of: mail.instead_of.clone(),
         })

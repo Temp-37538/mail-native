@@ -59,7 +59,7 @@ icons! {
     Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Bell = "bell", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
     Done = "circle-check", Down = "chevron-down", Download = "download",
     Draft = "file-pen-line", Failed = "octagon-x", Folder = "folder", Forward = "forward", Inbox = "inbox",
-    Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Next = "chevron-right", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
+    Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Next = "chevron-right", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply", ReplyAll = "reply-all",
     Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", Undo = "undo-2", More = "ellipsis", Unblock = "user-check", Write = "square-pen", X = "x",
 }
 

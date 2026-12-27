@@ -605,8 +605,8 @@ impl State {
 
     /// Those a mail is copied to, then those it is copied to unseen by the
     /// others: their names, and their addresses for a draft, to be sent. Then
-    /// the addresses it went to.
-    fn copies(&self, id: &str) -> Result<([String; 2], Vec<String>), Error> {
+    /// the addresses it went to, and was copied to.
+    fn copies(&self, id: &str) -> Result<([String; 2], [Vec<String>; 2]), Error> {
         let (folder, mail) = self.find(id)?;
         let Some(reader) = &self.reader else { return Ok(Default::default()) };
         let place = mail.still.as_deref().unwrap_or(&folder.collection);
@@ -616,7 +616,8 @@ impl State {
         let told =
             |one: &PimdirAddress| if is_draft { one.address.clone() } else { short_line(name(one), LONGEST_NAME) };
         let copies = [&summary.cc, &summary.bcc].map(|all| all.iter().map(told).collect::<Vec<_>>().join(", "));
-        Ok((copies, summary.to.iter().map(|one| one.address.clone()).collect()))
+        let addresses = |all: &Vec<PimdirAddress>| all.iter().map(|one| one.address.clone()).collect();
+        Ok((copies, [&summary.to, &summary.cc].map(addresses)))
     }
 
     /// The number Gmail gave a mail in this folder.
@@ -1746,6 +1747,7 @@ impl Mailbox for Store {
                 files: entry.files.into_iter().map(|File { name, bytes, path }| Joined { name, bytes, path }).collect(),
                 reply_to: Vec::new(),
                 went_to: Vec::new(),
+                copied_to: Vec::new(),
                 answers: entry.answers.map(|local| self.id(&local)),
                 instead_of: entry.instead_of,
             });
@@ -1757,7 +1759,7 @@ impl Mailbox for Store {
             // It can be sent from here: to these, not to what they call themselves.
             to = mail.to.iter().map(|one| &*one.address).collect::<Vec<_>>().join(", ");
         }
-        let ([cc, bcc], went_to) = state.copies(&id.local)?;
+        let ([cc, bcc], [went_to, copied_to]) = state.copies(&id.local)?;
         // The rest is work on this mail alone.
         drop(state);
         let Parts { page, attachments } = Parts::of(&body);
@@ -1777,6 +1779,7 @@ impl Mailbox for Store {
             files: Vec::new(),
             reply_to,
             went_to,
+            copied_to,
             answers: None,
             instead_of: None,
         })

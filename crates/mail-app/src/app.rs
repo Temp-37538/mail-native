@@ -82,6 +82,7 @@ const MANY: usize = 50;
 
 /// The title over an answer.
 const ANSWER: &str = "Répondre";
+const ANSWER_ALL: &str = "Répondre à tous";
 
 /// A mail being written.
 pub struct Writing {
@@ -1689,21 +1690,32 @@ impl App {
         self.answer(mail, ANSWER, |app, message| reply::reply(message, |address| app.is_own(address)));
     }
 
+    /// Answers everyone the mail went to. With no one else, it is a reply.
+    pub fn reply_all(&self, mail: &Arc<Summary>) {
+        self.answer(mail, ANSWER_ALL, |app, message| reply::reply_all(message, |address| app.is_own(address)));
+    }
+
+    /// Whether answering everyone is more than answering.
+    pub fn has_others(&self, message: &Message) -> bool {
+        reply::has_others(message, |address| self.is_own(address))
+    }
+
     pub fn forward(&self, mail: &Arc<Summary>) {
         self.answer(mail, "Transférer", |_, message| reply::forward(message));
     }
 
     fn answer(&self, mail: &Summary, title: &'static str, draft: fn(&App, &Message) -> Draft) {
         self.stop_writing();
+        let is_answer = [ANSWER, ANSWER_ALL].contains(&title);
         self.with_message(mail, move |app, message| {
             if message.folder == Role::Drafts {
                 return app.edit(message);
             }
-            let answers = (title == ANSWER).then(|| message.id.clone());
+            let answers = is_answer.then(|| message.id.clone());
             let draft = Draft { answers, ..draft(app, message) };
-            match title {
-                ANSWER => app.start_writing(title, None, message.id.account, draft),
-                _ => app.start_with_files(title, None, message, draft),
+            match is_answer {
+                true => app.start_writing(title, None, message.id.account, draft),
+                false => app.start_with_files(title, None, message, draft),
             }
         });
     }
@@ -2545,6 +2557,21 @@ mod tests {
         app.send();
         here.until("il part", || !here.found(Role::Sent, subject).is_empty());
         assert!(here.found(Role::Sent, subject)[0].attached);
+    }
+
+    #[test]
+    fn everyone_is_answered() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        app.preferences.send_delay.set(0);
+        app.write_with(Draft { cc: "max@boite.example, zoe@boite.example".into(), ..draft("Pour trois") });
+        app.send();
+        here.until("il part", || !here.found(Role::Sent, "Pour trois").is_empty());
+        app.reply_all(&here.found(Role::Sent, "Pour trois")[0]);
+        here.until("la réponse s'ouvre", || app.writing.get_untracked().is_some_and(|shown| shown.0.is_answer()));
+        let answer = app.writing.get_untracked().unwrap().0.draft();
+        assert_eq!((answer.to, &*answer.cc), (draft("").to, "max@boite.example, zoe@boite.example"));
     }
 
     #[test]

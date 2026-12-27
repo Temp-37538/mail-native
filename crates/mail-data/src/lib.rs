@@ -133,6 +133,8 @@ pub struct Message {
     pub reply_to: Vec<String>,
     /// The addresses it went to: `to` says their names.
     pub went_to: Vec<String>,
+    /// The addresses it was copied to, for all to see: `cc` says their names.
+    pub copied_to: Vec<String>,
     /// Known of a draft alone, see [`Draft::answers`].
     pub answers: Option<MailId>,
     /// The same, see [`Draft::instead_of`].

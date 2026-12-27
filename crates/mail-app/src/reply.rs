@@ -1,6 +1,10 @@
 //! What a new mail starts from when it answers or forwards another.
 use crate::clock;
-use mail_data::{Draft, Message, text::is_address};
+use mail_data::{
+    Draft, Message,
+    text::{address_of, is_address, people},
+};
+use std::collections::HashSet;
 
 /// A hundred pages: laying out more would hold the window.
 const LONGEST: usize = 200_000;
@@ -35,6 +39,27 @@ pub fn reply(message: &Message, is_own: impl Fn(&str) -> bool) -> Draft {
         body: format!("\n\nLe {}, {} a écrit :\n{quoted}", clock::long(message.date), message.from.name),
         ..Draft::default()
     }
+}
+
+/// The same, to everyone the mail went to but the person.
+pub fn reply_all(message: &Message, is_own: impl Fn(&str) -> bool) -> Draft {
+    let draft = reply(message, &is_own);
+    let mut known: HashSet<String> = people(&draft.to).filter_map(address_of).collect();
+    // Who asks for the answers elsewhere does not get them twice.
+    known.insert(message.from.address.to_lowercase());
+    let mut others = |addresses: &[String]| {
+        let wanted =
+            |address: &&String| is_address(address) && !is_own(address) && known.insert(address.to_lowercase());
+        addresses.iter().filter(wanted).cloned().collect::<Vec<_>>()
+    };
+    let [to, cc] = [&message.went_to, &message.copied_to].map(|all| others(all));
+    let to = [vec![draft.to.clone()], to].concat().join(", ");
+    Draft { to, cc: cc.join(", "), ..draft }
+}
+
+pub fn has_others(message: &Message, is_own: impl Fn(&str) -> bool) -> bool {
+    let (one, all) = (reply(message, &is_own), reply_all(message, &is_own));
+    (one.to, one.cc) != (all.to, all.cc)
 }
 
 /// Where the typing of a mail taken up again goes on: before what it quotes.
@@ -85,6 +110,7 @@ mod tests {
             files: Vec::new(),
             reply_to: Vec::new(),
             went_to: vec!["moi@boite.example".into()],
+            copied_to: Vec::new(),
             answers: None,
             instead_of: None,
         }
@@ -131,6 +157,34 @@ mod tests {
         // To hidden people alone, or to oneself.
         assert_eq!(reply(&sent(&[])).to, "ailleurs@boite.example");
         assert_eq!(reply(&sent(&["moi@boite.example"])).to, "moi@boite.example");
+    }
+
+    #[test]
+    fn everyone_is_answered_once_and_never_oneself() {
+        let is_own = |address: &str| address.eq_ignore_ascii_case("moi@boite.example");
+        let all = |went: &[&str], copied: &[&str], reply_to: &[&str]| {
+            let addresses = |all: &[&str]| all.iter().map(|one| one.to_string()).collect::<Vec<_>>();
+            let message = Message {
+                went_to: addresses(went),
+                copied_to: addresses(copied),
+                reply_to: addresses(reply_to),
+                ..message("Plans")
+            };
+            let draft = reply_all(&message, is_own);
+            (draft.to, draft.cc, has_others(&message, is_own))
+        };
+        let lea = message("").from.address;
+        assert_eq!(all(&["Moi@boite.example"], &[], &[]), (lea.clone(), String::new(), false));
+        let told = all(&["moi@boite.example", "zoe@c.example"], &["ZOE@c.example", "max@c.example", "groupe"], &[]);
+        assert_eq!(told, (format!("{lea}, zoe@c.example"), "max@c.example".into(), true));
+        // They want the answers elsewhere.
+        let told = all(&["moi@boite.example"], &[&lea, "max@c.example"], &["aide@c.example"]);
+        assert_eq!(told, ("aide@c.example".into(), "max@c.example".into(), true));
+        // A list that is copied to itself.
+        assert_eq!(
+            all(&["liste@c.example"], &[], &["liste@c.example"]),
+            ("liste@c.example".into(), String::new(), false)
+        );
     }
 
     #[test]

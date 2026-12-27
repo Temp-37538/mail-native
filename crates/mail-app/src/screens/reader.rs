@@ -125,6 +125,10 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
         false => row()
             .gap(8.)
             .child(quiet(Some(Icon::Reply), "Répondre").on_click(with!([app] move || app.with_current(App::reply))))
+            .when(app.has_others(message), |view| {
+                let reply = with!([app] move || app.with_current(App::reply_all));
+                view.child(quiet(Some(Icon::ReplyAll), "Répondre à tous").on_click(reply))
+            })
             .child(
                 quiet(Some(Icon::Forward), "Transférer").on_click(with!([app] move || app.with_current(App::forward))),
             ),
@@ -144,7 +148,7 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
     };
     if let Some(page) = &message.page {
         app.sheet.show(page, page.remote && app.preferences.always_images.get_untracked());
-        let bar = toolbar(app, is_draft);
+        let bar = toolbar(app, is_draft, app.has_others(message));
         let top = head(column().w_full().px(SIDE).pt(22.).items_stretch())
             .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mb(14.)));
         let top = column().w_full().shrink_0().items_start().child(readable(app, top));
@@ -181,10 +185,16 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
         .flex_grow(1.)
         .flex_basis(0.)
         .child(column().w_full().items_start().child(readable(app, content)));
-    column().flex_grow(1.).flex_basis(0.).min_h(0.).items_stretch().child(toolbar(app, is_draft)).child(body)
+    column()
+        .flex_grow(1.)
+        .flex_basis(0.)
+        .min_h(0.)
+        .items_stretch()
+        .child(toolbar(app, is_draft, app.has_others(message)))
+        .child(body)
 }
 
-fn toolbar(app: &App, is_draft: bool) -> View {
+fn toolbar(app: &App, is_draft: bool, has_others: bool) -> View {
     let put_away = with!([app] move || {
         app.current().is_some_and(|mail| matches!(mail.folder, Role::Archive | Role::Trash | Role::Spam))
     });
@@ -280,7 +290,12 @@ fn toolbar(app: &App, is_draft: bool) -> View {
         .when(!is_draft, |view| {
             let reply = with!([app] move || app.with_current(App::reply));
             let forward = with!([app] move || app.with_current(App::forward));
+            let reply_all = with!([app] move || app.with_current(App::reply_all));
             view.child(icon_button(icon(Icon::Reply, 17., MUTED), "Répondre", "Répondre (R)", reply))
+                .when(has_others, |view| {
+                    let icon = icon(Icon::ReplyAll, 17., MUTED);
+                    view.child(icon_button(icon, "Répondre à tous", "Répondre à tous (A)", reply_all))
+                })
                 .child(icon_button(icon(Icon::Forward, 17., MUTED), "Transférer", "Transférer (F)", forward))
         })
 }
@@ -424,6 +439,7 @@ mod tests {
             files: Vec::new(),
             reply_to: Vec::new(),
             went_to: Vec::new(),
+            copied_to: Vec::new(),
             answers: None,
             instead_of: None,
         };

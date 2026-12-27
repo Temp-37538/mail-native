@@ -817,6 +817,7 @@ fn gmail_sends_copies() {
         assert_eq!((&*mail.to, &*mail.cc), ("ami@bien.example", "zoe@bien.example, max@bien.example"));
         assert_eq!(mail.bcc, "");
         assert_eq!(mail.went_to, ["ami@bien.example"]);
+        assert_eq!(mail.copied_to, ["zoe@bien.example", "max@bien.example"]);
     }
     // Found by its people, its subject or its text, which then shows where.
     let find = |typed: &str| {

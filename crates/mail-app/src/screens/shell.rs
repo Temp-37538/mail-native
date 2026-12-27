@@ -152,6 +152,7 @@ fn letter_down(app: &App, letter: &str, repeat: bool) -> bool {
         "z" => app.undo_last(),
         "c" => app.write(),
         "r" => app.with_current(App::reply),
+        "a" => app.with_current(App::reply_all),
         "f" => app.with_current(App::forward),
         "m" => app.with_current(App::edit_draft),
         "/" => focus_search(app),
