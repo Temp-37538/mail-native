@@ -12,6 +12,7 @@ pub use search::{Found, Search};
 use std::{
     collections::{BTreeSet, HashSet},
     fmt,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -126,6 +127,8 @@ pub struct Message {
     pub body: String,
     pub page: Option<Arc<Page>>,
     pub attachments: Vec<Attachment>,
+    /// Known of a draft alone, see [`Draft::files`].
+    pub files: Vec<Joined>,
     /// Where the sender asks the answers to go. Empty when that is to them.
     pub reply_to: Vec<String>,
     /// The addresses it went to: `to` says their names.
@@ -165,6 +168,19 @@ pub struct Attachment {
     pub bytes: u64,
 }
 
+/// A file that goes with a draft: a copy the app made of it, so that the draft
+/// keeps it whatever becomes of the first one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joined {
+    pub name: String,
+    pub bytes: u64,
+    pub path: PathBuf,
+}
+
+/// What the files of a mail may weigh together: neither Gmail nor Outlook
+/// takes more.
+pub const MOST_JOINED: u64 = 25_000_000;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Draft {
     pub to: String,
@@ -177,11 +193,13 @@ pub struct Draft {
     pub answers: Option<MailId>,
     /// Who wrote that mail, when they ask that the answer go elsewhere.
     pub instead_of: Option<String>,
+    pub files: Vec<Joined>,
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        [&self.to, &self.cc, &self.bcc, &self.subject, &self.body].iter().all(|field| field.trim().is_empty())
+        self.files.is_empty()
+            && [&self.to, &self.cc, &self.bcc, &self.subject, &self.body].iter().all(|field| field.trim().is_empty())
     }
 }
 

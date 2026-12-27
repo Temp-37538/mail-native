@@ -11,8 +11,8 @@ use crate::{
     ui::thousands,
 };
 use mail_data::{
-    Accounts, Before, Change, Draft, Error, Exchange, Folder, Found, MailId, Message, Person, Place, Query, Request,
-    Role, Search, Service, Summary, accounts::Look,
+    Accounts, Before, Change, Draft, Error, Exchange, Folder, Found, Joined, MailId, Message, Person, Place, Query,
+    Request, Role, Search, Service, Summary, accounts::Look,
 };
 use mail_store::Period;
 use std::{
@@ -108,6 +108,10 @@ pub struct Writing {
     pub bcc: Signal<String>,
     pub subject: Signal<String>,
     pub body: Signal<String>,
+    /// The files that go with it.
+    pub files: Signal<Vec<Joined>>,
+    /// How many times some are being copied, to go with it.
+    pub joining: Signal<usize>,
     /// Why it could not be sent.
     pub problem: Signal<Option<String>>,
     /// Being handed over: a second press sends nothing more.
@@ -290,7 +294,8 @@ impl Writing {
         let [to, cc, bcc] = [&self.to, &self.cc, &self.bcc].map(Peek::get_untracked);
         let [subject, body] = [&self.subject, &self.body].map(Peek::get_untracked);
         let Draft { answers, instead_of, .. } = self.start.clone();
-        Draft { to, cc, bcc, subject, body, answers, instead_of }
+        let files = self.files.get_untracked();
+        Draft { to, cc, bcc, subject, body, answers, instead_of, files }
     }
 
     /// What is not saved yet, to do so while it is written.
@@ -832,7 +837,11 @@ impl App {
             self.stay();
         }
         for subject in refused {
-            let why = if blocked { BLOCKED } else { "Vérifie l'adresse." };
+            let why = if blocked {
+                BLOCKED
+            } else {
+                "Vérifie l'adresse, et les pièces jointes : Gmail refuse les programmes."
+            };
             let about = format!("{why} « {subject} » est de nouveau dans les brouillons.");
             self.toast(Kind::Failed, "Un mail n'est pas parti", told(about), None);
         }
@@ -1691,8 +1700,84 @@ impl App {
                 return app.edit(message);
             }
             let answers = (title == ANSWER).then(|| message.id.clone());
-            app.start_writing(title, None, message.id.account, Draft { answers, ..draft(app, message) });
+            let draft = Draft { answers, ..draft(app, message) };
+            match title {
+                ANSWER => app.start_writing(title, None, message.id.account, draft),
+                _ => app.start_with_files(title, None, message, draft),
+            }
         });
+    }
+
+    /// Begins a mail with the files of another. Those of a draft of here are
+    /// already its own.
+    fn start_with_files(&self, title: &'static str, id: Option<MailId>, message: &Message, start: Draft) {
+        let from = message.id.account;
+        if message.attachments.is_empty() || !start.files.is_empty() {
+            return self.start_writing(title, id, from, start);
+        }
+        let (data, source) = (self.preferences.data.clone(), message.id.clone());
+        let names: Vec<String> = message.attachments.iter().map(|file| file.name.clone()).collect();
+        let without = (id.clone(), start.clone());
+        // Another mail may have been begun meanwhile.
+        let is_free = |app: &App| app.writing.with_untracked(Option::is_none);
+        self.ask_or(
+            move |accounts| {
+                let mut files = Vec::new();
+                for (at, name) in names.iter().enumerate() {
+                    files.push(files::join_bytes(data.as_deref(), name, &accounts.attachment(&source, at)?)?);
+                }
+                Ok(files)
+            },
+            move |app, files| {
+                if is_free(app) {
+                    app.start_writing(title, id, from, Draft { files, ..start });
+                }
+            },
+            move |app, error| {
+                if is_free(app) {
+                    app.start_writing(title, without.0, from, without.1);
+                    app.tell_writing(format!("Les pièces jointes n'ont pas pu être reprises. {error}"));
+                }
+            },
+        );
+    }
+
+    fn tell_writing(&self, problem: String) {
+        if let Some(Shown(writing)) = self.writing.get_untracked() {
+            writing.problem.set(Some(problem));
+        }
+    }
+
+    /// Has files of this computer go with the mail being written.
+    pub fn join(&self, chosen: Vec<PathBuf>) {
+        let Some(shown) = self.writing.get_untracked().filter(|shown| !shown.0.leaving.get()) else { return };
+        if chosen.is_empty() {
+            return;
+        }
+        let data = self.preferences.data.clone();
+        shown.0.problem.set(None);
+        shown.0.joining.update(|count| *count += 1);
+        let before = shown.0.files.with_untracked(|files| files.iter().map(|file| file.bytes).sum());
+        let failed = shown.clone();
+        self.ask_or(
+            move |_| files::join(data.as_deref(), before, &chosen),
+            move |_, files| {
+                shown.0.joining.update(|count| *count -= 1);
+                shown.0.files.update(|all| all.extend(files));
+            },
+            move |_, error| {
+                failed.0.joining.update(|count| *count -= 1);
+                failed.0.problem.set(Some(error.to_string()));
+            },
+        );
+    }
+
+    /// Takes a file off the mail being written. Its copy stays until the app
+    /// starts again: the draft may be put back as it was.
+    pub fn unjoin(&self, file: &Joined) {
+        if let Some(Shown(writing)) = self.writing.get_untracked() {
+            writing.files.update(|files| files.retain(|one| one.path != file.path));
+        }
     }
 
     /// Goes on with a draft.
@@ -1704,14 +1789,10 @@ impl App {
     }
 
     fn edit(&self, message: &Message) {
-        let Message { id, to, cc, bcc, subject, body, answers, instead_of, .. } = message.clone();
+        let Message { id, to, cc, bcc, subject, body, answers, instead_of, files, .. } = message.clone();
         self.keep_from_leaving(&id);
-        self.start_writing(
-            "Brouillon",
-            Some(id.clone()),
-            id.account,
-            Draft { to, cc, bcc, subject, body, answers, instead_of },
-        );
+        let draft = Draft { to, cc, bcc, subject, body, answers, instead_of, files };
+        self.start_with_files("Brouillon", Some(id.clone()), message, draft);
     }
 
     /// Does something with the whole of a mail, read first unless it is open.
@@ -1740,7 +1821,7 @@ impl App {
 
     fn show_writing(&self, title: &'static str, id: Option<MailId>, from: u32, start: Draft) {
         let r = &self.runtime;
-        let Draft { to, cc, bcc, subject, body, .. } = start.clone();
+        let Draft { to, cc, bcc, subject, body, files, .. } = start.clone();
         let opened = id.clone().map(|id| (id, start.clone()));
         let writing = Writing {
             title,
@@ -1757,6 +1838,8 @@ impl App {
             bcc: r.signal(bcc),
             subject: r.signal(subject),
             body: r.signal(body),
+            files: r.signal(files),
+            joining: r.signal(0),
             problem: r.signal(None),
             leaving: Cell::new(false),
         };
@@ -1852,6 +1935,10 @@ impl App {
     pub fn send(&self) {
         let Some(shown) = self.writing.get_untracked() else { return };
         let writing = &shown.0;
+        if writing.joining.get_untracked() > 0 {
+            writing.problem.set(Some("Les fichiers se joignent encore. Réessaie dans un instant.".into()));
+            return;
+        }
         if writing.leaving.replace(true) {
             return;
         }
@@ -2420,6 +2507,44 @@ mod tests {
         kept.save(&accounts, 2, draft("y")).unwrap();
         kept.leave(&accounts, 2);
         assert_eq!((drafts(), count(0, Role::Trash)), ([0, 1], 1));
+    }
+
+    #[test]
+    fn a_mail_forwarded_keeps_its_files_and_takes_others() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        let mail = here.found(Role::Inbox, "Plans du salon, version 3")[0].clone();
+        app.forward(&mail);
+        here.until("il s'ouvre", || app.writing.get_untracked().is_some());
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        let names = |files: &[Joined]| files.iter().map(|file| file.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&writing.draft().files), ["plans-salon-v3.pdf", "vue-3d.png"]);
+
+        app.unjoin(&writing.draft().files[0]);
+        app.join(vec![writing.draft().files[0].path.clone()]);
+        // Not without the one that is being copied.
+        app.send();
+        assert!(writing.problem.get_untracked().is_some());
+        here.until("le fichier est joint", || writing.files.get_untracked().len() == 2);
+        app.join(vec![std::env::temp_dir()]);
+        here.until("un dossier est refusé", || {
+            writing.problem.get_untracked().is_some_and(|why| why.contains("dossier"))
+        });
+        assert_eq!(names(&writing.draft().files), ["vue-3d.png"; 2]);
+
+        app.stop_writing();
+        let subject = &writing.draft().subject;
+        here.until("il est gardé", || !here.found(Role::Drafts, subject).is_empty());
+        app.edit_draft(&here.found(Role::Drafts, subject)[0]);
+        here.until("il s'ouvre encore", || app.writing.get_untracked().is_some());
+        let Shown(again) = app.writing.get_untracked().unwrap();
+        assert_eq!(again.draft().files, writing.draft().files);
+        again.to.set("lea@atelier.example".into());
+        app.preferences.send_delay.set(0);
+        app.send();
+        here.until("il part", || !here.found(Role::Sent, subject).is_empty());
+        assert!(here.found(Role::Sent, subject)[0].attached);
     }
 
     #[test]

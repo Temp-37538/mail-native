@@ -2,16 +2,21 @@
 use super::{reader::SIDE, sidebar::symbol_of, suggest::Suggestions};
 use crate::{
     app::{App, Writing},
+    files,
     menu::{Item, editing, under},
     motion::entering,
     ui::*,
     with,
 };
-use mail_data::text::{address_of, people};
+use mail_data::{
+    Joined,
+    text::{address_of, people},
+};
 use std::{cell::Cell, time::Duration};
 use zgx::{
     compose::prelude::*,
     input::{EventContext, InputEvent, Key},
+    platform::{FilePicker, PlatformService},
     reactive::Signal,
     scene::Insets,
     semantics::Live,
@@ -126,6 +131,70 @@ fn people_line(
         .child(suggestions.list().absolute().left(LABEL - 10.).top(LINE_HEIGHT - 4.))
 }
 
+/// The files that go with the mail, each with the way to take it off.
+fn joined(app: &App, writing: &Writing, cx: &mut Context) -> View {
+    let one = with!([app] move |file: &Joined| {
+        let name = files::parted(&file.name);
+        row()
+            .h(30.)
+            .pl(10.)
+            .pr(2.)
+            .gap(8.)
+            .items_center()
+            .rounded(8.)
+            .border_1()
+            .border_color(BORDER)
+            .child(
+                row()
+                    .child(text(name.0.to_owned()).text_size(13.).truncate().max_w(260.))
+                    .child(text(name.1.to_owned()).text_size(13.).shrink_0()),
+            )
+            .child(text(weight(file.bytes)).text_size(12.).text_color(FAINT).shrink_0())
+            .child(square_button(
+                icon(Icon::X, 13., FAINT),
+                26.,
+                &format!("Retirer {}", file.name),
+                "Retirer",
+                with!([app, file] move || app.unjoin(&file)),
+            ))
+    });
+    let (files, joining) = (writing.files.clone(), writing.joining.clone());
+    let files = switch_or_none(
+        with!([files, joining] move || (files.get(), joining.get() > 0)),
+        move |(files, is_joining), _| {
+            (is_joining || !files.is_empty()).then(|| {
+                row()
+                    .w_full()
+                    .pt(14.)
+                    .gap(8.)
+                    .flex_wrap()
+                    .items_center()
+                    .children(files.iter().map(&one).collect::<Vec<_>>())
+                    .when(is_joining, |view| view.child(muted("Ajout en cours…", 13.)))
+            })
+        },
+    )
+    .w_full();
+    // Many of them leave the text its room.
+    scroll(cx.state(0.)).scrollbar_style(edge_bar()).w_full().max_h(130.).shrink_0().child(files)
+}
+
+/// Has the person choose files to go with the mail.
+fn join_button(app: &App, cx: &mut Context) -> View {
+    let (platform, tasks) = (cx.try_service::<PlatformService>(), cx.tasks());
+    let choose = with!([app] move || {
+        let Some(platform) = platform.clone() else { return };
+        let picker = FilePicker { title: "Joindre des fichiers".into(), multiple: true, ..Default::default() };
+        let app = app.clone();
+        tasks.spawn(async move {
+            if let Ok(chosen) = platform.0.open_files(picker).await {
+                app.join(chosen);
+            }
+        });
+    });
+    quiet(Some(Icon::Clip), "Joindre").on_click(choose).tooltip("Joindre des fichiers, ou les glisser ici")
+}
+
 /// Takes the place of the mail open: what is quoted is in the text.
 pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
     // The lines of those in copy show once asked for, or when there are some.
@@ -209,6 +278,7 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .items_center()
         .child(primary(Some(Icon::Send), "Envoyer").on_click(with!([app] move || app.send())))
         .child(keys("Ctrl Entrée"))
+        .child(join_button(app, cx))
         .child(filling(problem(&writing.problem)))
         .child(quiet(None, "Abandonner").on_click(with!([app] move || app.drop_writing())));
     let content = column()
@@ -218,6 +288,7 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .items_stretch()
         .on_mount(with!([app] move |node| *app.pane.borrow_mut() = Some(node)))
         .on_event(keys_down)
+        .on_files_drop(with!([app] move |dropped, _| app.join(dropped.to_vec())))
         .child(top)
         .when(app.several(), |view| view.child(line("De", sender(app, writing))))
         .child(to)
@@ -225,6 +296,7 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .child(copies.flex_col().items_stretch().w_full().shrink_0().z(2))
         .child(line("Objet", filling(editing(field("Objet", &writing.subject)))))
         .child(editing(body).w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
+        .child(joined(app, writing, cx))
         .child(bottom);
     entering(column().w_full().h_full().items_start().child(content), Duration::from_millis(160), 8.)
 }

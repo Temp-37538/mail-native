@@ -3,7 +3,7 @@ use crate::{
     Home, KIND, Right, Rights, Sending,
     account::{Account, NAME},
     agents, asks, body_text,
-    drafts::{self, Drafts, Entry, is_draft},
+    drafts::{self, Drafts, Entry, File, is_draft},
     ear::Ear,
     flags, google,
     index::Held,
@@ -31,8 +31,8 @@ use io_pimdir::{
 };
 use jiff::Timestamp;
 use mail_data::{
-    Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, MailId, Mailbox, Message, Person, Query, Request,
-    Role, Search, Service, Summary,
+    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, Joined, MOST_JOINED, MailId, Mailbox,
+    Message, Person, Query, Request, Role, Search, Service, Summary,
     search::{Looked, searched},
     text::{address_of, fold, is_address, is_of_outlook, passage, people, short_line},
 };
@@ -40,6 +40,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
+    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -763,6 +764,11 @@ impl Store {
         lock(&self.state).drafts.aside.clone()
     }
 
+    /// Where the files are that go with its drafts.
+    pub fn joined(&self) -> Vec<PathBuf> {
+        lock(&self.state).drafts.files().map(|file| file.path.clone()).collect()
+    }
+
     pub(crate) fn home(&self) -> &Home {
         &self.home
     }
@@ -1212,6 +1218,7 @@ impl Store {
         let subject = draft.subject.split_whitespace().collect::<Vec<_>>().join(" ");
         options.push(format!("--subject={subject}"));
         options.push(format!("--body-file={}", text.to_string_lossy()));
+        options.extend(draft.files.iter().map(|file| format!("--attach={}", file.path.to_string_lossy())));
         let arguments: Vec<&str> =
             ["message", "compose"].into_iter().chain(options.iter().map(String::as_str)).collect();
         let output = tools::command(&self.home.tools.himalaya, &self.home.himalaya_config(), &arguments).output();
@@ -1584,6 +1591,18 @@ fn addresses(line: &str) -> Result<Vec<String>, Error> {
     people(line).map(|one| address_of(one).ok_or_else(|| refusal(one))).collect()
 }
 
+/// Whether the files of a mail are still there, and may leave together.
+fn check_files(files: &[Joined]) -> Result<(), Error> {
+    if let Some(gone) = files.iter().find(|file| !file.path.is_file()) {
+        let about = format!("La pièce jointe « {} » n'est plus là. Retire-la, puis joins-la de nouveau.", gone.name);
+        return Err(Error::Refused(about));
+    }
+    match files.iter().map(|file| file.bytes).sum::<u64>() > MOST_JOINED {
+        true => Err(Error::Refused("Les pièces jointes dépassent 25 Mo : le mail serait refusé.".into())),
+        false => Ok(()),
+    }
+}
+
 /// All those a mail goes to, each one once.
 fn all_recipients(draft: &Draft) -> Result<Vec<String>, Error> {
     recipients(&[&*draft.to, &draft.cc, &draft.bcc].join(","))
@@ -1717,7 +1736,12 @@ impl Mailbox for Store {
                 date: entry.date,
                 body: entry.body,
                 page: None,
-                attachments: Vec::new(),
+                attachments: entry
+                    .files
+                    .iter()
+                    .map(|File { name, bytes, .. }| Attachment { name: name.clone(), bytes: *bytes })
+                    .collect(),
+                files: entry.files.into_iter().map(|File { name, bytes, path }| Joined { name, bytes, path }).collect(),
                 reply_to: Vec::new(),
                 went_to: Vec::new(),
                 answers: entry.answers.map(|local| self.id(&local)),
@@ -1749,6 +1773,7 @@ impl Mailbox for Store {
             body,
             page,
             attachments,
+            files: Vec::new(),
             reply_to,
             went_to,
             answers: None,
@@ -1770,6 +1795,10 @@ impl Mailbox for Store {
     fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error> {
         let body = {
             let state = self.state()?;
+            if is_draft(id) {
+                let file = state.drafts.get(id)?.files.get(at).ok_or(Error::Missing)?;
+                return Ok(fs::read(&file.path)?);
+            }
             self.body(&state, id)?
         };
         parts::attachment(&body, at).ok_or(Error::Missing)
@@ -1895,11 +1924,13 @@ impl Mailbox for Store {
     }
 
     fn check(&self, draft: &Draft) -> Result<(), Error> {
-        all_recipients(draft).map(drop)
+        all_recipients(draft)?;
+        check_files(&draft.files)
     }
 
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
         let recipients = all_recipients(&draft)?;
+        check_files(&draft.files)?;
         // A draft first: nothing that follows can lose it.
         let saved = self.save_draft(id, draft.clone())?;
         let outcome = self.enqueue_mail(&saved, draft, recipients);

@@ -82,6 +82,7 @@ mod tests {
             body: "Bonjour,\n\nÀ demain.".into(),
             page: None,
             attachments: Vec::new(),
+            files: Vec::new(),
             reply_to: Vec::new(),
             went_to: vec!["moi@boite.example".into()],
             answers: None,

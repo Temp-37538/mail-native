@@ -1,10 +1,14 @@
 //! The files that come with a mail, once out of it. Windows is told that they
 //! come from the internet: its antivirus looks at them, and Word or Excel open
 //! them without their programs.
-use mail_data::text::{is_hidden, one_line};
+use mail_data::{
+    Error, Joined, MOST_JOINED,
+    text::{is_hidden, one_line},
+};
 pub use mail_store::mark::save;
 use std::{
-    fs, io,
+    collections::HashSet,
+    env, fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -132,6 +136,74 @@ pub fn open(data: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     open::that_detached(&path)
 }
 
+/// Where the copies are of the files that go with the drafts, each in a folder
+/// of its own.
+fn joined(data: Option<&Path>) -> PathBuf {
+    data.map_or_else(|| env::temp_dir().join("mail-native-demo"), Path::to_path_buf).join("joints")
+}
+
+/// A folder no other file has.
+fn new_folder(data: Option<&Path>) -> io::Result<PathBuf> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let folder = joined(data).join(format!("{now}-{}", COUNT.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
+/// Joins what came with another mail.
+pub fn join_bytes(data: Option<&Path>, name: &str, bytes: &[u8]) -> io::Result<Joined> {
+    let name = safe_name(name);
+    let path = new_folder(data)?.join(&name);
+    fs::write(&path, bytes)?;
+    Ok(Joined { name, bytes: bytes.len() as u64, path })
+}
+
+/// Joins files of this computer to a mail whose files already weigh `before`:
+/// all of them, or none and why.
+pub fn join(data: Option<&Path>, before: u64, chosen: &[PathBuf]) -> Result<Vec<Joined>, Error> {
+    let named = |path: &Path| safe_name(&path.file_name().unwrap_or_default().to_string_lossy());
+    let unread = |path: &Path, error: io::Error| {
+        Error::Refused(format!("« {} » ne se lit pas, il n'est pas joint : {error}.", named(path)))
+    };
+    let mut total = before;
+    for path in chosen {
+        let known = fs::metadata(path).map_err(|error| unread(path, error))?;
+        if !known.is_file() {
+            let about = format!("« {} » est un dossier : joins ses fichiers, ou compresse-le.", named(path));
+            return Err(Error::Refused(about));
+        }
+        total += known.len();
+    }
+    if total > MOST_JOINED {
+        return Err(Error::Refused("Un mail ne peut pas emporter plus de 25 Mo de pièces jointes.".into()));
+    }
+    let copy = |path: &PathBuf| {
+        let name = named(path);
+        let there = new_folder(data)?.join(&name);
+        // Its bytes alone: neither its rights nor where it came from.
+        let bytes = io::copy(&mut fs::File::open(path)?, &mut fs::File::create(&there)?)?;
+        Ok(Joined { name, bytes, path: there })
+    };
+    chosen.iter().map(|path| copy(path).map_err(|error| unread(path, error))).collect()
+}
+
+/// Erases these copies.
+pub fn leave(copies: &[PathBuf]) {
+    for folder in copies.iter().filter_map(|copy| copy.parent()) {
+        let _ = fs::remove_dir_all(folder);
+    }
+}
+
+/// Erases the copies that no draft has.
+pub fn sweep(data: &Path, kept: &[PathBuf]) {
+    let kept: HashSet<&Path> = kept.iter().filter_map(|copy| copy.parent()).collect();
+    let all = fs::read_dir(joined(Some(data))).into_iter().flatten().flatten().map(|entry| entry.path());
+    for folder in all.filter(|folder| !kept.contains(&**folder)) {
+        let _ = fs::remove_dir_all(folder);
+    }
+}
+
 /// Where a file is saved, unless told otherwise.
 pub fn downloads() -> Option<PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
@@ -211,6 +283,31 @@ mod tests {
         assert!(decode_image(&png(4000, 3000)).is_ok(), "une photo de téléphone");
         assert!(decode_image(&png(9000, 2)).is_err() && decode_image(&png(2, 9000)).is_err());
         assert!(decode_image(&png(6000, 6000)).is_err(), "plus de 64 Mo une fois ouverte");
+    }
+
+    #[test]
+    fn a_file_joined_is_kept_until_no_draft_has_it() {
+        let data = env::temp_dir().join(format!("mail-joints-{}", std::process::id()));
+        fs::create_dir_all(&data).unwrap();
+        let first = data.join("Plan é.pdf");
+        fs::write(&first, b"abc").unwrap();
+        let [one] = &join(Some(&data), 0, std::slice::from_ref(&first)).unwrap()[..] else { panic!() };
+        assert_eq!((&*one.name, one.bytes), ("Plan é.pdf", 3));
+        fs::remove_file(&first).unwrap();
+        assert_eq!(fs::read(&one.path).unwrap(), b"abc");
+        let other = join_bytes(Some(&data), "../a:b.txt", b"d").unwrap();
+        assert_eq!(other.name, "_a_b.txt");
+
+        let refused =
+            |before, chosen: &Path| join(Some(&data), before, &[chosen.to_path_buf()]).unwrap_err().to_string();
+        assert!(refused(MOST_JOINED, &one.path).contains("25 Mo"));
+        assert!(refused(0, &data).contains("dossier") && refused(0, &first).contains("ne se lit pas"));
+
+        sweep(&data, std::slice::from_ref(&one.path));
+        assert!(one.path.is_file() && !other.path.exists());
+        leave(std::slice::from_ref(&one.path));
+        assert!(!one.path.exists());
+        fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

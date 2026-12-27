@@ -1,7 +1,7 @@
 //! The accounts there are, and the passage from one state to the other.
 use crate::{
     app::{App, Exits, Peek},
-    erase,
+    erase, files,
     layout::Layout,
     preferences::Preferences,
     tasks::Tasks,
@@ -10,6 +10,7 @@ use mail_data::{Accounts, Error, Mailbox, Service};
 use mail_store::{Account, Home, Homes, Store, commands};
 use std::{
     cell::RefCell,
+    collections::HashSet,
     ops::Deref,
     rc::Rc,
     sync::{
@@ -115,6 +116,11 @@ impl Session {
                 }
                 Err(error) => failures.push(format!("{address} : {error}")),
             }
+        }
+        // With all the drafts known, and only then.
+        if failures.is_empty() && aside.is_empty() {
+            let kept: Vec<_> = session.stores.borrow().iter().flat_map(|store| store.joined()).collect();
+            files::sweep(&session.homes.data, &kept);
         }
         let none = session.stores.borrow().is_empty();
         match failures.is_empty() {
@@ -309,13 +315,20 @@ impl Session {
     fn leave(&self, number: u32) {
         let Some(store) = self.store(number) else { return };
         self.stores.borrow_mut().retain(|store| store.number() != number);
+        // A draft that changed address has its files in both.
+        let others: HashSet<_> = self.stores.borrow().iter().flat_map(|store| store.joined()).collect();
         self.busy.set(true);
         self.choose(None);
         self.address.set(String::new());
         self.password.set(String::new());
         self.show_mails();
         self.work(
-            move || store.forget(),
+            move || {
+                let mut joined = store.joined();
+                joined.retain(|file| !others.contains(file));
+                files::leave(&joined);
+                store.forget()
+            },
             |session, outcome| {
                 let outcome = outcome.and_then(|()| session.homes.write_agents());
                 if let Err(error) = outcome {

@@ -1,7 +1,7 @@
 //! The drafts, kept on this computer: not every server keeps those it is
 //! given. A mail being sent stays among them, hidden, until it has left.
 use crate::whole;
-use mail_data::{Before, Draft, Error, MailId, Person, Role, Summary, text::preview};
+use mail_data::{Before, Draft, Error, Joined, MailId, Person, Role, Summary, text::preview};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 
@@ -27,6 +27,9 @@ pub struct Entry {
     /// See [`Draft::instead_of`].
     #[serde(default)]
     pub instead_of: Option<String>,
+    /// See [`Draft::files`].
+    #[serde(default)]
+    pub files: Vec<File>,
     pub date: i64,
     #[serde(default)]
     starred: bool,
@@ -46,6 +49,13 @@ pub struct Entry {
     /// The request of an agent that it answers, see [`crate::requests`].
     #[serde(default)]
     pub request: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub name: String,
+    pub bytes: u64,
+    pub path: PathBuf,
 }
 
 impl Entry {
@@ -115,14 +125,15 @@ impl Drafts {
             date: entry.date,
             seen: true,
             starred: entry.starred,
-            attached: false,
+            attached: !entry.files.is_empty(),
         };
         self.entries.iter().filter(|entry| entry.is_listed()).map(|entry| Arc::new(summary(entry))).collect()
     }
 
     /// Saves over the draft `id`, or a new one.
     pub fn save(&mut self, id: Option<&str>, draft: Draft, date: i64) -> Result<String, Error> {
-        let Draft { to, cc, bcc, subject, body, answers, instead_of } = draft;
+        let Draft { to, cc, bcc, subject, body, answers, instead_of, files } = draft;
+        let files: Vec<_> = files.into_iter().map(|Joined { name, bytes, path }| File { name, bytes, path }).collect();
         let answers = answers.map(|id| id.local);
         let known = id.filter(|id| is_draft(id));
         let id = match known {
@@ -130,20 +141,21 @@ impl Drafts {
                 let entry = self.find(id)?;
                 // What the person touched is theirs. An agent may have deleted
                 // it while they were writing: it is back.
-                let same = (&entry.to, &entry.cc, &entry.bcc, &entry.subject, &entry.body)
-                    == (&to, &cc, &bcc, &subject, &body);
+                let same = (&entry.to, &entry.cc, &entry.bcc, &entry.subject, &entry.body, &entry.files)
+                    == (&to, &cc, &bcc, &subject, &body, &files);
                 (entry.by_agent, entry.trashed, entry.unseen) = (entry.by_agent && same, false, false);
                 (entry.to, entry.cc, entry.bcc) = (to, cc, bcc);
                 if entry.answers != answers {
                     entry.thread = None;
                 }
                 (entry.subject, entry.body, entry.answers, entry.date) = (subject, body, answers, date);
-                entry.instead_of = instead_of;
+                (entry.instead_of, entry.files) = (instead_of, files);
                 id.to_owned()
             }
             None => {
                 let number = self.entries.iter().map(|entry| entry.number).max().unwrap_or(0) + 1;
-                let entry = Entry { number, to, cc, bcc, subject, body, answers, instead_of, date, ..Entry::default() };
+                let entry =
+                    Entry { number, to, cc, bcc, subject, body, answers, instead_of, files, date, ..Entry::default() };
                 self.entries.push(entry);
                 format!("{PREFIX}{number}")
             }
@@ -206,6 +218,11 @@ impl Drafts {
     pub fn set_unseen(&mut self, id: &str) -> Result<(), Error> {
         self.find(id)?.unseen = true;
         self.write()
+    }
+
+    /// The files of every draft, those deleted or leaving too.
+    pub fn files(&self) -> impl Iterator<Item = &File> {
+        self.entries.iter().flat_map(|entry| &entry.files)
     }
 
     pub fn leaving(&self) -> Vec<Entry> {

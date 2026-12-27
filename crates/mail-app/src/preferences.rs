@@ -61,7 +61,7 @@ pub type Notify = Rc<dyn Fn(Vec<Notification>)>;
 
 pub struct Preferences {
     /// None for the fake mailboxes, which change nothing on this computer.
-    data: Option<PathBuf>,
+    pub data: Option<PathBuf>,
     /// Whether the pictures of a mail are fetched without asking.
     pub always_images: Signal<bool>,
     pub send_delay: Signal<u32>,

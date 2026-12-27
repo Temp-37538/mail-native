@@ -421,6 +421,7 @@ mod tests {
             body: String::new(),
             page: None,
             attachments: Vec::new(),
+            files: Vec::new(),
             reply_to: Vec::new(),
             went_to: Vec::new(),
             answers: None,

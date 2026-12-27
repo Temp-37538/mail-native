@@ -8,7 +8,7 @@
 //! of `outils/faux-google`, stands for the last two, and so does
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
 use mail_data::{
-    Accounts, Change, Draft, Error, Exchange, Folder, Found, Mailbox, Place, Query, Role, Search, Summary,
+    Accounts, Change, Draft, Error, Exchange, Folder, Found, Joined, Mailbox, Place, Query, Role, Search, Summary,
 };
 use mail_store::{
     Account, Home, Homes, Period, Right, Rights, Sending, Store, Tools,
@@ -861,6 +861,52 @@ fn gmail_an_answer_taken_up_again_follows_its_conversation() {
     let sent = received(&here.home.data.join("mails").join("objects")).into_iter();
     let sent: Vec<_> = sent.filter(|mail| mail.contains("Oui, bien s")).collect();
     assert!(!sent.is_empty() && sent.iter().all(|mail| mail.contains("In-Reply-To: <")), "{sent:?}");
+}
+
+/// They arrive as they were, whatever they hold.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_sends_files() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("joints");
+    here.store.exchange(true).expect("received");
+    let me = var("MAIL_ESSAI_ADRESSE").unwrap();
+    let folder = here.home.data.join("à joindre");
+    fs::create_dir_all(&folder).unwrap();
+    let every: Vec<u8> = (0..=255).cycle().take(3_000_000).collect();
+    let all = [("Plan é, n° 1.pdf", every), ("lignes.txt", b"a\nb\r\nc\r".to_vec()), ("vide", Vec::new())];
+    let files: Vec<_> = all
+        .iter()
+        .map(|(name, bytes)| {
+            let path = folder.join(name);
+            fs::write(&path, bytes).unwrap();
+            Joined { name: (*name).into(), bytes: bytes.len() as u64, path }
+        })
+        .collect();
+    let draft = Draft { to: me, subject: "Avec des fichiers".into(), body: "Voilà".into(), files, ..Draft::default() };
+    let saved = here.store.save_draft(None, draft.clone()).unwrap();
+    assert!(here.find(Role::Drafts, "Avec des fichiers").unwrap().attached);
+    assert_eq!(here.store.read(&saved).unwrap().files, draft.files);
+    assert_eq!(here.store.attachment(&saved, 1).unwrap(), all[1].1);
+
+    // Too heavy, or gone, it stays a draft and says why.
+    let mut heavy = draft.clone();
+    heavy.files[0].bytes = 26_000_000;
+    let mut gone = draft.clone();
+    gone.files[2].path = folder.join("parti");
+    for (wrong, why) in [(heavy, "25 Mo"), (gone, "vide")] {
+        assert!(here.store.send(Some(&saved), wrong).unwrap_err().to_string().contains(why));
+    }
+
+    here.store.send(Some(&saved), draft).unwrap();
+    assert_eq!(here.store.exchange(true).unwrap().waiting, 0);
+    let mail = here.wait_for(Role::Inbox, "Avec des fichiers");
+    let read = here.store.read(&mail.id.local).unwrap();
+    assert!(read.body.starts_with("Voilà"), "{}", read.body);
+    for (at, (name, bytes)) in all.iter().enumerate() {
+        assert_eq!(read.attachments[at].name, *name);
+        assert!(here.store.attachment(&mail.id.local, at).unwrap() == *bytes, "{name} a changé");
+    }
 }
 
 /// The mails kept in a folder, as they came.

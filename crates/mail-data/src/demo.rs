@@ -3,8 +3,8 @@
 mod mails;
 
 use crate::{
-    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, MailId, Mailbox, Message, Person,
-    Place, Query, Role, Service, Summary,
+    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, Joined, MailId, Mailbox, Message,
+    Person, Place, Query, Role, Service, Summary,
     accounts::addressees,
     search::{Looked, searched},
     text::{fold, preview},
@@ -22,6 +22,7 @@ struct Mail {
     /// Those in copy, then those in hidden copy.
     copies: [String; 2],
     attachments: Vec<Attachment>,
+    files: Vec<Joined>,
     /// See [`Draft::instead_of`].
     instead_of: Option<String>,
     /// See [`Draft::answers`].
@@ -38,7 +39,17 @@ impl Mail {
         let searched = searched(&format!("{} {}", from.name, from.address), [&**to].into_iter(), subject);
         let text = fold(&body);
         let summary = Arc::new(summary);
-        Self { summary, body, copies: Default::default(), attachments, instead_of: None, answers: None, searched, text }
+        Self {
+            summary,
+            body,
+            copies: Default::default(),
+            attachments,
+            files: Vec::new(),
+            instead_of: None,
+            answers: None,
+            searched,
+            text,
+        }
     }
 }
 
@@ -197,6 +208,7 @@ impl Mailbox for Demo {
             body: mail.body.clone(),
             page: None,
             attachments: mail.attachments.clone(),
+            files: mail.files.clone(),
             reply_to: mails::reply_to(&mail.summary.from.address),
             went_to: addressees(&mail.summary.to).into_iter().map(|person| person.address).collect(),
             answers: mail.answers.clone(),
@@ -258,11 +270,14 @@ impl Mailbox for Demo {
             date: (self.clock)(),
             seen: true,
             starred,
-            attached: false,
+            attached: !draft.files.is_empty(),
         };
         let at = state.mails.partition_point(|mail| mail.summary.date > summary.date);
+        let attachments =
+            draft.files.iter().map(|file| Attachment { name: file.name.clone(), bytes: file.bytes }).collect();
         let (copies, instead_of, answers) = ([draft.cc, draft.bcc], draft.instead_of, draft.answers);
-        let mail = Mail { copies, instead_of, answers, ..Mail::new(summary, draft.body, Vec::new()) };
+        let mail =
+            Mail { copies, instead_of, answers, files: draft.files, ..Mail::new(summary, draft.body, attachments) };
         state.mails.insert(at, mail);
         Ok(id)
     }
