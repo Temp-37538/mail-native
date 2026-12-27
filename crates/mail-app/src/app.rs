@@ -22,7 +22,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -61,6 +61,8 @@ const REST_MOST: Duration = Duration::from_secs(100);
 /// Why Microsoft takes no mail from here, for a recent account mostly.
 const BLOCKED: &str =
     "Microsoft n'autorise pas cette boîte à envoyer depuis une autre appli que la sienne. Envoie depuis outlook.com.";
+/// How often what is being written is saved.
+const KEEP_EVERY: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(5) };
 /// How often what arrives is shown, the first time.
 const SHOW_EVERY: Duration = Duration::from_secs(3);
 /// A place, for all the accounts or for one.
@@ -82,9 +84,20 @@ const ANSWER: &str = "Répondre";
 /// A mail being written.
 pub struct Writing {
     pub title: &'static str,
-    /// The draft it is saved over.
+    /// The draft that was opened.
     id: Option<MailId>,
     start: Draft,
+    /// Where it is kept, for the worker thread alone: what is asked there is
+    /// done in order, and each finds what the one before left.
+    kept: Arc<Mutex<Kept>>,
+    /// What it was when last saved, and in which account.
+    saved: RefCell<(Option<u32>, Draft)>,
+    /// Whether it was saved by itself since it is open.
+    is_kept: Cell<bool>,
+    /// Being saved by itself: the next time waits for it.
+    saving: Cell<bool>,
+    /// Whether `problem` is that it could not be.
+    is_unsaved: Cell<bool>,
     /// The account it leaves from.
     pub from: Signal<u32>,
     pub to: Signal<String>,
@@ -208,11 +221,81 @@ pub enum Link {
     Failed(String),
 }
 
+/// The draft of a mail being written.
+struct Kept {
+    /// The one that was opened, as it was.
+    opened: Option<(MailId, Draft)>,
+    /// The one it is saved over.
+    id: Option<MailId>,
+    /// Whether the one opened was written over.
+    is_changed: bool,
+    /// The app is closing: what was still asked comes too late.
+    is_over: bool,
+}
+
+impl Kept {
+    fn opened(&self) -> Option<&MailId> {
+        self.opened.as_ref().map(|(id, _)| id)
+    }
+
+    /// The draft to save over in this account.
+    fn place(&self, from: u32) -> Option<MailId> {
+        [self.id.as_ref(), self.opened()].into_iter().flatten().find(|id| id.account == from).cloned()
+    }
+
+    /// It is now in the draft `id`: the one made before, if another, goes.
+    fn settle(&mut self, accounts: &Accounts, id: Option<MailId>) {
+        self.is_changed |= id.is_some() && id.as_ref() == self.opened();
+        let before = std::mem::replace(&mut self.id, id);
+        if let Some(before) = before.filter(|before| self.id.as_ref() != Some(before) && self.opened() != Some(before))
+        {
+            // One draft too many loses nothing.
+            let _ = accounts.drop_draft(&before);
+        }
+    }
+
+    /// The person is done with it: the one opened does not stay behind in
+    /// another account.
+    fn leave(&self, accounts: &Accounts, from: u32) {
+        if let Some(id) = self.opened().filter(|id| id.account != from) {
+            let _ = accounts.change(id, Change::Move(Role::Trash));
+        }
+    }
+
+    fn save(&mut self, accounts: &Accounts, from: u32, draft: Draft) -> Result<MailId, Error> {
+        let id = accounts.save_draft(self.place(from).as_ref(), from, draft)?;
+        self.settle(accounts, Some(id.clone()));
+        Ok(id)
+    }
+
+    /// Puts all back as it was before the mail was opened.
+    fn forget(&mut self, accounts: &Accounts) -> Result<(), Error> {
+        self.settle(accounts, self.opened().cloned());
+        if let Some((id, draft)) = self.opened.as_ref().filter(|_| std::mem::take(&mut self.is_changed)) {
+            accounts.save_draft(Some(id), id.account, draft.clone())?;
+        }
+        Ok(())
+    }
+}
+
+/// A panic while it was held left it as it was.
+fn hold(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
+    kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl Writing {
     fn draft(&self) -> Draft {
         let [to, cc, bcc] = [&self.to, &self.cc, &self.bcc].map(Peek::get_untracked);
         let [subject, body] = [&self.subject, &self.body].map(Peek::get_untracked);
         Draft { to, cc, bcc, subject, body, answers: self.start.answers.clone() }
+    }
+
+    /// What is not saved yet, to do so while it is written.
+    fn unsaved(&self) -> Option<(u32, Draft)> {
+        let (from, draft) = (self.from.get_untracked(), self.draft());
+        let (account, saved) = &*self.saved.borrow();
+        let moved = account.is_some_and(|account| account != from);
+        (!self.leaving.get() && !draft.is_empty() && (moved || draft != *saved)).then_some((from, draft))
     }
 
     /// What is to be kept of it, if anything was typed.
@@ -433,6 +516,7 @@ impl App {
         });
         app.refresh();
         app.keep_up_to_date();
+        app.keep_what_is_written();
         Ok(app)
     }
 
@@ -1609,8 +1693,14 @@ impl App {
     fn show_writing(&self, title: &'static str, id: Option<MailId>, from: u32, start: Draft) {
         let r = &self.runtime;
         let Draft { to, cc, bcc, subject, body, .. } = start.clone();
+        let opened = id.clone().map(|id| (id, start.clone()));
         let writing = Writing {
             title,
+            kept: Arc::new(Mutex::new(Kept { opened, id: id.clone(), is_changed: false, is_over: false })),
+            saved: RefCell::new((id.as_ref().map(|id| id.account), start.clone())),
+            is_kept: Cell::new(false),
+            saving: Cell::new(false),
+            is_unsaved: Cell::new(false),
             id,
             start,
             from: r.signal(from),
@@ -1647,8 +1737,66 @@ impl App {
         if writing.leaving.get() {
             return;
         }
-        if let Some(draft) = writing.changed() {
-            self.save(&writing, draft, |app| app.tell("Brouillon enregistré"));
+        match writing.changed() {
+            Some(draft) => self.save(&writing, draft, |app| app.tell("Brouillon enregistré")),
+            None => self.forget(&writing),
+        }
+    }
+
+    /// Saves the mail being written now and then, so that neither a crash nor a
+    /// power cut loses it.
+    fn keep_what_is_written(&self) {
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            while !app.closed.get() {
+                zgx::timer::sleep(KEEP_EVERY).await;
+                if let Some(shown) = app.writing.get_untracked() {
+                    app.keep(shown);
+                }
+            }
+        });
+    }
+
+    fn keep(&self, shown: Shown) {
+        let writing = &shown.0;
+        let Some((from, draft)) = writing.unsaved().filter(|_| !writing.saving.replace(true)) else { return };
+        let is_new = !writing.is_kept.replace(true);
+        let (kept, as_saved) = (writing.kept.clone(), draft.clone());
+        let failed = shown.clone();
+        self.ask_or(
+            move |accounts| {
+                let mut kept = hold(&kept);
+                if kept.is_over { Ok(()) } else { kept.save(accounts, from, draft).map(drop) }
+            },
+            move |app, ()| {
+                let writing = &shown.0;
+                writing.saving.set(false);
+                // Unless it was abandoned meanwhile.
+                if writing.is_kept.get() {
+                    writing.saved.replace((Some(from), as_saved));
+                }
+                if writing.is_unsaved.take() {
+                    writing.problem.set(None);
+                }
+                if is_new {
+                    app.refresh();
+                }
+            },
+            move |_, error| {
+                let writing = &failed.0;
+                writing.saving.set(false);
+                writing.is_unsaved.set(true);
+                writing.problem.set(Some(format!("Le brouillon ne s'enregistre pas. {error}")));
+            },
+        );
+    }
+
+    /// Undoes what was saved by itself of a mail that is not to be kept.
+    fn forget(&self, writing: &Writing) {
+        if !writing.leaving.get() && writing.is_kept.take() {
+            writing.saved.replace((writing.id.as_ref().map(|id| id.account), writing.start.clone()));
+            let kept = writing.kept.clone();
+            self.ask(move |accounts| hold(&kept).forget(accounts), |app, ()| app.refresh());
         }
     }
 
@@ -1660,21 +1808,28 @@ impl App {
             return;
         }
         writing.problem.set(None);
-        let (id, from, draft) = (writing.id.clone(), writing.from.get_untracked(), writing.draft());
+        writing.is_unsaved.set(false);
+        let (kept, from, draft) = (writing.kept.clone(), writing.from.get_untracked(), writing.draft());
         let still = shown.clone();
         let delay = Duration::from_secs(self.preferences.send_delay.get_untracked().into());
         if !delay.is_zero() {
             let held = Held {
                 number: self.count(),
                 title: writing.title,
-                id: id.clone(),
+                id: None,
                 from,
                 draft: draft.clone(),
                 toast: Cell::new(0),
             };
             // A draft until it leaves: nothing can lose it.
             return self.ask_or(
-                move |accounts| accounts.hold(id.as_ref(), from, draft),
+                move |accounts| {
+                    let mut kept = hold(&kept);
+                    let id = accounts.hold(kept.place(from).as_ref(), from, draft)?;
+                    kept.settle(accounts, Some(id.clone()));
+                    kept.leave(accounts, from);
+                    Ok(id)
+                },
                 move |app, saved| {
                     if app.writing.with_untracked(|now| now.as_ref() == Some(&shown)) {
                         app.leave_writing();
@@ -1686,7 +1841,14 @@ impl App {
             );
         }
         self.ask_or(
-            move |accounts| accounts.send(id.as_ref(), from, draft),
+            move |accounts| {
+                let mut kept = hold(&kept);
+                let id = kept.place(from);
+                accounts.send(id.as_ref(), from, draft)?;
+                kept.settle(accounts, id);
+                kept.leave(accounts, from);
+                Ok(())
+            },
             move |app, ()| {
                 // Closed meanwhile, another may be open.
                 if app.writing.with_untracked(|now| now.as_ref() == Some(&shown)) {
@@ -1799,8 +1961,17 @@ impl App {
     pub fn let_go(&self) {
         if let Some(Shown(writing)) = self.writing.get_untracked() {
             self.writing.set(None);
-            if let Some(draft) = writing.changed().filter(|_| !writing.leaving.get()) {
-                let _ = self.accounts.save_draft(writing.id.as_ref(), writing.from.get_untracked(), draft);
+            // Being sent, it is in the hands of the worker thread.
+            if !writing.leaving.get() {
+                let (from, mut kept) = (writing.from.get_untracked(), hold(&writing.kept));
+                kept.is_over = true;
+                if let Some(draft) = writing.changed() {
+                    if kept.save(&self.accounts, from, draft).is_ok() {
+                        kept.leave(&self.accounts, from);
+                    }
+                } else if writing.is_kept.get() {
+                    let _ = kept.forget(&self.accounts);
+                }
             }
         }
         for Held { id, from, draft, .. } in self.sending.take() {
@@ -1810,9 +1981,14 @@ impl App {
     }
 
     fn save(&self, writing: &Writing, draft: Draft, then: impl FnOnce(&App) + 'static) {
-        let (id, from) = (writing.id.clone(), writing.from.get_untracked());
+        let (kept, from) = (writing.kept.clone(), writing.from.get_untracked());
         self.ask(
-            move |accounts| accounts.save_draft(id.as_ref(), from, draft),
+            move |accounts| {
+                let mut kept = hold(&kept);
+                let id = kept.save(accounts, from, draft)?;
+                kept.leave(accounts, from);
+                Ok(id)
+            },
             move |app, id| {
                 app.refresh();
                 if app.selected.with_untracked(|now| now.as_ref() == Some(&id)) {
@@ -1827,6 +2003,7 @@ impl App {
     pub fn drop_writing(&self) {
         let Some(writing) = self.writing.get_untracked() else { return };
         self.leave_writing();
+        self.forget(&writing.0);
         if writing.0.draft() != writing.0.start {
             let app = self.clone();
             let back = move || {
@@ -1853,6 +2030,7 @@ impl<T: Clone + 'static> Peek<T> for Signal<T> {
 mod tests {
     use super::*;
     use crate::trial::Trial;
+    use mail_data::{Mailbox, demo::Demo};
 
     #[test]
     fn no_two_accounts_have_the_same_letter() {
@@ -1994,6 +2172,127 @@ mod tests {
         here.app.write_with(Draft::default());
         here.app.let_go();
         assert_eq!((here.found(Role::Drafts, "Pas fini").len(), here.found(Role::Drafts, "").len()), (1, 0));
+    }
+
+    /// Begins a mail and types in it, until it is saved by itself.
+    fn being_written(here: &Trial, start: Draft, body: &str) -> Rc<Writing> {
+        here.app.write_with(start);
+        let Shown(writing) = here.app.writing.get_untracked().unwrap();
+        type_in(here, &writing, body);
+        writing
+    }
+
+    fn type_in(here: &Trial, writing: &Writing, body: &str) {
+        writing.body.set(body.into());
+        here.until("il s'enregistre", || writing.unsaved().is_none());
+    }
+
+    fn previews(here: &Trial, subject: &str) -> Vec<String> {
+        here.found(Role::Drafts, subject).iter().map(|mail| mail.preview.clone()).collect()
+    }
+
+    /// The other work asked for is done.
+    fn settle(here: &Trial) {
+        here.go_on(Duration::from_millis(250));
+    }
+
+    #[test]
+    fn what_is_written_is_saved_on_the_way_in_one_draft() {
+        let here = Trial::new();
+        let writing = being_written(&here, draft("Long"), "Un");
+        type_in(&here, &writing, "Un deux");
+        assert_eq!(previews(&here, "Long"), ["Un deux"]);
+        writing.body.set("Un deux trois".into());
+        here.app.stop_writing();
+        settle(&here);
+        assert_eq!(previews(&here, "Long"), ["Un deux trois"]);
+        // Nothing typed, nothing saved.
+        here.app.write_with(draft("Rien"));
+        settle(&here);
+        assert!(previews(&here, "Rien").is_empty());
+    }
+
+    #[test]
+    fn a_mail_abandoned_leaves_no_draft_and_can_come_back() {
+        let here = Trial::new();
+        let writing = being_written(&here, draft("Laissé"), "Un");
+        here.app.drop_writing();
+        settle(&here);
+        assert!(previews(&here, "Laissé").is_empty() && here.found(Role::Trash, "Laissé").is_empty());
+        here.app.writing.set(Some(Shown(writing.clone())));
+        type_in(&here, &writing, "Deux");
+        assert_eq!(previews(&here, "Laissé"), ["Deux"]);
+        // Emptied, or as it began: there is nothing to keep.
+        writing.body.set("Bonjour".into());
+        here.app.stop_writing();
+        settle(&here);
+        assert!(previews(&here, "Laissé").is_empty());
+    }
+
+    #[test]
+    fn a_draft_abandoned_is_as_it_was() {
+        let here = Trial::new();
+        being_written(&here, draft("Repris"), "Avant");
+        here.app.stop_writing();
+        settle(&here);
+        here.app.edit_draft(&here.found(Role::Drafts, "Repris")[0]);
+        here.until("il s'ouvre", || here.app.writing.get_untracked().is_some());
+        let Shown(writing) = here.app.writing.get_untracked().unwrap();
+        type_in(&here, &writing, "Après");
+        assert_eq!(previews(&here, "Repris"), ["Après"]);
+        here.app.drop_writing();
+        settle(&here);
+        assert_eq!(previews(&here, "Repris"), ["Avant"]);
+    }
+
+    #[test]
+    fn a_mail_saved_on_the_way_leaves_once() {
+        for delay in [0, 1] {
+            let here = Trial::new();
+            here.app.preferences.send_delay.set(delay);
+            being_written(&here, draft("Parti"), "Un");
+            here.app.send();
+            here.until("il part", || here.found(Role::Sent, "Parti").len() == 1);
+            settle(&here);
+            assert!(previews(&here, "Parti").is_empty());
+        }
+    }
+
+    #[test]
+    fn closing_the_app_adds_no_second_draft() {
+        let here = Trial::new();
+        let writing = being_written(&here, draft("Fermé"), "Un");
+        writing.body.set("Deux".into());
+        here.app.let_go();
+        assert_eq!(previews(&here, "Fermé"), ["Deux"]);
+    }
+
+    #[test]
+    fn a_draft_changes_account_whole() {
+        let boxes: Vec<Arc<Demo>> = (1..=2).map(|number| Arc::new(Demo::empty(number, || 0))).collect();
+        let all = boxes.iter().map(|one| one.clone() as Arc<dyn Mailbox>).collect();
+        let accounts = Accounts::new(all, None).unwrap();
+        let count = |at: usize, role| {
+            let folders = boxes[at].folders(&Default::default()).unwrap();
+            folders.iter().find(|folder| folder.role == role).unwrap().total
+        };
+        let drafts = || [count(0, Role::Drafts), count(1, Role::Drafts)];
+        let start = draft("x");
+        let id = accounts.save_draft(None, 1, start.clone()).unwrap();
+        let opened = Some((id.clone(), start.clone()));
+        let mut kept = Kept { opened, id: Some(id), is_changed: false, is_over: false };
+        // The one opened stays until the person is done.
+        kept.save(&accounts, 2, start.clone()).unwrap();
+        kept.save(&accounts, 2, start.clone()).unwrap();
+        assert_eq!(drafts(), [1, 1]);
+        kept.save(&accounts, 1, start.clone()).unwrap();
+        assert_eq!(drafts(), [1, 0]);
+        kept.save(&accounts, 2, start).unwrap();
+        kept.forget(&accounts).unwrap();
+        assert_eq!(drafts(), [1, 0]);
+        kept.save(&accounts, 2, draft("y")).unwrap();
+        kept.leave(&accounts, 2);
+        assert_eq!((drafts(), count(0, Role::Trash)), ([0, 1], 1));
     }
 
     #[test]

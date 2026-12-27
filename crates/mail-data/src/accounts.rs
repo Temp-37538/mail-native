@@ -207,6 +207,10 @@ impl Accounts {
         Ok(MailId { account: from, local })
     }
 
+    pub fn drop_draft(&self, id: &MailId) -> Result<(), Error> {
+        self.of(id.account)?.drop_draft(&id.local)
+    }
+
     /// Keeps a mail about to be sent among the drafts, if it can be.
     pub fn hold(&self, id: Option<&MailId>, from: u32, draft: Draft) -> Result<MailId, Error> {
         self.of(from)?.check(&draft)?;

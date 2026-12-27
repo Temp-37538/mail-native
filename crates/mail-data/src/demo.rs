@@ -255,6 +255,11 @@ impl Mailbox for Demo {
         }
     }
 
+    fn drop_draft(&self, id: &str) -> Result<(), Error> {
+        self.state().mails.retain(|mail| mail.summary.id.local != id);
+        Ok(())
+    }
+
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
         let id = self.save_draft(id, draft)?;
         self.change(&id, Change::Move(Role::Sent)).map(drop)

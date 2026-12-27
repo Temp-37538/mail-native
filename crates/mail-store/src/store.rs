@@ -1810,6 +1810,15 @@ impl Mailbox for Store {
         self.own()?.drafts.save(id, draft, Timestamp::now().as_second())
     }
 
+    fn drop_draft(&self, id: &str) -> Result<(), Error> {
+        let mut state = self.own()?;
+        // Once sent, it is what is left to tell what became of it.
+        if state.drafts.get(id).is_ok_and(|entry| entry.leaving.is_some()) {
+            return Err(Error::Missing);
+        }
+        state.drafts.remove(id)
+    }
+
     fn check(&self, draft: &Draft) -> Result<(), Error> {
         all_recipients(draft).map(drop)
     }
