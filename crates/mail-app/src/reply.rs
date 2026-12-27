@@ -21,8 +21,11 @@ fn prefixed(prefix: &str, subject: &str) -> String {
 
 pub fn reply(message: &Message) -> Draft {
     let quoted: String = shortened(&message.body).lines().map(|line| format!("> {line}\n")).collect();
+    // Where the sender asks for it: the person is told, see `Draft::instead_of`.
+    let elsewhere = !message.reply_to.is_empty();
     Draft {
-        to: message.from.address.clone(),
+        to: if elsewhere { message.reply_to.join(", ") } else { message.from.address.clone() },
+        instead_of: elsewhere.then(|| message.from.address.clone()),
         subject: prefixed("Re:", &message.subject),
         body: format!("\n\nLe {}, {} a écrit :\n{quoted}", clock::long(message.date), message.from.name),
         ..Draft::default()
@@ -70,6 +73,8 @@ mod tests {
             body: "Bonjour,\n\nÀ demain.".into(),
             page: None,
             attachments: Vec::new(),
+            reply_to: Vec::new(),
+            instead_of: None,
         }
     }
 
@@ -87,6 +92,17 @@ mod tests {
         assert_eq!((draft.to.as_str(), draft.subject.as_str()), ("lea@atelier.example", "Re: Plans"));
         assert!(draft.body.starts_with("\n\nLe "));
         assert!(draft.body.ends_with("> Bonjour,\n> \n> À demain.\n"));
+    }
+
+    #[test]
+    fn a_reply_goes_where_the_sender_asks_and_it_is_told() {
+        let asked = ["aide@atelier.example", "lea@atelier.example"].map(String::from);
+        let draft = reply(&Message { reply_to: asked[..1].to_vec(), ..message("Plans") });
+        assert_eq!((&*draft.to, draft.instead_of.as_deref()), (&*asked[0], Some("lea@atelier.example")));
+        let draft = reply(&Message { reply_to: asked.to_vec(), ..message("Plans") });
+        assert_eq!(draft.to, "aide@atelier.example, lea@atelier.example");
+        assert_eq!(reply(&message("Plans")).instead_of, None);
+        assert_eq!(forward(&Message { reply_to: asked.to_vec(), ..message("Plans") }).instead_of, None);
     }
 
     #[test]

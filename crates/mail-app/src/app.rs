@@ -212,7 +212,8 @@ impl Writing {
     fn draft(&self) -> Draft {
         let [to, cc, bcc] = [&self.to, &self.cc, &self.bcc].map(Peek::get_untracked);
         let [subject, body] = [&self.subject, &self.body].map(Peek::get_untracked);
-        Draft { to, cc, bcc, subject, body, answers: self.start.answers.clone() }
+        let Draft { answers, instead_of, .. } = self.start.clone();
+        Draft { to, cc, bcc, subject, body, answers, instead_of }
     }
 
     /// What is to be kept of it, if anything was typed.
@@ -231,6 +232,11 @@ impl Writing {
     /// An answer leaves from the address that has the mail.
     pub fn is_answer(&self) -> bool {
         self.start.answers.is_some()
+    }
+
+    /// Who wrote the mail answered, when they ask that the answer go elsewhere.
+    pub fn instead_of(&self) -> Option<&str> {
+        self.start.instead_of.as_deref()
     }
 
     /// Whether the recipient is known, and the text is what is to be typed.
@@ -1572,13 +1578,13 @@ impl App {
     }
 
     fn edit(&self, message: &Message) {
-        let Message { id, to, cc, bcc, subject, body, .. } = message.clone();
+        let Message { id, to, cc, bcc, subject, body, instead_of, .. } = message.clone();
         self.keep_from_leaving(&id);
         self.start_writing(
             "Brouillon",
             Some(id.clone()),
             id.account,
-            Draft { to, cc, bcc, subject, body, answers: None },
+            Draft { to, cc, bcc, subject, body, answers: None, instead_of },
         );
     }
 

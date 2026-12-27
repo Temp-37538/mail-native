@@ -1509,18 +1509,42 @@ impl Store {
     }
 }
 
+/// The fields a mail begins with, one on each line.
+fn headers(source: &[u8]) -> String {
+    let headers = String::from_utf8_lossy(&source[..source.len().min(64 * 1024)]).replace("\r\n", "\n");
+    headers.split("\n\n").next().unwrap_or_default().replace("\n ", " ").replace("\n\t", " ")
+}
+
+/// The first field of this name.
+fn field<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    let mut fields = headers.lines().filter_map(|line| line.split_once(':'));
+    fields.find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim())
+}
+
+/// Where the mail asks its answers to go, when that is not to `sender` alone.
+/// Whoever wrote it chose these: a single one that is not a plain address, or
+/// more of them than can be shown, and the answer goes to the sender.
+fn reply_to(source: &[u8], sender: &str) -> Vec<String> {
+    /// How many, and how long the field.
+    const MOST: (usize, usize) = (10, 4_000);
+    let headers = headers(source);
+    let Some(asked) = field(&headers, "Reply-To").filter(|asked| asked.len() <= MOST.1) else { return Vec::new() };
+    let mut known = HashSet::new();
+    let mut all: Vec<String> = mail::addresses(asked).into_iter().map(|one| one.address).collect();
+    all.retain(|address| known.insert(address.to_lowercase()));
+    let is_plain = all.len() <= MOST.0 && all.iter().all(|address| is_address(address));
+    let is_elsewhere = all.iter().any(|address| !address.eq_ignore_ascii_case(sender));
+    if is_plain && is_elsewhere { all } else { Vec::new() }
+}
+
 /// What makes the answer to `source` follow it in a conversation.
 fn thread_fields(source: &[u8]) -> String {
-    let headers = String::from_utf8_lossy(&source[..source.len().min(64 * 1024)]).replace("\r\n", "\n");
-    let headers = headers.split("\n\n").next().unwrap_or_default().replace("\n ", " ").replace("\n\t", " ");
-    let field = |name: &str| {
-        let mut fields = headers.lines().filter_map(|line| line.split_once(':'));
-        fields.find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim().to_owned())
-    };
+    let headers = headers(source);
+    let field = |name: &str| field(&headers, name);
     // Whoever wrote the mail chose them: only plain ones go in the answer.
     let plain = |id: &String| id.len() <= 900 && id.chars().all(|c| c.is_ascii_graphic() && !"<>".contains(c));
-    let Some(id) = field("Message-ID").and_then(|id| mail::message_id(&id)).filter(plain) else { return String::new() };
-    let mut thread = mail::message_ids(&field("References").or_else(|| field("In-Reply-To")).unwrap_or_default());
+    let Some(id) = field("Message-ID").and_then(mail::message_id).filter(plain) else { return String::new() };
+    let mut thread = mail::message_ids(field("References").or_else(|| field("In-Reply-To")).unwrap_or_default());
     thread.retain(|known| *known != id && plain(known));
     // The first of the conversation, then its latest.
     if thread.len() > 20 {
@@ -1671,6 +1695,8 @@ impl Mailbox for Store {
                 body: entry.body,
                 page: None,
                 attachments: Vec::new(),
+                reply_to: Vec::new(),
+                instead_of: entry.instead_of,
             });
         }
         let body = self.body(&state, id)?;
@@ -1684,7 +1710,22 @@ impl Mailbox for Store {
         // The rest is work on this mail alone.
         drop(state);
         let Parts { page, attachments } = Parts::of(&body);
-        Ok(Message { id, folder, from, to, cc, bcc, subject, date, body: body_text(&body), page, attachments })
+        let (reply_to, body) = (reply_to(&body, &from.address), body_text(&body));
+        Ok(Message {
+            id,
+            folder,
+            from,
+            to,
+            cc,
+            bcc,
+            subject,
+            date,
+            body,
+            page,
+            attachments,
+            reply_to,
+            instead_of: None,
+        })
     }
 
     fn passage(&self, id: &str, words: &[String]) -> Result<Option<String>, Error> {
@@ -2102,6 +2143,24 @@ mod tests {
         );
         assert_eq!(all_recipients(&draft("", "")).unwrap(), ["b@c.example"]);
         assert!(all_recipients(&draft("a@c.example", "zoé")).is_err());
+    }
+
+    #[test]
+    fn an_answer_goes_where_the_mail_asks() {
+        let asked = |field: &str| reply_to(format!("From: a@b.example\r\n{field}\r\n\r\nx").as_bytes(), "A@b.example");
+        assert_eq!(asked("Reply-To: \"Martin, Zoé\" <zoe@c.example>"), ["zoe@c.example"]);
+        assert_eq!(asked("reply-to: a@b.example,\r\n <l@c.example>, L@c.example"), ["a@b.example", "l@c.example"]);
+        // Nothing asked, the sender, no address, one that hides another, too many.
+        let hidden = format!("Reply-To: <zoe@c.example{}l@c.example>", " ".repeat(300));
+        let many = format!("Reply-To: {}", (0..11).map(|at| format!("p{at}@c.example,")).collect::<String>());
+        let long = format!("Reply-To: {}", "zoe@c.example,".repeat(400));
+        let refused =
+            ["X: y", "Reply-To: A@B.example", "Reply-To:", "Reply-To: zoe, l@c.example", &hidden, &many, &long];
+        for field in refused {
+            assert!(asked(field).is_empty(), "{field}");
+        }
+        // What the text says is not asked by the mail.
+        assert!(reply_to(b"Subject: x\r\n\r\nReply-To: zoe@c.example", "a@b.example").is_empty());
     }
 
     #[test]

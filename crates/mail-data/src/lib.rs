@@ -126,6 +126,10 @@ pub struct Message {
     pub body: String,
     pub page: Option<Arc<Page>>,
     pub attachments: Vec<Attachment>,
+    /// Where the sender asks the answers to go. Empty when that is to them.
+    pub reply_to: Vec<String>,
+    /// Known of a draft alone, see [`Draft::instead_of`].
+    pub instead_of: Option<String>,
 }
 
 /// A mail laid out by its sender, made harmless: see `mail_store::page`.
@@ -167,6 +171,8 @@ pub struct Draft {
     pub body: String,
     /// The mail it answers.
     pub answers: Option<MailId>,
+    /// Who wrote that mail, when they ask that the answer go elsewhere.
+    pub instead_of: Option<String>,
 }
 
 impl Draft {

@@ -19,6 +19,9 @@ pub struct Entry {
     pub body: String,
     #[serde(default)]
     pub answers: Option<String>,
+    /// See [`Draft::instead_of`].
+    #[serde(default)]
+    pub instead_of: Option<String>,
     pub date: i64,
     #[serde(default)]
     starred: bool,
@@ -119,7 +122,7 @@ impl Drafts {
 
     /// Saves over the draft `id`, or a new one.
     pub fn save(&mut self, id: Option<&str>, draft: Draft, date: i64) -> Result<String, Error> {
-        let Draft { to, cc, bcc, subject, body, answers } = draft;
+        let Draft { to, cc, bcc, subject, body, answers, instead_of } = draft;
         let answers = answers.map(|id| id.local);
         let known = id.filter(|id| is_draft(id));
         let id = match known {
@@ -132,11 +135,13 @@ impl Drafts {
                 (entry.by_agent, entry.trashed, entry.unseen) = (entry.by_agent && same, false, false);
                 (entry.to, entry.cc, entry.bcc) = (to, cc, bcc);
                 (entry.subject, entry.body, entry.answers, entry.date) = (subject, body, answers, date);
+                entry.instead_of = instead_of;
                 id.to_owned()
             }
             None => {
                 let number = self.entries.iter().map(|entry| entry.number).max().unwrap_or(0) + 1;
-                self.entries.push(Entry { number, to, cc, bcc, subject, body, answers, date, ..Entry::default() });
+                let entry = Entry { number, to, cc, bcc, subject, body, answers, instead_of, date, ..Entry::default() };
+                self.entries.push(entry);
                 format!("{PREFIX}{number}")
             }
         };
@@ -215,6 +220,18 @@ mod tests {
         assert!(Drafts::open(folder.join("absent.json"), 1).is_ok());
         assert!(Drafts::open(folder.clone(), 1).is_err());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_answer_that_goes_elsewhere_is_still_known_as_such() {
+        let file = std::env::temp_dir().join(format!("mail-brouillons-ailleurs-{}.json", std::process::id()));
+        let draft = Draft { instead_of: Some("lea@a.example".into()), ..Draft::default() };
+        let id = Drafts::open(file.clone(), 1).unwrap().save(None, draft, 1).unwrap();
+        let mut drafts = Drafts::open(file.clone(), 1).unwrap();
+        assert_eq!(drafts.get(&id).unwrap().instead_of.as_deref(), Some("lea@a.example"));
+        drafts.save(Some(&id), Draft::default(), 2).unwrap();
+        assert_eq!(drafts.get(&id).unwrap().instead_of, None);
+        fs::remove_file(file).unwrap();
     }
 
     #[test]

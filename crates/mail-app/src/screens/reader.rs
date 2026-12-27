@@ -421,6 +421,8 @@ mod tests {
             body: String::new(),
             page: None,
             attachments: Vec::new(),
+            reply_to: Vec::new(),
+            instead_of: None,
         };
         // The first in the smallest window, the last in a large one.
         const WIDE: f32 = 760.;
