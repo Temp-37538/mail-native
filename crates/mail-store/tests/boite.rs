@@ -803,6 +803,7 @@ fn gmail_sends_copies() {
         subject: "En copie".into(),
         body: format!("Bonjour,\n\n{}Il reste un pamplemousse.", "Une phrase de plus. ".repeat(40)),
         answers: None,
+        ..Draft::default()
     };
     let saved = here.store.save_draft(None, draft.clone()).unwrap();
     let kept = here.store.read(&saved).unwrap();

@@ -40,6 +40,12 @@ fn person(name: &str, address: &str) -> Person {
     Person { name: name.into(), address: address.into() }
 }
 
+/// Where a sender asks the answers to go, for the one that does.
+pub fn reply_to(sender: &str) -> Vec<String> {
+    let elsewhere = (sender == "suivi@colibri.example").then(|| "service.client@colibri.example".to_owned());
+    elsewhere.into_iter().collect()
+}
+
 struct Written {
     /// How long ago, in minutes.
     ago: i64,

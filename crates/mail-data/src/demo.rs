@@ -19,6 +19,8 @@ struct Mail {
     /// Those in copy, then those in hidden copy.
     copies: [String; 2],
     attachments: Vec<Attachment>,
+    /// See [`Draft::instead_of`].
+    instead_of: Option<String>,
     /// See [`searched`].
     searched: String,
     /// Its text, folded.
@@ -30,7 +32,8 @@ impl Mail {
         let Summary { from, to, subject, .. } = &summary;
         let searched = searched(&format!("{} {}", from.name, from.address), [&**to].into_iter(), subject);
         let text = fold(&body);
-        Self { summary: Arc::new(summary), body, copies: Default::default(), attachments, searched, text }
+        let summary = Arc::new(summary);
+        Self { summary, body, copies: Default::default(), attachments, instead_of: None, searched, text }
     }
 }
 
@@ -183,6 +186,8 @@ impl Mailbox for Demo {
             body: mail.body.clone(),
             page: None,
             attachments: mail.attachments.clone(),
+            reply_to: mails::reply_to(&mail.summary.from.address),
+            instead_of: mail.instead_of.clone(),
         })
     }
 
@@ -243,7 +248,8 @@ impl Mailbox for Demo {
             attached: false,
         };
         let at = state.mails.partition_point(|mail| mail.summary.date > summary.date);
-        let mail = Mail { copies: [draft.cc, draft.bcc], ..Mail::new(summary, draft.body, Vec::new()) };
+        let (copies, instead_of) = ([draft.cc, draft.bcc], draft.instead_of);
+        let mail = Mail { copies, instead_of, ..Mail::new(summary, draft.body, Vec::new()) };
         state.mails.insert(at, mail);
         Ok(id)
     }

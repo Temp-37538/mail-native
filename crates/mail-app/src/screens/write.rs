@@ -14,6 +14,7 @@ use zgx::{
     input::{EventContext, InputEvent, Key},
     reactive::Signal,
     scene::Insets,
+    semantics::Live,
 };
 
 const TOP: f32 = 42.;
@@ -37,6 +38,49 @@ fn goes_to(line: &str) -> Option<String> {
             Some(format!("{} destinataires : {named}{end}", all.len()))
         }
     }
+}
+
+/// What to say of an answer that does not go to who wrote the mail: they ask
+/// for that, as a shop does, or someone who wants what was meant for another.
+fn diverted(line: &str, sender: &str) -> Option<String> {
+    let all: Vec<String> = people(line).filter_map(address_of).collect();
+    if all.is_empty() || all.contains(&sender.to_lowercase()) {
+        return None;
+    }
+    let sender = if sender.is_empty() { String::new() } else { format!(", {sender}") };
+    let named = all.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join(", ");
+    Some(format!("Ta réponse ira à {named}, pas à l'expéditeur du mail{sender}. Vérifie l'adresse avant d'envoyer."))
+}
+
+/// Says it under the « À » field as long as it is so, with the way to answer
+/// the sender all the same.
+fn diverted_line(writing: &Writing) -> View {
+    let Some(sender) = writing.instead_of().map(str::to_owned) else { return column() };
+    let to = writing.to.clone();
+    let told = with!([to, sender] move || diverted(&to.get(), &sender));
+    switch_or_none(told, move |told, _| {
+        told.map(|told| {
+            let back = with!([to, sender] move || {
+                to.set(sender.clone());
+            });
+            row()
+                .w_full()
+                .pl(LABEL)
+                .py(8.)
+                .gap(10.)
+                .shrink_0()
+                .items_center()
+                .border_edges(Insets { bottom: 1., ..Default::default() })
+                .border_color(BORDER)
+                .child(icon(Icon::Alert, 16., DANGER))
+                .child(filling(text(told).text_size(13.).line_height(19.).text_wrap(true).live(Live::Polite)))
+                .when(!sender.is_empty(), |view| {
+                    view.child(quiet(None, "Répondre à l'expéditeur").mr(-14.).on_click(back))
+                })
+        })
+    })
+    .w_full()
+    .shrink_0()
 }
 
 /// A line of the form.
@@ -177,6 +221,7 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .child(top)
         .when(app.several(), |view| view.child(line("De", sender(app, writing))))
         .child(to)
+        .child(diverted_line(writing))
         .child(copies.flex_col().items_stretch().w_full().shrink_0().z(2))
         .child(line("Objet", filling(editing(field("Objet", &writing.subject)))))
         .child(editing(body).w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
@@ -224,6 +269,17 @@ fn sender(app: &App, writing: &Writing) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_that_goes_elsewhere_is_told() {
+        let sender = "Lea@a.example";
+        let told = diverted("aide@b.example", sender).unwrap();
+        assert!(told.contains("ira à aide@b.example, pas à l'expéditeur du mail, Lea@a.example."), "{told}");
+        for line in ["", "aide", "lea@a.example", "aide@b.example, Léa <lea@a.example>"] {
+            assert_eq!(diverted(line, sender), None, "{line}");
+        }
+        assert!(diverted("aide@b.example", "").is_some());
+    }
 
     #[test]
     fn everyone_the_mail_goes_to_is_told() {
