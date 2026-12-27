@@ -2,7 +2,12 @@
 //! given. A mail being sent stays among them, hidden, until it has left.
 use mail_data::{Before, Draft, Error, MailId, Person, Role, Summary, text::preview};
 use serde::{Deserialize, Serialize};
-use std::{fs, io::ErrorKind, path::PathBuf, sync::Arc};
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    path::PathBuf,
+    sync::Arc,
+};
 
 pub const FILE: &str = "brouillons.json";
 const PREFIX: &str = "brouillon-";
@@ -89,7 +94,12 @@ impl Drafts {
     fn write(&self) -> Result<(), Error> {
         let bytes = serde_json::to_vec_pretty(&self.entries).map_err(|error| Error::Storage(error.to_string()))?;
         let partial = self.file.with_extension("partiel");
-        fs::write(&partial, bytes)?;
+        let mut file = fs::File::create(&partial)?;
+        file.write_all(&bytes)?;
+        // On the disk before it takes the place of the other: else a power cut
+        // could leave an empty file there.
+        file.sync_all()?;
+        drop(file);
         Ok(fs::rename(&partial, &self.file)?)
     }
 
