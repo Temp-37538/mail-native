@@ -84,6 +84,7 @@ const AGENT: Duration = Duration::from_secs(10);
 const BELIEVED: Duration = Duration::from_secs(60 * 60);
 
 /// A mail as the store has it.
+#[derive(Clone)]
 struct Mail {
     seq: i64,
     /// Its key in the store, by which its number on the server is found.
@@ -404,6 +405,7 @@ impl State {
         if self.stamp.as_ref() == Some(&stamp) {
             return Ok(());
         }
+        let returning = self.returning();
         // Cut by an error, it would be half done.
         let before = self.stamp.take();
         let changed = match &before {
@@ -427,8 +429,26 @@ impl State {
         for one in self.moves.all() {
             show_moved(&mut self.folders, one);
         }
+        for (goal, mail) in returning {
+            keep_shown(&mut self.folders, &goal, mail);
+        }
         self.stamp = Some(stamp);
         Ok(())
+    }
+
+    /// The mails that Gmail moved, or is moving, where the person no longer
+    /// wants them, as they show now, and the folder to show each in. The
+    /// reception takes a mail out of a folder before it puts it in the other
+    /// one: for a while the store has it nowhere.
+    fn returning(&self) -> Vec<(String, Mail)> {
+        let returning = self.moves.all().iter().filter(|one| one.then.is_some());
+        let shown = returning.filter_map(|one| {
+            let is_goal = |folder: &&Mails| folder.collection == one.goal();
+            let folders = self.folders.iter().filter(is_goal).chain(&self.folders);
+            let mail = folders.flat_map(|folder| &folder.mails).find(|mail| mail.seq == one.seq)?;
+            Some((one.goal().to_owned(), Mail { still: Some(one.to.clone()), ..mail.clone() }))
+        });
+        shown.collect()
     }
 
     /// The mails to read again since `before`; nothing when all of them are.
@@ -632,6 +652,17 @@ fn show_moved(folders: &mut [Mails], one: &Move) {
     let summary = Summary { id, folder: to.role, ..(*mail.summary).clone() };
     (mail.summary, mail.still) = (Arc::new(summary), Some(place.clone()));
     to.mails.push(mail);
+}
+
+/// Shows a mail in this folder as it was last seen, when no folder has it.
+fn keep_shown(folders: &mut [Mails], goal: &str, mut mail: Mail) {
+    if folders.iter().any(|folder| folder.mails.iter().any(|known| known.seq == mail.seq)) {
+        return;
+    }
+    let Some(folder) = folders.iter_mut().find(|folder| folder.collection == goal) else { return };
+    let id = MailId { account: mail.summary.id.account, local: id(mail.seq, goal) };
+    mail.summary = Arc::new(Summary { id, folder: folder.role, ..(*mail.summary).clone() });
+    folder.mails.push(mail);
 }
 
 impl Store {
@@ -2252,5 +2283,53 @@ mod tests {
         trial.put("INBOX", 2, &[SEEN]);
         assert!(trial.update());
         assert_eq!(mail(&trial, 1), Some((seq, true)));
+    }
+
+    /// Taken back after Gmail was asked: it shows at home the whole time, even
+    /// while the store has it nowhere.
+    #[test]
+    fn a_mail_on_its_way_back_never_leaves_the_list() {
+        for is_quick in [true, false] {
+            let mut trial = Trial::new("retour");
+            trial.folder("INBOX", Some("inbox"));
+            trial.folder("Corbeille", Some("trash"));
+            for number in [2, 28] {
+                trial.put("INBOX", number, &[]);
+            }
+            let update = |trial: &mut Trial| trial.state.update(&trial.home, &trial.previews).unwrap();
+            let there = |trial: &Trial| (trial.count("INBOX"), trial.count("Corbeille"));
+            update(&mut trial);
+            let (home, away) = ((Some(2), Some(0)), (Some(1), Some(1)));
+            let inbox = |trial: &Trial| trial.state.folder(Role::Inbox).unwrap().mails.clone();
+            let mail = inbox(&trial).into_iter().find(|mail| mail.summary.subject == "Mail 2").unwrap();
+            let before = mail.summary.clone();
+            let (seq, uid, to) = (mail.seq, "2".to_owned(), "Corbeille".to_owned());
+            trial.state.moves.add(Move { seq, from: "INBOX".into(), to, uid, asked: false, then: None }).unwrap();
+            trial.state.moves.ask().unwrap();
+            update(&mut trial);
+            assert_eq!(there(&trial), away);
+            let one = trial.state.moves.all()[0].clone();
+            trial.state.moves.redirect(&one, "INBOX").unwrap();
+            if !is_quick {
+                update(&mut trial);
+                assert_eq!(there(&trial), home);
+            }
+            let is_same = |trial: &Trial| inbox(trial).iter().any(|mail| mail.summary == before);
+            trial.drop_mail("INBOX", 2);
+            for _ in 0..2 {
+                update(&mut trial);
+                assert!(there(&trial) == home && is_same(&trial));
+                trial.mark();
+            }
+            trial.put("Corbeille", 2, &[]);
+            update(&mut trial);
+            assert!(there(&trial) == home && is_same(&trial));
+            // It is there: Gmail is to be asked the way back.
+            assert_eq!(trial.state.settle_moves(true).unwrap(), 0);
+            update(&mut trial);
+            assert!(there(&trial) == home && is_same(&trial));
+            let back = &trial.state.moves.all()[0];
+            assert_eq!((&*back.from, &*back.to, back.asked), ("Corbeille", "INBOX", false));
+        }
     }
 }
