@@ -1,0 +1,64 @@
+name: Explorer
+on:
+  push:
+    branches: ["temp/project-thread-stloah"]
+    paths: [".github/workflows/explorer.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  voir:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      VERSION: 0.1.149
+      ZGX_RENDERER: gpu
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - shell: bash
+        run: |
+          mkdir out && gh api repos/$GITHUB_REPOSITORY/actions/runs/52059272317/artifacts --jq '.artifacts[]|"\(.id) \(.name)"'
+          id=$(gh api repos/$GITHUB_REPOSITORY/actions/runs/52059272317/artifacts --jq '.artifacts[]|select(.name|startswith("Mail-"))|.id')
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip > a.bin
+          if [ "$(head -c 2 a.bin)" = PK ]; then unzip -o a.bin -d out; else mv a.bin out/Mail-$VERSION.exe; fi; ls -la out
+          node outils/faux-google/serveur.mjs "$RUNNER_TEMP/google" > google.log 2>&1 &
+          sleep 5
+          echo "MAIL_GOOGLE=$(cygpath -w "$RUNNER_TEMP/google")" >> "$GITHUB_ENV"
+      - shell: pwsh
+        run: |
+          . ./outils/fenetre.ps1
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          Add-Type -Namespace Win -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, IntPtr e);'
+          function Open-Center { [Win.Keys]::keybd_event(0x5B,0,0,0); [Win.Keys]::keybd_event(0x4E,0,0,0); [Win.Keys]::keybd_event(0x4E,0,2,0); [Win.Keys]::keybd_event(0x5B,0,2,0); Start-Sleep 3 }
+          function Dump($why) {
+            "--- $why"
+            $all = [System.Windows.Automation.Condition]::TrueCondition
+            foreach ($w in [System.Windows.Automation.AutomationElement]::RootElement.FindAll("Children", $all)) {
+              "WIN [$($w.Current.Name)] [$($w.Current.ClassName)] $($w.Current.BoundingRectangle)"
+              if ($w.Current.ClassName -notlike "*CoreWindow*" -and $w.Current.Name -notlike "*otification*") { continue }
+              foreach ($e in $w.FindAll("Descendants", $all)) { "  [$($e.Current.Name)] $($e.Current.AutomationId) $($e.Current.ControlType.ProgrammaticName) $($e.Current.BoundingRectangle)" }
+            }
+          }
+          function See($n) { Save-Screen $n; Show-Log $n }
+          $app = Connect-Gmail
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          Open-Center; See a1; Dump "centre"
+          $all = [System.Windows.Automation.Condition]::TrueCondition
+          foreach ($w in [System.Windows.Automation.AutomationElement]::RootElement.FindAll("Children", $all)) {
+            if ($w.Current.ClassName -notlike "*CoreWindow*" -and $w.Current.Name -notlike "*otification*") { continue }
+            foreach ($e in $w.FindAll("Descendants", $all)) {
+              if ($e.Current.Name -like "*disturb*") {
+                "TOGGLE $($e.Current.Name)"
+                $p = $null
+                if ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { "etat $($p.Current.ToggleState)"; $p.Toggle(); "etat $($p.Current.ToggleState)" }
+                elseif ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke() }
+              }
+            }
+          }
+          Start-Sleep 1; See a2
+          Press "{ESC}" 2
+          Send-Mail "Plans & <salon>"
+          foreach ($i in 1..8) { Start-Sleep -Milliseconds 800; See "b$i" }
+          Dump "banniere"
+          Open-Center; See c1; Dump "centre apres"
