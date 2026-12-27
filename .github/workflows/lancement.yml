@@ -20,6 +20,8 @@ jobs:
         with: { pattern: "Mail-*", path: "recu/apres", merge-multiple: true, run-id: 52058327125, github-token: "${{ github.token }}" }
       - shell: pwsh
         run: |
+          ./.github/lancement.ps1
+          if (-not ("Start" -as [type])) { exit 1 }
           mkdir out, exes | Out-Null
           foreach ($one in "avant", "apres") {
             Get-ChildItem "recu/$one" -Recurse -Filter *.exe | Copy-Item -Destination "exes/$one.exe"

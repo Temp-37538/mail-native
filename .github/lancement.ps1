@@ -1,7 +1,7 @@
 # Mesure le lancement de l'appli sous Windows : voir lancement.yml.
 param([string]$Folder)
 Add-Type -AssemblyName System.Drawing
-$parts = @([System.Drawing.Bitmap].Assembly.Location) + @(Get-ChildItem "$PSHOME/System.Private.Windows.*.dll" | ForEach-Object FullName)
+$parts = @(Get-ChildItem "$PSHOME/ref/*.dll" | ForEach-Object FullName) + @([System.Drawing.Bitmap].Assembly.Location) + @(Get-ChildItem "$PSHOME/System.Private.Windows.*.dll" | ForEach-Object FullName)
 Add-Type -ReferencedAssemblies $parts -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
 public static class Start {
@@ -62,6 +62,7 @@ public static class Start {
 
 
 
+if (-not $Folder) { "Script pret"; return }
 foreach ($mode in "tiede", "froid") {
   $all = @{}
   foreach ($i in 0..$(if ($mode -eq "tiede") { 6 } else { 4 })) {
