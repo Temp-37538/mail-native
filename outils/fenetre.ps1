@@ -118,10 +118,3 @@ function Send-Mail($subject) {
   curl.exe -sSk --url smtps://localhost:4022 --user "moi@boite.example:abcdefghijklmnop" --mail-from moi@boite.example --mail-rcpt moi@boite.example -T mail.eml
   Test-That "Parti" ($LASTEXITCODE -eq 0)
 }
-function Show-Log($name) {
-  $from = [System.Drawing.Image]::FromFile("$pwd/$name.png")
-  $to = New-Object System.Drawing.Bitmap $from, ([int]($from.Width / 2)), ([int]($from.Height / 2))
-  $stream = [IO.MemoryStream]::new()
-  $to.Save($stream, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-  "IMG $name $([Convert]::ToBase64String($stream.ToArray()))"
-}

@@ -418,6 +418,8 @@ jobs:
           $app = Connect-Gmail
           Remove-Item 1-connexion.png, 2-gmail.png, 3-reception.png
           $data = "$env:LOCALAPPDATA/mail-native"
+          # Apres la premiere reception, plus ou moins longue ici.
+          foreach ($i in 1..30) { if (Get-Process carillon -ErrorAction SilentlyContinue) { break }; Start-Sleep -Seconds 1 }
           Test-That "A l'ecoute" (@(Get-Process carillon -ErrorAction SilentlyContinue).Count -eq 1)
           # Trois de suite : la verification de chaque minute n'y suffirait pas.
           foreach ($i in 1..3) {
@@ -492,8 +494,24 @@ jobs:
             $found
             Test-That $what ($found.Count -eq $count)
           }
+          # La place des notifications, en bas a droite de l'ecran : claire
+          # quand il y en a une, sur le noir du terminal.
+          function Test-Banner {
+            $picture = New-Object System.Drawing.Bitmap 1, 1
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(960, 690, 0, 0, $picture.Size)
+            $color = $picture.GetPixel(0, 0)
+            [Math]::Min([Math]::Min($color.R, $color.G), $color.B) -gt 200
+          }
           $app = Connect-Gmail
           Remove-Item 1-connexion.png, 2-gmail.png, 3-reception.png
+          # Windows Server est en « Ne pas deranger » : Windows et N ouvre la
+          # liste, le clavier est deja sur le bouton qui l'arrete.
+          Add-Type -Namespace Win -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte code, int what, IntPtr extra);'
+          foreach ($key in @(0x5B, 0), @(0x4E, 0), @(0x4E, 2), @(0x5B, 2)) { [Win.Keys]::keybd_event($key[0], 0, $key[1], [IntPtr]::Zero) }
+          Start-Sleep -Seconds 3
+          Press " " 1
+          Press "{ESC}" 1
+          Show-App $app
           Send-Mail "Devant"
           Start-Sleep -Seconds 8
           Save-Screen 50-devant
@@ -507,14 +525,13 @@ jobs:
           $app.CloseMainWindow() | Out-Null
           Start-Sleep -Seconds 2
           Test-That "Fenetre cachee" (-not (Test-Shown))
-          Send-Mail "Plans & <salon>"
-          foreach ($i in 1..12) { Start-Sleep -Milliseconds 900; Save-Screen "t$i"; Show-Log "t$i" }
-          Wait-Notices "Une notification" 1
+          Send-Mail "Plans du salon & <devis>"
+          foreach ($i in 1..80) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
+          Test-That "Affichee" (Test-Banner)
+          Start-Sleep -Milliseconds 700
           Save-Screen 52-notification
-          Get-ItemProperty "HKCU:/Software/Classes/AppUserModelId/fr.temp37538.mail-native" | Format-List DisplayName, IconUri
-          # Un clic dessus, en bas a droite de l'ecran.
-          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-          [Win.Mouse]::SetCursorPos($screen.Right - 200, $screen.Bottom - 80) | Out-Null
+          # Un clic dessus, tout de suite : elle ne reste que 5 secondes.
+          [Win.Mouse]::SetCursorPos(830, 660) | Out-Null
           Start-Sleep -Milliseconds 500
           [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
           Start-Sleep -Milliseconds 80
@@ -523,6 +540,8 @@ jobs:
           Save-Screen 53-apres-le-clic
           Test-That "Fenetre revenue" (Test-Shown)
           Test-That "Fenetre devant" (Get-Front)
+          $name = (Get-ItemProperty "HKCU:/Software/Classes/AppUserModelId/fr.temp37538.mail-native").DisplayName
+          Test-That "Au nom de Mail" ($name -eq "Mail")
           Wait-Notices "Notification partie" 0
           # Quitter ne laisse aucune notification derriere.
           $app.CloseMainWindow() | Out-Null
