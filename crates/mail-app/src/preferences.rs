@@ -1,11 +1,8 @@
 //! What the person chose in the settings, kept from one start to the next.
-use crate::native;
+use crate::{arrivals::Notice, native};
 use mail_store::{Period, Right, Rights, Sending, commands};
 use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc};
-use zgx::{
-    platform::Notification,
-    reactive::{Runtime, Signal},
-};
+use zgx::reactive::{Runtime, Signal};
 
 /// How long a mail waits before it leaves, in seconds.
 pub const DELAYS: [u32; 5] = [0, 5, 10, 20, 30];
@@ -57,7 +54,7 @@ impl Saved {
     }
 }
 
-pub type Notify = Rc<dyn Fn(Vec<Notification>)>;
+pub type Notify = Rc<dyn Fn(Vec<Notice>)>;
 
 pub struct Preferences {
     /// None for the fake mailboxes, which change nothing on this computer.

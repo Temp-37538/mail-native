@@ -543,6 +543,52 @@ jobs:
           $name = (Get-ItemProperty "HKCU:/Software/Classes/AppUserModelId/fr.temp37538.mail-native").DisplayName
           Test-That "Au nom de Mail" ($name -eq "Mail")
           Wait-Notices "Notification partie" 0
+          # Un code de connexion : le bouton le copie, la fenetre reste cachee.
+          $app.CloseMainWindow() | Out-Null
+          Start-Sleep -Seconds 2
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          $named = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, "Copier 482913")
+          Set-Clipboard "rien"
+          Send-Mail "482 913 est ton code de connexion"
+          foreach ($i in 1..80) {
+            $button = [Windows.Automation.AutomationElement]::RootElement.FindFirst("Descendants", $named)
+            if ($button) { break }
+            Start-Sleep -Milliseconds 250
+          }
+          Test-That "Bouton du code" $button
+          Start-Sleep -Milliseconds 700
+          Save-Screen 55-code
+          $place = $button.Current.BoundingRectangle
+          [Win.Mouse]::SetCursorPos($place.X + $place.Width / 2, $place.Y + $place.Height / 2) | Out-Null
+          Start-Sleep -Milliseconds 500
+          [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+          Start-Sleep -Milliseconds 80
+          [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+          Start-Sleep -Seconds 2
+          Save-Screen 56-code-copie
+          Test-That "Code copie" ((Get-Clipboard) -eq "482913")
+          Test-That "Fenetre toujours cachee" (-not (Test-Shown))
+          Wait-Notices "Notification du code partie" 0
+          # A cote du bouton, un clic ouvre le mail.
+          Send-Mail "Code de connexion : 771204"
+          $named = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, "Copier 771204")
+          foreach ($i in 1..80) {
+            $button = [Windows.Automation.AutomationElement]::RootElement.FindFirst("Descendants", $named)
+            if ($button) { break }
+            Start-Sleep -Milliseconds 250
+          }
+          Test-That "Second bouton" $button
+          Start-Sleep -Milliseconds 700
+          $place = $button.Current.BoundingRectangle
+          [Win.Mouse]::SetCursorPos($place.X + $place.Width / 2, $place.Y - 45) | Out-Null
+          Start-Sleep -Milliseconds 500
+          [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+          Start-Sleep -Milliseconds 80
+          [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+          Start-Sleep -Seconds 4
+          Save-Screen 57-code-ouvert
+          Test-That "Mail du code ouvert" (Test-Shown)
+          Test-That "Code pas recopie" ((Get-Clipboard) -eq "482913")
           # Quitter ne laisse aucune notification derriere.
           $app.CloseMainWindow() | Out-Null
           Start-Sleep -Seconds 2
@@ -636,7 +682,7 @@ jobs:
   publier:
     needs: [exe, verifier, lire, rouvrir, prevenir, notifier, montrer]
     # L'exe du proprietaire vient de main ; l'essai, publie a part, ne le remplace jamais.
-    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-jwrgbg", "temp/project-thread-stloah"]'), github.ref_name)
+    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-jwrgbg", "temp/project-thread-stloah", "temp/project-thread-qbop0j"]'), github.ref_name)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

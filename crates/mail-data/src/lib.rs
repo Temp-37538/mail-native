@@ -2,6 +2,7 @@
 //! mails. `mail_store::Store` y répond avec une vraie boîte, `demo::Demo` avec de
 //! faux mails.
 pub mod accounts;
+pub mod code;
 pub mod demo;
 pub mod search;
 pub mod text;

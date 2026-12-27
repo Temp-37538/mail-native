@@ -1,5 +1,5 @@
 //! The mails that arrive, and what Windows says of them.
-use mail_data::{Accounts, Folder, MailId, Summary, text::short_line};
+use mail_data::{Accounts, Folder, MailId, Summary, code::code, text::short_line};
 use std::{
     collections::{HashMap, hash_map::Entry},
     mem,
@@ -83,12 +83,25 @@ impl Arrivals {
     }
 }
 
-/// What to say of these mails, the oldest first.
-pub fn notifications(mails: &[Arc<Summary>]) -> Vec<Notification> {
-    if mails.len() > MOST {
-        return vec![together(mails)];
+/// What Windows shows, and the code that its button copies.
+#[derive(Clone)]
+pub struct Notice {
+    pub shown: Notification,
+    pub code: Option<String>,
+}
+
+/// What to say of these mails, the oldest first. Reads those told alone.
+pub fn notices(accounts: &Accounts, mails: &[Arc<Summary>]) -> Vec<Notice> {
+    match mails.len() {
+        0 => Vec::new(),
+        1..=MOST => mails.iter().map(|mail| Notice { shown: alone(mail), code: brought(accounts, mail) }).collect(),
+        _ => vec![Notice { shown: together(mails), code: None }],
     }
-    mails.iter().map(|mail| alone(mail)).collect()
+}
+
+/// The code to sign in that a mail brings.
+fn brought(accounts: &Accounts, mail: &Summary) -> Option<String> {
+    code(&mail.subject, &accounts.read(&mail.id).ok()?.body)
 }
 
 fn name(mail: &Summary) -> String {
@@ -198,14 +211,29 @@ mod tests {
 
     #[test]
     fn a_few_mails_are_told_one_by_one_and_many_together() {
-        let few = notifications(&[mail(1, "Léa"), mail(2, "")]);
+        let demo = Arc::new(Demo::new(1, clock::now));
+        let accounts = Accounts::new(vec![demo as Arc<dyn Mailbox>], None).unwrap();
+        let few: Vec<_> =
+            notices(&accounts, &[mail(1, "Léa"), mail(2, "")]).into_iter().map(|notice| notice.shown).collect();
         assert_eq!(few.iter().map(|one| &*one.title).collect::<Vec<_>>(), ["Léa", "lea@atelier.example"]);
         assert_eq!(few[0].body, "Plans\nBonjour");
         assert_eq!(told(few[0].tag.as_ref().unwrap()), Some(mail(1, "").id.clone()));
 
         let many: Vec<_> = ["Jean", "Léa", "Ana", "Léa"].iter().enumerate().map(|(at, name)| mail(at, name)).collect();
-        let [one] = &notifications(&many)[..] else { panic!("une seule") };
+        let [Notice { shown: one, .. }] = &notices(&accounts, &many)[..] else { panic!("une seule") };
         assert_eq!((&*one.title, &*one.body), ("4 nouveaux mails", "Léa, Ana, Jean"));
         assert_eq!(told(one.tag.as_ref().unwrap()), None);
+    }
+
+    #[test]
+    fn the_code_of_a_mail_comes_with_its_notification() {
+        let demo = Arc::new(Demo::new(1, clock::now));
+        let accounts = Accounts::new(vec![demo.clone() as Arc<dyn Mailbox>], None).unwrap();
+        let (now, arrivals) = (clock::now(), Arrivals::default());
+        arrivals.look(&accounts, 1, now);
+        demo.arrive("482 913 est ton code de connexion", "lea@atelier.example", now - 1);
+        demo.arrive("Devis 482913", "lea@atelier.example", now);
+        let notices = notices(&accounts, &arrivals.take(&accounts, 1, now));
+        assert_eq!(notices.iter().map(|notice| notice.code.as_deref()).collect::<Vec<_>>(), [Some("482913"), None]);
     }
 }

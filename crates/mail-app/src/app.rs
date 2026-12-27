@@ -1,6 +1,6 @@
 //! What the screens share: the mailbox, what is listed, the mail open.
 use crate::{
-    arrivals::{self, Arrivals},
+    arrivals::{self, Arrivals, Notice},
     clock, files,
     layout::Layout,
     preferences::Preferences,
@@ -581,11 +581,11 @@ impl App {
                 arrivals.look(accounts, number, clock::now());
                 let exchange = accounts.of(number)?.exchange(whole)?;
                 let arrived = if whole { arrivals.take(accounts, number, clock::now()) } else { Vec::new() };
-                Ok((exchange, arrived))
+                Ok((exchange, arrivals::notices(accounts, &arrived)))
             },
             move |app, answer| {
-                let answer = answer.map(|(exchange, arrived)| {
-                    app.tell_of(&arrived);
+                let answer = answer.map(|(exchange, notices)| {
+                    app.tell_of(notices);
                     exchange
                 });
                 line.exchanging.set(false);
@@ -605,10 +605,10 @@ impl App {
     }
 
     /// Has Windows tell of the mails that arrived.
-    fn tell_of(&self, arrived: &[Arc<Summary>]) {
+    fn tell_of(&self, notices: Vec<Notice>) {
         let notify = self.preferences.notify.borrow().clone();
-        if let Some(notify) = notify.filter(|_| !arrived.is_empty() && self.preferences.notices.get_untracked()) {
-            notify(arrivals::notifications(arrived));
+        if let Some(notify) = notify.filter(|_| !notices.is_empty() && self.preferences.notices.get_untracked()) {
+            notify(notices);
         }
     }
 
