@@ -555,6 +555,29 @@ jobs:
             if ($button) { break }
             Start-Sleep -Milliseconds 250
           }
+          if (-not $button) {
+            # ESSAI, a retirer : ce que l'ecran montre, dans le journal.
+            "Banniere : $(Test-Banner)"
+            powershell -NoProfile -Command {
+              [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+              [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory("fr.temp37538.mail-native") | ForEach-Object { $_.Content.GetXml() }
+            }
+            Get-ChildItem "$env:LOCALAPPDATA/mail-native" -Filter *.txt | ForEach-Object { $_.Name; Get-Content $_ }
+            Send-Mail "482 913 est ton code de connexion"
+            foreach ($i in 1..80) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
+            Start-Sleep -Milliseconds 700
+            foreach ($top in [Windows.Automation.AutomationElement]::RootElement.FindAll("Children", [Windows.Automation.Condition]::TrueCondition)) {
+              "FENETRE $($top.Current.Name) / $($top.Current.ClassName)"
+              if ($top.Current.ClassName -like "*CoreWindow*") {
+                $top.FindAll("Descendants", [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "   $($_.Current.Name) / $($_.Current.ClassName) / $($_.Current.BoundingRectangle)" }
+              }
+            }
+            $bounds = [System.Drawing.Rectangle]::new(500, 300, 524, 468)
+            $picture = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($bounds.X, $bounds.Y, 0, 0, $picture.Size)
+            $stream = [IO.MemoryStream]::new(); $picture.Save($stream, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            "IMAGE " + [Convert]::ToBase64String($stream.ToArray())
+          }
           Test-That "Bouton du code" $button
           Start-Sleep -Milliseconds 700
           Save-Screen 55-code
