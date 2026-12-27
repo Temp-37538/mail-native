@@ -140,6 +140,22 @@ impl Accounts {
         look
     }
 
+    /// The mails that the inbox of an account got since then, in epoch seconds,
+    /// each with whether its sender is blocked.
+    pub fn inbox_since(&self, account: u32, since: i64) -> Result<Vec<(Arc<Summary>, bool)>, Error> {
+        let place = Place::Folder(Role::Inbox);
+        let query = Query { place, search: None, unread_only: false, keep: None, blocked: Arc::default() };
+        let mails = self.of(account)?.find(&query)?.into_iter().map(|(_, mail)| mail);
+        let blocked = self.blocked().clone();
+        Ok(mails
+            .filter(|mail| mail.date >= since)
+            .map(|mail| {
+                let is_blocked = mail.is_blocked(&blocked);
+                (mail, is_blocked)
+            })
+            .collect())
+    }
+
     pub fn read(&self, id: &MailId) -> Result<Message, Error> {
         self.of(id.account)?.read(&id.local)
     }

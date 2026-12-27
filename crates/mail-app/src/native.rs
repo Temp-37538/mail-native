@@ -215,7 +215,8 @@ mod registry {
 #[cfg(windows)]
 mod known {
     use super::{HIDDEN, registry::*};
-    use std::ptr::null;
+    use std::{fs, path::Path, ptr::null};
+    use windows::{UI::Notifications::ToastNotificationManager, core::HSTRING};
 
     const NAME: &str = "Mail Native";
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -273,6 +274,27 @@ mod known {
         get(CHOSEN, "ProgId").as_deref() == Some(KIND)
     }
 
+    /// Where Windows looks for the name of the app over a notification.
+    fn known_as() -> String {
+        format!(r"Software\Classes\AppUserModelId\{}", crate::ID)
+    }
+
+    /// Gives the notifications the icon of the app, kept in this folder.
+    pub fn dress_notices(data: &Path) {
+        let icon = data.join("mail.png");
+        let is_there = icon.exists() || fs::write(&icon, include_bytes!("../assets/mail.png")).is_ok();
+        if let Some(icon) = icon.to_str().filter(|_| is_there) {
+            set(&known_as(), "IconUri", icon);
+        }
+    }
+
+    /// Takes back the notifications still there. Asks Windows, which may take
+    /// a while.
+    pub fn clear_notices() {
+        // Nothing to take back when the app never showed any.
+        let _ = ToastNotificationManager::History().and_then(|history| history.ClearWithId(&HSTRING::from(crate::ID)));
+    }
+
     /// Has Windows forget the app. It may start it no more, nor offer it.
     pub fn forget() -> bool {
         // All of them, even if one is refused.
@@ -281,8 +303,10 @@ mod known {
             remove(APPS, NAME),
             remove_all(CLASS),
             remove_all(CLIENT),
-            remove_all(&format!(r"Software\Classes\AppUserModelId\{}", crate::ID)),
+            remove_all(&known_as()),
         ];
+        // Windows writes this one itself, and holds nothing of a mail there.
+        remove_all(&format!(r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\{}", crate::ID));
         outcomes.iter().all(|done| *done)
     }
 
@@ -303,7 +327,10 @@ mod known {
 }
 
 #[cfg(windows)]
-pub use known::{forget, forget_window, is_mail_client, offer_as_mail_client, refresh, start_with_windows};
+pub use known::{
+    clear_notices, dress_notices, forget, forget_window, is_mail_client, offer_as_mail_client, refresh,
+    start_with_windows,
+};
 
 #[cfg(not(windows))]
 mod known {
@@ -321,6 +348,10 @@ mod known {
 
     pub fn refresh(_: bool) {}
 
+    pub fn dress_notices(_: &std::path::Path) {}
+
+    pub fn clear_notices() {}
+
     pub fn forget() -> bool {
         true
     }
@@ -329,4 +360,7 @@ mod known {
 }
 
 #[cfg(not(windows))]
-pub use known::{forget, forget_window, is_mail_client, offer_as_mail_client, refresh, start_with_windows};
+pub use known::{
+    clear_notices, dress_notices, forget, forget_window, is_mail_client, offer_as_mail_client, refresh,
+    start_with_windows,
+};

@@ -55,6 +55,8 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Une adresse reçue n'est gardée que si elle en est une seule (`mail_data::text::is_address`) : sinon, ni réponse ni suggestion. À partir de deux destinataires, l'écriture les nomme tous sous le champ « À ». Les suggestions commencent par ceux à qui on a écrit, et une adresse tapée en entier n'est jamais remplacée par Tab ou Entrée.
 - Fermer l'appli garde le mail en cours dans les brouillons. Supprimer ou modifier un brouillon pendant le délai d'envoi annule l'envoi.
 - Arrière-plan, coupé au départ : l'appli démarre avec Windows, cachée (`--arriere-plan`), et fermer la fenêtre la cache. La relancer la fait revenir, « Quitter » l'arrête.
+- Notifications de Windows (`notifications` dans `reglages.txt`), allumées au départ. `arrivals.rs` dit quels mails sont nouveaux : ceux qu'un échange ajoute à la boîte de réception, pas encore lus, d'un expéditeur non bloqué, et de moins de sept jours. La première réception d'un compte ne dit rien. Jusqu'à trois mails, une notification chacun ; au-delà, une seule pour tous.
+- `notices.rs` les montre par zgx, sauf si la fenêtre est devant. Un clic ouvre le mail. Elles partent dès que la fenêtre revient devant, et quand l'appli s'arrête : un clic n'ouvrirait plus rien. Fenêtre fermée, il faut l'arrière-plan. Un mail rangé d'office dans un autre dossier n'est pas annoncé.
 - Annuler un envoi, 5 secondes au départ : le mail reste un brouillon pendant ce temps (`App::hold`), donc rien ne se perd si l'appli s'arrête.
 - Le registre n'est touché que par `native.rs`, sous `HKCU`.
 - « Tout effacer de ce PC » (Général) retire les comptes et leurs accès (tout ce que l'appli a dans le coffre), le dossier de l'appli, le skill de Claude Code, le démarrage avec Windows et l'inscription comme client mail. Rien n'est envoyé aux serveurs : un mail qui attendait ne part pas, ce que la question dit avant. Ce que la fenêtre tient jusqu'à sa fermeture (pages de WebView2, sa place à l'écran) part ensuite, par un dernier processus `Mail.exe effacer` qui attend sa fin et ne touche à rien s'il reste un compte. Il reste l'exe, à supprimer à la main, et le cache de polices de zgx, sans rien de personnel. Le mot de passe d'application Google et l'autorisation Microsoft se retirent sur leurs sites. Essayé par `interface.yml` sur le faux Gmail.
@@ -125,8 +127,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 
 - joindre un fichier à un mail qu'on écrit, et garder les pièces jointes d'un mail qu'on transfère ;
 - ranger un mail dans un dossier de la personne, ou l'en sortir ;
-- les brouillons restent sur le PC ;
-- les notifications.
+- les brouillons restent sur le PC.
 
 ## À savoir
 

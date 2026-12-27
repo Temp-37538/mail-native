@@ -26,6 +26,8 @@ const BESIDE: f32 = 32.;
 const BLUR: f32 = 9.;
 const VEIL: Duration = Duration::from_millis(140);
 
+const NOTICES: &str = "Notifications de Windows";
+
 const ABOUT_LEAVING: &str = "Te déconnecter retire de ce PC l'accès, les mails, les brouillons et ce qui attend de \
                              partir de cette adresse. Les mails reçus et envoyés restent dans ta boîte, sur internet.";
 
@@ -257,6 +259,15 @@ fn general(app: &App, leaving: &Signal<Option<Leaving>>) -> View {
             app.kept(app.preferences.stay_in_background(on));
         }),
     );
+    let notices = toggle(
+        NOTICES,
+        with!([preferences] move || Some(preferences.notices.get())),
+        || true,
+        with!([app] move || {
+            let on = app.preferences.notices.with_untracked(|on| !on);
+            app.kept(app.preferences.tell_of_mails(on));
+        }),
+    );
     let quit = switch_or_none(
         with!([preferences] move || preferences.background.get()),
         with!([app] move |on, _| {
@@ -292,6 +303,12 @@ fn general(app: &App, leaving: &Signal<Option<Leaving>>) -> View {
             "Toujours afficher les images d'internet",
             "L'expéditeur peut alors savoir que tu as ouvert son mail.",
             images,
+        ))
+        .child(setting(
+            symbol(Icon::Bell),
+            NOTICES,
+            "Quand un mail arrive et que Mail n'est pas devant toi. Fenêtre fermée, il faut aussi le réglage suivant.",
+            notices,
         ))
         .child(setting(
             symbol(Icon::Window),
