@@ -502,6 +502,14 @@ jobs:
             $color = $picture.GetPixel(0, 0)
             [Math]::Min([Math]::Min($color.R, $color.G), $color.B) -gt 200
           }
+          # Un clic a cette place de l'ecran.
+          function Click-Screen($x, $y) {
+            [Win.Mouse]::SetCursorPos($x, $y) | Out-Null
+            Start-Sleep -Milliseconds 500
+            [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 80
+            [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+          }
           $app = Connect-Gmail
           Remove-Item 1-connexion.png, 2-gmail.png, 3-reception.png
           # Windows Server est en « Ne pas deranger » : Windows et N ouvre la
@@ -531,11 +539,7 @@ jobs:
           Start-Sleep -Milliseconds 700
           Save-Screen 52-notification
           # Un clic dessus, tout de suite : elle ne reste que 5 secondes.
-          [Win.Mouse]::SetCursorPos(830, 660) | Out-Null
-          Start-Sleep -Milliseconds 500
-          [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
-          Start-Sleep -Milliseconds 80
-          [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+          Click-Screen 830 660
           Start-Sleep -Seconds 4
           Save-Screen 53-apres-le-clic
           Test-That "Fenetre revenue" (Test-Shown)
@@ -543,6 +547,31 @@ jobs:
           $name = (Get-ItemProperty "HKCU:/Software/Classes/AppUserModelId/fr.temp37538.mail-native").DisplayName
           Test-That "Au nom de Mail" ($name -eq "Mail")
           Wait-Notices "Notification partie" 0
+          # Un code de connexion : le bouton le copie, la fenetre reste cachee.
+          $app.CloseMainWindow() | Out-Null
+          Start-Sleep -Seconds 2
+          Set-Clipboard "rien"
+          Send-Mail "482 913 est ton code de connexion"
+          foreach ($i in 1..80) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
+          Test-That "Code affiche" (Test-Banner)
+          Start-Sleep -Milliseconds 700
+          Save-Screen 55-code
+          Click-Screen 825 675
+          Start-Sleep -Seconds 2
+          Save-Screen 56-code-copie
+          Test-That "Code copie : $(Get-Clipboard)" ((Get-Clipboard) -eq "482913")
+          Test-That "Fenetre toujours cachee" (-not (Test-Shown))
+          Wait-Notices "Notification du code partie" 0
+          # Au-dessus du bouton, un clic ouvre le mail.
+          Send-Mail "Code de connexion : 771204"
+          foreach ($i in 1..80) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
+          Test-That "Second code affiche" (Test-Banner)
+          Start-Sleep -Milliseconds 700
+          Click-Screen 790 610
+          Start-Sleep -Seconds 4
+          Save-Screen 57-code-ouvert
+          Test-That "Mail du code ouvert" (Test-Shown)
+          Test-That "Code pas recopie" ((Get-Clipboard) -eq "482913")
           # Quitter ne laisse aucune notification derriere.
           $app.CloseMainWindow() | Out-Null
           Start-Sleep -Seconds 2
@@ -662,7 +691,7 @@ jobs:
   publier:
     needs: [exe, verifier, lire, rouvrir, prevenir, notifier, montrer]
     # L'exe du proprietaire vient de main ; l'essai, publie a part, ne le remplace jamais.
-    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-jwrgbg", "temp/project-thread-stloah", "temp/project-thread-4qgceb"]'), github.ref_name)
+    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-zcobx3-essai"]'), github.ref_name)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -118,6 +118,19 @@ pub fn on_back(take: impl Fn() -> bool + 'static) {
 #[cfg(not(windows))]
 pub fn on_back(_: impl Fn() -> bool + 'static) {}
 
+/// What Windows reads to show a notification with a button for this code.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn toast(title: &str, body: &str, code: &str, answer: &str) -> String {
+    let safe = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual>\
+         <actions><action content=\"Copier {}\" arguments=\"{answer}\"/></actions></toast>",
+        safe(title),
+        safe(body),
+        safe(code)
+    )
+}
+
 /// Starts the app out of sight, with Windows.
 pub const HIDDEN: &str = "--arriere-plan";
 
@@ -215,8 +228,16 @@ mod registry {
 #[cfg(windows)]
 mod known {
     use super::{HIDDEN, registry::*};
-    use std::{fs, path::Path, ptr::null};
-    use windows::{UI::Notifications::ToastNotificationManager, core::HSTRING};
+    use std::{fs, path::Path, ptr::null, sync::Mutex};
+    use windows::{
+        Data::Xml::Dom::XmlDocument,
+        Foundation::TypedEventHandler,
+        UI::Notifications::{
+            NotificationSetting, ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
+        },
+        core::{HSTRING, IInspectable, Interface, Result},
+    };
+    use zgx::platform::{Notification, NotifyError};
 
     const NAME: &str = "Mail Native";
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -290,6 +311,54 @@ mod known {
         set(&known_as(), "DisplayName", "Mail");
     }
 
+    /// Those with a button, the latest last: Windows tells of a click only
+    /// while they are held.
+    static HELD: Mutex<Vec<ToastNotification>> = Mutex::new(Vec::new());
+    const MOST_HELD: usize = 16;
+    /// What Windows answers when the button was clicked, not the rest.
+    const COPY: &str = "copier";
+
+    /// Shows a notification with a button for this code. `clicked` hears
+    /// whether it was the button, on a thread of Windows. The app must be known
+    /// already: see `dress_notices`.
+    pub fn notify_code(
+        shown: &Notification,
+        code: &str,
+        clicked: impl Fn(bool) + Send + 'static,
+    ) -> std::result::Result<(), NotifyError> {
+        let failed = |error: windows::core::Error| NotifyError::Failed(error.message());
+        let notifier =
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(crate::ID)).map_err(failed)?;
+        // It may not know before the first one is shown.
+        if notifier.Setting().is_ok_and(|setting| setting != NotificationSetting::Enabled) {
+            return Err(NotifyError::Denied(String::new()));
+        }
+        let toast = with_button(shown, code, clicked).map_err(failed)?;
+        notifier.Show(&toast).map_err(failed)?;
+        let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.push(toast);
+        let excess = held.len().saturating_sub(MOST_HELD);
+        held.drain(..excess);
+        Ok(())
+    }
+
+    fn with_button(
+        shown: &Notification,
+        code: &str,
+        clicked: impl Fn(bool) + Send + 'static,
+    ) -> Result<ToastNotification> {
+        let page = XmlDocument::new()?;
+        page.LoadXml(&HSTRING::from(super::toast(&shown.title, &shown.body, code, COPY)))?;
+        let toast = ToastNotification::CreateToastNotification(&page)?;
+        toast.SetTag(&HSTRING::from(shown.tag.as_deref().unwrap_or_default()))?;
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, what| {
+            let what = what.ok().and_then(|what| what.cast::<ToastActivatedEventArgs>()?.Arguments());
+            clicked(what.is_ok_and(|what| what == COPY));
+            Ok(())
+        }))?;
+        Ok(toast)
+    }
+
     /// Takes back the notifications still there. Asks Windows, which may take
     /// a while.
     pub fn clear_notices() {
@@ -330,7 +399,7 @@ mod known {
 
 #[cfg(windows)]
 pub use known::{
-    clear_notices, dress_notices, forget, forget_window, is_mail_client, offer_as_mail_client, refresh,
+    clear_notices, dress_notices, forget, forget_window, is_mail_client, notify_code, offer_as_mail_client, refresh,
     start_with_windows,
 };
 
@@ -352,6 +421,14 @@ mod known {
 
     pub fn dress_notices(_: &std::path::Path) {}
 
+    pub fn notify_code(
+        _: &zgx::platform::Notification,
+        _: &str,
+        _: impl Fn(bool) + Send + 'static,
+    ) -> Result<(), zgx::platform::NotifyError> {
+        Ok(())
+    }
+
     pub fn clear_notices() {}
 
     pub fn forget() -> bool {
@@ -363,6 +440,20 @@ mod known {
 
 #[cfg(not(windows))]
 pub use known::{
-    clear_notices, dress_notices, forget, forget_window, is_mail_client, offer_as_mail_client, refresh,
+    clear_notices, dress_notices, forget, forget_window, is_mail_client, notify_code, offer_as_mail_client, refresh,
     start_with_windows,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mail_cannot_write_in_its_notification() {
+        let page = toast("A & B", "<action content=\"x\"/>", "482913", "copier");
+        assert!(page.contains("<text>A &amp; B</text><text>&lt;action content=&quot;x&quot;/&gt;</text>"), "{page}");
+        assert!(
+            page.contains("content=\"Copier 482913\" arguments=\"copier\"") && page.matches("<action ").count() == 1
+        );
+    }
+}
