@@ -279,13 +279,15 @@ mod known {
         format!(r"Software\Classes\AppUserModelId\{}", crate::ID)
     }
 
-    /// Gives the notifications the icon of the app, kept in this folder.
+    /// Gives the notifications the icon of the app, kept in this folder, and its
+    /// name: zgx gives them that of the file, once, with the first one.
     pub fn dress_notices(data: &Path) {
         let icon = data.join("mail.png");
         let is_there = icon.exists() || fs::write(&icon, include_bytes!("../assets/mail.png")).is_ok();
         if let Some(icon) = icon.to_str().filter(|_| is_there) {
             set(&known_as(), "IconUri", icon);
         }
+        set(&known_as(), "DisplayName", "Mail");
     }
 
     /// Takes back the notifications still there. Asks Windows, which may take

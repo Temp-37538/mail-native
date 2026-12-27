@@ -1,12 +1,7 @@
 //! The notifications of Windows: shown unless the window is in front, gone
 //! once it is, and a click on one brings the window to its mail.
 use crate::{Mails, native, preferences::Preferences, tasks::Tasks, with};
-use std::{
-    cell::Cell,
-    path::{Path, PathBuf},
-    rc::Rc,
-    thread,
-};
+use std::{cell::Cell, path::PathBuf, rc::Rc, thread};
 use zgx::{
     compose::prelude::*,
     platform::{Notification, NotifyError, PlatformService},
@@ -60,11 +55,8 @@ impl Notices {
                     if desk.active.with_untracked(|active| *active) {
                         return;
                     }
-                    if let Some(data) = &desk.data {
-                        native::dress_notices(Path::new(data));
-                    }
                     shown.set(true);
-                    let show = show(platform.clone(), notices, desk.app.clone(), failed.clone());
+                    let show = show(platform.clone(), notices, desk.clone(), failed.clone());
                     desk.tasks.spawn(show);
                 });
                 desk.preferences.notify.replace(Some(Rc::new(notify)));
@@ -75,11 +67,15 @@ impl Notices {
 }
 
 /// One after the other, for the latest to be on top.
-async fn show(platform: Rc<PlatformService>, notices: Vec<Notification>, app: Mails, failed: Rc<Cell<bool>>) {
+async fn show(platform: Rc<PlatformService>, notices: Vec<Notification>, desk: Rc<Desk>, failed: Rc<Cell<bool>>) {
     for notice in notices {
-        let Err(error) = platform.0.notify(notice).await else { continue };
+        let outcome = platform.0.notify(notice).await;
+        if let Some(data) = &desk.data {
+            native::dress_notices(data);
+        }
+        let Err(error) = outcome else { continue };
         // Said once: it would be the same for each mail.
-        if let Some(app) = app().filter(|_| !failed.replace(true)) {
+        if let Some(app) = (desk.app)().filter(|_| !failed.replace(true)) {
             app.not_told(&match error {
                 NotifyError::Denied(_) => {
                     "Elles sont coupées pour Mail dans les Paramètres de Windows, Système, Notifications.".to_owned()

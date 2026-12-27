@@ -508,6 +508,7 @@ jobs:
           Start-Sleep -Seconds 2
           Test-That "Fenetre cachee" (-not (Test-Shown))
           Send-Mail "Plans & <salon>"
+          foreach ($i in 1..12) { Start-Sleep -Milliseconds 900; Save-Screen "t$i"; Show-Log "t$i" }
           Wait-Notices "Une notification" 1
           Save-Screen 52-notification
           Get-ItemProperty "HKCU:/Software/Classes/AppUserModelId/fr.temp37538.mail-native" | Format-List DisplayName, IconUri
