@@ -2289,8 +2289,9 @@ mod tests {
     /// while the store has it nowhere.
     #[test]
     fn a_mail_on_its_way_back_never_leaves_the_list() {
-        for is_quick in [true, false] {
-            let mut trial = Trial::new("retour");
+        // Windows keeps the folder of the first until its files are closed.
+        for (name, is_quick) in [("retour-vite", true), ("retour", false)] {
+            let mut trial = Trial::new(name);
             trial.folder("INBOX", Some("inbox"));
             trial.folder("Corbeille", Some("trash"));
             for number in [2, 28] {
