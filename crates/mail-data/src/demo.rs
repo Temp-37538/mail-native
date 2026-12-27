@@ -108,8 +108,7 @@ impl Mailbox for Demo {
             let is_there = summary.is_in(query.place, &query.blocked)
                 && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id));
             let Some(search) = &query.search else { return is_there.then_some(Found::People) };
-            let around = mail.searched.replace(&own, "");
-            let in_text = search.anywhere.iter().all(|word| mail.text.contains(word) || around.contains(word));
+            let in_text: Vec<bool> = search.anywhere.iter().map(|word| mail.text.contains(word)).collect();
             let names: Vec<String> = mail.attachments.iter().map(|file| fold(&file.name)).collect();
             let in_files = search.files.iter().all(|word| names.iter().any(|name| name.contains(word)));
             let is_written = matches!(summary.folder, Role::Sent | Role::Drafts);
@@ -119,7 +118,7 @@ impl Mailbox for Demo {
                     own: &own,
                     is_written,
                     attached: summary.attached,
-                    in_text,
+                    in_text: &in_text,
                     in_files,
                 })
             };

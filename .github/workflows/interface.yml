@@ -510,7 +510,8 @@ jobs:
 
   # Telechargeable sans compte GitHub, toujours a la meme adresse :
   # /releases/download/maquette/Mail.exe, et pour l'essai de tout ensemble,
-  # avant fusion, /releases/download/essai/Mail-essai.exe
+  # avant fusion, /releases/download/essai/Mail-essai-<version>.exe, un par version :
+  # les precedents restent.
   publier:
     needs: [exe, verifier, lire, rouvrir, prevenir, montrer]
     # L'exe du proprietaire vient de main ; l'essai, publie a part, ne le remplace jamais.
@@ -537,7 +538,7 @@ jobs:
           find recu -type f
           mkdir pub
           title=Mail file=Mail.exe
-          if [ "$TAG" = essai ]; then title="Mail, essai avant fusion" file=Mail-essai.exe; fi
+          if [ "$TAG" = essai ]; then title="Mail, essai avant fusion" file="Mail-essai-$VERSION.exe"; fi
           find recu -name 'Mail-*.exe' -exec cp {} "pub/$file" \;
           find recu -name '*.png' -exec cp {} pub/ \;
           notes="Version $VERSION. L'appli mail, un seul fichier : telecharger $file et l'ouvrir, sans installation. Elle se connecte a une boite Gmail ou Outlook et envoie de vrais mails. Les images montrent l'appli ouverte sous Windows par GitHub, sur un faux Gmail et des mails inventes."

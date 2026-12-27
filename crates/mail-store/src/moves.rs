@@ -21,6 +21,29 @@ pub struct Move {
     /// Gmail was asked: only the next reception tells where it is.
     #[serde(default)]
     pub asked: bool,
+    /// Where the person wants it since Gmail was asked: once the answer is
+    /// there, Gmail is asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<String>,
+}
+
+impl Move {
+    /// The folder where the person sees the mail.
+    pub fn goal(&self) -> &str {
+        self.then.as_deref().unwrap_or(&self.to)
+    }
+
+    /// What is left to ask once Gmail left the mail where it was.
+    pub fn stayed(self) -> Option<Self> {
+        let to = self.then.filter(|then| *then != self.from)?;
+        Some(Self { to, asked: false, then: None, ..self })
+    }
+
+    /// What is left to ask once Gmail moved the mail, which has this number in
+    /// the folder it reached.
+    pub fn arrived(self, uid: String) -> Option<Self> {
+        Some(Self { seq: self.seq, from: self.to, to: self.then?, uid, asked: false, then: None })
+    }
 }
 
 pub struct Moves {
@@ -86,9 +109,9 @@ impl Moves {
         &self.moves
     }
 
-    /// The one that brings this mail to this folder.
+    /// The one that shows this mail in this folder.
     pub fn to(&self, seq: i64, folder: &str) -> Option<&Move> {
-        self.moves.iter().rev().find(|one| one.seq == seq && one.to == folder)
+        self.moves.iter().rev().find(|one| one.seq == seq && one.goal() == folder)
     }
 
     pub fn add(&mut self, one: Move) -> Result<(), Error> {
@@ -96,11 +119,13 @@ impl Moves {
         self.write()
     }
 
-    /// Sends elsewhere a mail Gmail was not asked to move yet. Back where it
-    /// is, there is nothing left to ask.
+    /// Sends elsewhere a mail on its way. Back where it is, there is nothing
+    /// left to ask, unless Gmail already was.
     pub fn redirect(&mut self, one: &Move, to: &str) -> Result<(), Error> {
         if let Some(at) = self.moves.iter().position(|known| known == one) {
-            if one.from == to {
+            if one.asked {
+                self.moves[at].then = Some(to.to_owned()).filter(|to| *to != one.to);
+            } else if one.from == to {
                 self.moves.remove(at);
             } else {
                 self.moves[at].to = to.to_owned();
@@ -109,10 +134,11 @@ impl Moves {
         self.write()
     }
 
-    /// Takes the moves to ask, by the folders they leave and reach.
+    /// Takes the moves to ask, by the folders they leave and reach. One that
+    /// was asked and is to go elsewhere waits for the answer.
     pub fn ask(&mut self) -> Result<BTreeMap<(String, String), Vec<String>>, Error> {
         let mut groups: BTreeMap<_, Vec<String>> = BTreeMap::new();
-        for one in &mut self.moves {
+        for one in self.moves.iter_mut().filter(|one| one.then.is_none()) {
             one.asked = true;
             groups.entry((one.from.clone(), one.to.clone())).or_default().push(one.uid.clone());
         }
@@ -122,18 +148,33 @@ impl Moves {
         Ok(groups)
     }
 
-    /// What Gmail could not be asked waits again.
+    /// What Gmail could not be asked waits again. It may have heard all the
+    /// same: only the next reception tells for one to go elsewhere.
     pub fn wait(&mut self, (from, to): &(String, String)) -> Result<(), Error> {
-        for one in self.moves.iter_mut().filter(|one| one.from == *from && one.to == *to) {
+        for one in self.moves.iter_mut().filter(|one| one.from == *from && one.to == *to && one.then.is_none()) {
             one.asked = false;
         }
         self.write()
     }
 
-    pub fn retain(&mut self, keep: impl FnMut(&Move) -> bool) -> Result<(), Error> {
-        let before = self.moves.len();
-        self.moves.retain(keep);
-        if self.moves.len() == before { Ok(()) } else { self.write() }
+    /// Gmail left these mails where they were. One to go elsewhere still does.
+    pub fn refused(&mut self, (from, to): &(String, String), uids: &[String]) -> Result<(), Error> {
+        self.replace(|one| {
+            if one.from != *from || one.to != *to || !uids.contains(&one.uid) {
+                return Some(one);
+            }
+            one.stayed()
+        })
+    }
+
+    /// Puts in the place of each move what is left of it.
+    pub fn replace(&mut self, left: impl FnMut(Move) -> Option<Move>) -> Result<(), Error> {
+        let moves: Vec<_> = self.moves.iter().cloned().filter_map(left).collect();
+        if moves == self.moves {
+            return Ok(());
+        }
+        self.moves = moves;
+        self.write()
     }
 }
 
@@ -145,7 +186,7 @@ mod tests {
     fn a_move_waits_changes_and_is_taken_back() {
         let file = std::env::temp_dir().join(format!("mail-deplacements-{}.json", std::process::id()));
         let mut moves = Moves::open(file.clone()).unwrap();
-        let one = Move { seq: 1, from: "INBOX".into(), to: "T".into(), uid: "7".into(), asked: false };
+        let one = Move { seq: 1, from: "INBOX".into(), to: "T".into(), uid: "7".into(), asked: false, then: None };
         moves.add(one.clone()).unwrap();
         moves.redirect(&one, "A").unwrap();
         let mut again = Moves::open(file.clone()).unwrap();
@@ -166,6 +207,36 @@ mod tests {
         assert!(Moves::open(file.clone()).unwrap().all().is_empty());
         again.save().unwrap();
         assert_eq!(Moves::open(file.clone()).unwrap().all(), again.all());
+        fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_move_gmail_was_asked_is_taken_back_after_the_answer() {
+        let file = std::env::temp_dir().join(format!("mail-retours-{}.json", std::process::id()));
+        let mut moves = Moves::open(file.clone()).unwrap();
+        let one = Move { seq: 1, from: "INBOX".into(), to: "A".into(), uid: "7".into(), asked: false, then: None };
+        moves.add(one.clone()).unwrap();
+        let asked = moves.ask().unwrap();
+        moves.redirect(&moves.all()[0].clone(), "INBOX").unwrap();
+        // It shows at home, and is not asked twice, whatever Gmail heard.
+        assert!(moves.to(1, "A").is_none() && moves.to(1, "INBOX").is_some());
+        for route in asked.keys() {
+            moves.wait(route).unwrap();
+        }
+        assert!(moves.ask().unwrap().is_empty());
+        let mut again = Moves::open(file.clone()).unwrap();
+        let back = again.all()[0].clone();
+        assert_eq!(back.clone().stayed(), None);
+        let home = Move { from: "A".into(), to: "INBOX".into(), uid: "9".into(), ..one.clone() };
+        assert_eq!(back.clone().arrived("9".into()), Some(home));
+        // Wanted where it goes after all, then elsewhere.
+        again.redirect(&back, "A").unwrap();
+        assert_eq!(again.all()[0].then, None);
+        again.redirect(&again.all()[0].clone(), "T").unwrap();
+        for (route, uids) in &asked {
+            again.refused(route, uids).unwrap();
+        }
+        assert_eq!(again.all(), [Move { to: "T".into(), ..one }]);
         fs::remove_file(file).unwrap();
     }
 }

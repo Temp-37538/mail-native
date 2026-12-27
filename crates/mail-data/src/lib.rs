@@ -291,10 +291,13 @@ pub trait Mailbox: Send + Sync {
     /// The inbox is counted without the blocked mails.
     fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error>;
     /// The mails that are what is asked, in any order, and where what is
-    /// searched is in each. The preview of one is then the part of its text
-    /// that holds it, when it can be told.
+    /// searched is in each.
     fn find(&self, query: &Query) -> Result<Vec<(Found, Arc<Summary>)>, Error>;
-    /// The same mails, the latest first.
+    /// The part of a mail that holds one of these words, when its text does.
+    fn passage(&self, id: &str, words: &[String]) -> Result<Option<String>, Error> {
+        Ok(text::passage(&self.read(id)?.body, words))
+    }
+    /// The mails of `find`, the latest first.
     fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error> {
         let mut list: Vec<_> = self.find(query)?.into_iter().map(|(_, mail)| mail).collect();
         list.sort_by_key(|mail| std::cmp::Reverse(mail.date));

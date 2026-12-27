@@ -26,7 +26,7 @@ use std::{
         Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
     },
-    thread::{sleep, spawn},
+    thread::{scope, sleep, spawn},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -820,11 +820,12 @@ fn gmail_sends_copies() {
     let find = |typed: &str| {
         let query = Query { search: Some(Search::new(typed)), ..everywhere(Place::Everywhere) };
         let found = here.store.find(&query).unwrap().into_iter();
-        found.filter(|(_, mail)| mail.subject == "En copie").map(|(found, mail)| (found, mail.preview.clone())).next()
+        found.filter(|(_, mail)| mail.subject == "En copie").map(|(found, mail)| (found, mail.id.local.clone())).next()
     };
     assert_eq!(find("copie").unwrap().0, Found::Subject);
-    let (found, preview) = find("pamplemou").unwrap();
-    assert!(found == Found::Text && preview.contains("pamplemousse"), "{preview}");
+    let (found, id) = find("pamplemou").unwrap();
+    let passage = here.store.passage(&id, &["pamplemou".into()]).unwrap().unwrap();
+    assert!(found == Found::Text && passage.contains("pamplemousse"), "{passage}");
     assert!(find("à:zoe@bien objet:copie pamplemousse").is_some() && find("de:zoe").is_none());
     let query = Query { search: Some(Search::new("pj:")), ..everywhere(Place::Everywhere) };
     let all = here.store.list(&query).unwrap();
@@ -1485,4 +1486,56 @@ fn many_mails_change_at_once() {
     let refused: Vec<_> = (0..ids.len()).filter(|at| outcomes[*at].is_err()).collect();
     assert_eq!(refused, [1]);
     assert!(inbox(&here).is_empty());
+}
+
+/// Taken back while the server is told of the change, mails show again at
+/// once: nobody waits for the server.
+#[test]
+#[ignore = "il faut le faux Gmail ou le faux Outlook"]
+fn mails_taken_back_show_at_once() {
+    var("MAIL_GOOGLE").or(var("MAIL_MICROSOFT")).expect("jamais sur un vrai compte");
+    let here = open("retour");
+    here.store.exchange(true).expect("received");
+    let inbox = |trial: &Trial| trial.store.list(&everywhere(Place::Folder(Role::Inbox))).unwrap();
+    let before = inbox(&here);
+    let ids: Vec<String> = before.iter().map(|mail| mail.id.local.clone()).collect();
+    assert!(ids.len() > 1);
+    // From before Gmail is asked to after it moved them.
+    for after in [0, 150, 500, 1000, 1700, 2300] {
+        for role in [Role::Archive, Role::Trash] {
+            let change = |role| -> Vec<_> {
+                here.store.change_all(&ids, Change::Move(role)).into_iter().map(Result::unwrap).collect()
+            };
+            let changed = change(role);
+            assert!(inbox(&here).is_empty());
+            scope(|scope| {
+                let exchange = scope.spawn(|| here.store.exchange(true));
+                sleep(Duration::from_millis(after));
+                let start = Instant::now();
+                here.store.undo_all(changed).unwrap();
+                let took = start.elapsed();
+                assert!(took < Duration::from_millis(500), "{role:?} {after} ms : {took:?}");
+                // They stay there while the exchange goes on.
+                while !exchange.is_finished() {
+                    assert_eq!(inbox(&here), before, "{role:?} {after} ms, puis {:?}", start.elapsed());
+                    sleep(Duration::from_millis(20));
+                }
+                assert_eq!(exchange.join().unwrap().unwrap().held, 0);
+            });
+            assert_eq!(inbox(&here), before);
+            // Their text is there, wherever the server has them.
+            here.store.read(&ids[0]).unwrap();
+            for _ in 0..2 {
+                assert_eq!(here.store.exchange(true).unwrap().held, 0);
+                assert_eq!(inbox(&here), before);
+            }
+        }
+    }
+    // The server has them there too, once it was told of the way back.
+    for _ in 0..2 {
+        here.store.exchange(true).unwrap();
+    }
+    let there = open("retour-ailleurs");
+    there.store.exchange(true).unwrap();
+    assert_eq!(inbox(&there).len(), before.len());
 }
