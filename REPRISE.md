@@ -45,8 +45,8 @@
 
 ## Vitesse
 
-- 26 décembre 2026 : mesuré avec 50 000 mails sur un faux Gmail. Ce qui coûtait : toute la boîte relue après chaque réception (0,9 s, contre 4 ms), Neverest qui recharge toute la boîte chaque minute (12 s), un vieux mail marqué « lu » ou « suivi » qui n'arrive dans Gmail qu'après 15 s, et la mémoire. Une PR par sujet, « 10WH (10x Win Hunt) ». À essayer par le propriétaire.
-- 26 décembre 2026 : un mail arrive dès que le serveur le reçoit, au lieu d'attendre la minute. Essayé sur les faux Gmail et Outlook : à confirmer par le propriétaire sur ses vraies boîtes. Voir `crates/mail-app/README.md`, « À savoir ».
+- 26 décembre 2026 : mesuré avec 50 000 mails sur un faux Gmail. Ce qui coûtait : toute la boîte relue après chaque réception (0,9 s, contre 4 ms), Neverest qui recharge toute la boîte chaque minute (12 s), un vieux mail marqué « lu » ou « suivi » qui n'arrive dans Gmail qu'après 15 s, et la mémoire. Une PR par sujet, « 10WH (10x Win Hunt) ». Essayé et validé par le propriétaire (exe 0.1.131).
+- 26 décembre 2026 : un mail arrive dès que le serveur le reçoit, au lieu d'attendre la minute. Essayé et validé par le propriétaire (exe 0.1.131). Voir `crates/mail-app/README.md`, « À savoir ».
 - Déjà rapide, à ne pas reprendre : dessin de la fenêtre, passage d'un mail à l'autre, ouverture, démarrage d'une petite boîte.
 - Lire la boîte à part, sans la bloquer, a été essayé et écarté : la base répond parfois par une erreur.
 
@@ -61,6 +61,8 @@ Répéter sous Linux : `outils/telecharger.sh linux paquet`, `cargo build -p ess
 Construire les exe Windows sous Linux : `gcc-mingw-w64-x86-64`, puis `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc cargo build --release --locked --target x86_64-pc-windows-gnu`.
 
 La CI : un travail compile, les essais prennent son résultat et tournent ensemble, chacun sur son ordinateur avec ses faux serveurs (`interface.yml`). Un nouvel essai lent va dans son propre travail. Chaque workflow a son nom de cache : sans cela, le plus court efface celui des autres.
+
+L'exe du propriétaire, `Mail.exe`, sort de `main`. Un exe d'essai porte sa version (`Mail-essai-0.1.140.exe`) et ne remplace pas les précédents ; la branche qui le publie est dans le travail `publier` de `interface.yml`.
 
 ## Appris
 
