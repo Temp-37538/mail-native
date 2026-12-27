@@ -42,23 +42,16 @@ jobs:
           }
           function See($n) { Save-Screen $n; Show-Log $n }
           $app = Connect-Gmail
-          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
-          Open-Center; See a1; Dump "centre"
-          $all = [System.Windows.Automation.Condition]::TrueCondition
-          foreach ($w in [System.Windows.Automation.AutomationElement]::RootElement.FindAll("Children", $all)) {
-            if ($w.Current.ClassName -notlike "*CoreWindow*" -and $w.Current.Name -notlike "*otification*") { continue }
-            foreach ($e in $w.FindAll("Descendants", $all)) {
-              if ($e.Current.Name -like "*disturb*") {
-                "TOGGLE $($e.Current.Name)"
-                $p = $null
-                if ($e.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { "etat $($p.Current.ToggleState)"; $p.Toggle(); "etat $($p.Current.ToggleState)" }
-                elseif ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke() }
-              }
-            }
-          }
-          Start-Sleep 1; See a2
-          Press "{ESC}" 2
-          Send-Mail "Plans & <salon>"
-          foreach ($i in 1..8) { Start-Sleep -Milliseconds 800; See "b$i" }
-          Dump "banniere"
-          Open-Center; See c1; Dump "centre apres"
+          Add-Type -Namespace Win -Name Front -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
+          function State { "vue $([Win.Mouse]::IsWindowVisible($script:window)) devant $([Win.Front]::GetForegroundWindow() -eq $script:window)" }
+          Open-Center; Press " " 1; See a1; Press "{ESC}" 1
+          Show-App $app
+          Click-At $app 72 692 1; Click-At $app 130 188 1; Click-At $app 942 500 1; Press "{ESC}" 1
+          $app.CloseMainWindow() | Out-Null; Start-Sleep 2; State
+          Send-Mail "Plans du salon"
+          foreach ($i in 1..5) { Start-Sleep -Milliseconds 700; See "b$i" }
+          [Win.Mouse]::SetCursorPos(830, 640) | Out-Null; Start-Sleep 1
+          [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 80; [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+          Start-Sleep 4; See c1; State
+          $app.CloseMainWindow() | Out-Null; Start-Sleep 2; State
+          Send-Mail "Un"; Send-Mail "Deux"; Start-Sleep 6; See d1; Open-Center; See d2
