@@ -98,6 +98,10 @@ pub struct Writing {
     leaving: Cell<bool>,
 }
 
+/// A mail found by its text, and where to show the part that was found: empty
+/// when its text does not hold it.
+type Awaited = (MailId, Arc<Search>, Signal<Option<String>>);
+
 /// Mails about to move.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moving {
@@ -265,6 +269,10 @@ pub struct Shared {
     pub items: Signal<Vec<Arc<Summary>>>,
     /// Where each section of a search begins among them.
     pub sections: Signal<Vec<(usize, Found)>>,
+    /// The search they answer: the one typed may be further on.
+    pub sought: RefCell<Arc<Search>>,
+    /// The lines that wait for the part of their mail that was found.
+    passages: RefCell<Vec<Awaited>>,
     /// Those of the addresses to suggest, read as a mail is begun.
     pub people: Signal<Vec<Person>>,
     pub loaded: Signal<bool>,
@@ -379,6 +387,8 @@ impl App {
             unread_only: r.signal(false),
             items: r.signal(Vec::new()),
             sections: r.signal(Vec::new()),
+            sought: RefCell::default(),
+            passages: RefCell::default(),
             people: r.signal(Vec::new()),
             loaded: r.signal(false),
             offset: r.signal(0.),
@@ -748,12 +758,14 @@ impl App {
             };
             (if place == Place::Everywhere { None } else { self.only.get() }, query)
         });
+        let sought = Arc::new(query.search.clone().unwrap_or_default());
         self.ask(
             // Typed further meanwhile: only the last question is answered.
             move |accounts| Ok((latest.load(Ordering::Relaxed) == turn).then(|| accounts.look(only, query))),
             move |app, look| {
                 let look = look.filter(|_| app.turn.load(Ordering::Relaxed) == turn);
                 if let Some(Look { folders, items, sections, problem }) = look {
+                    app.sought.replace(sought);
                     app.runtime.batch(|| {
                         app.folders.set(folders);
                         app.sections.set(sections);
@@ -764,6 +776,56 @@ impl App {
                     if let Some(error) = problem {
                         app.fail(error);
                     }
+                }
+            },
+        );
+    }
+
+    /// Reads the part of a mail where this search was found, for a line that
+    /// shows. Those of the lines made at the same time are read together.
+    pub fn seek_passage(&self, id: &MailId, search: &Arc<Search>, shown: &Signal<Option<String>>) {
+        let is_first = {
+            let mut waiting = self.passages.borrow_mut();
+            waiting.push((id.clone(), search.clone(), shown.clone()));
+            waiting.len() == 1
+        };
+        if is_first {
+            let app = self.clone();
+            self.tasks.spawn(async move { app.seek_passages() });
+        }
+    }
+
+    fn seek_passages(&self) {
+        let waiting = self.passages.take();
+        // The lines of an earlier search are gone.
+        let sought = self.sought.borrow().clone();
+        let waiting: Vec<_> = waiting.into_iter().filter(|(_, search, _)| *search == sought).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let ids: Vec<_> = waiting.iter().map(|(id, ..)| id.clone()).collect();
+        let (latest, turn) = (self.turn.clone(), self.turn.load(Ordering::Relaxed));
+        self.ask(
+            move |accounts| {
+                let mut parts = Vec::new();
+                for id in &ids {
+                    // A new question goes first, and what is left comes after.
+                    if !parts.is_empty() && latest.load(Ordering::Relaxed) != turn {
+                        break;
+                    }
+                    parts.push(accounts.passage(id, &sought).ok().flatten().unwrap_or_default());
+                }
+                Ok(parts)
+            },
+            move |app, parts| {
+                let mut waiting = waiting.into_iter();
+                app.runtime.batch(|| {
+                    for (part, (_, _, shown)) in parts.into_iter().zip(waiting.by_ref()) {
+                        shown.set(Some(part));
+                    }
+                });
+                for (id, search, shown) in waiting {
+                    app.seek_passage(&id, &search, &shown);
                 }
             },
         );

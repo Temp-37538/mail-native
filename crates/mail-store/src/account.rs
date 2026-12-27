@@ -49,7 +49,7 @@ pub struct Account {
 
 impl Account {
     /// The account of this address, with the servers its domain is known for.
-    fn known(address: &str) -> Result<Self, Error> {
+    pub(crate) fn known(address: &str) -> Result<Self, Error> {
         let (imap, smtp, files_sent) = match (std::env::var("MAIL_SERVEURS"), address.rsplit('@').next()) {
             // A server of this computer, as « imap://… smtp://… ».
             (Ok(servers), _) => {

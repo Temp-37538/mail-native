@@ -11,6 +11,7 @@ mod ear;
 mod flags;
 mod google;
 mod homes;
+mod index;
 pub mod mark;
 mod microsoft;
 mod moves;
