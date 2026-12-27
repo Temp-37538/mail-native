@@ -502,6 +502,14 @@ jobs:
             $color = $picture.GetPixel(0, 0)
             [Math]::Min([Math]::Min($color.R, $color.G), $color.B) -gt 200
           }
+          # Un clic a cette place de l'ecran.
+          function Click-Screen($x, $y) {
+            [Win.Mouse]::SetCursorPos($x, $y) | Out-Null
+            Start-Sleep -Milliseconds 500
+            [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 80
+            [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+          }
           $app = Connect-Gmail
           Remove-Item 1-connexion.png, 2-gmail.png, 3-reception.png
           # Windows Server est en « Ne pas deranger » : Windows et N ouvre la
@@ -531,11 +539,7 @@ jobs:
           Start-Sleep -Milliseconds 700
           Save-Screen 52-notification
           # Un clic dessus, tout de suite : elle ne reste que 5 secondes.
-          [Win.Mouse]::SetCursorPos(830, 660) | Out-Null
-          Start-Sleep -Milliseconds 500
-          [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
-          Start-Sleep -Milliseconds 80
-          [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+          Click-Screen 830 660
           Start-Sleep -Seconds 4
           Save-Screen 53-apres-le-clic
           Test-That "Fenetre revenue" (Test-Shown)
@@ -546,68 +550,24 @@ jobs:
           # Un code de connexion : le bouton le copie, la fenetre reste cachee.
           $app.CloseMainWindow() | Out-Null
           Start-Sleep -Seconds 2
-          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-          $named = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, "Copier 482913")
           Set-Clipboard "rien"
           Send-Mail "482 913 est ton code de connexion"
-          foreach ($i in 1..80) {
-            $button = [Windows.Automation.AutomationElement]::RootElement.FindFirst("Descendants", $named)
-            if ($button) { break }
-            Start-Sleep -Milliseconds 250
-          }
-          if (-not $button) {
-            # ESSAI, a retirer : ce que l'ecran montre, dans le journal.
-            "Banniere : $(Test-Banner)"
-            powershell -NoProfile -Command {
-              [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-              [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory("fr.temp37538.mail-native") | ForEach-Object { $_.Content.GetXml() }
-            }
-            Get-ChildItem "$env:LOCALAPPDATA/mail-native" -Filter *.txt | ForEach-Object { $_.Name; Get-Content $_ }
-            Send-Mail "482 913 est ton code de connexion"
-            foreach ($i in 1..80) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
-            Start-Sleep -Milliseconds 700
-            foreach ($top in [Windows.Automation.AutomationElement]::RootElement.FindAll("Children", [Windows.Automation.Condition]::TrueCondition)) {
-              "FENETRE $($top.Current.Name) / $($top.Current.ClassName)"
-              if ($top.Current.ClassName -like "*CoreWindow*") {
-                $top.FindAll("Descendants", [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "   $($_.Current.Name) / $($_.Current.ClassName) / $($_.Current.BoundingRectangle)" }
-              }
-            }
-            $bounds = [System.Drawing.Rectangle]::new(500, 300, 524, 468)
-            $picture = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
-            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($bounds.X, $bounds.Y, 0, 0, $picture.Size)
-            $stream = [IO.MemoryStream]::new(); $picture.Save($stream, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-            "IMAGE " + [Convert]::ToBase64String($stream.ToArray())
-          }
-          Test-That "Bouton du code" $button
+          foreach ($i in 1..80) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
+          Test-That "Code affiche" (Test-Banner)
           Start-Sleep -Milliseconds 700
           Save-Screen 55-code
-          $place = $button.Current.BoundingRectangle
-          [Win.Mouse]::SetCursorPos($place.X + $place.Width / 2, $place.Y + $place.Height / 2) | Out-Null
-          Start-Sleep -Milliseconds 500
-          [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
-          Start-Sleep -Milliseconds 80
-          [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+          Click-Screen 825 675
           Start-Sleep -Seconds 2
           Save-Screen 56-code-copie
-          Test-That "Code copie" ((Get-Clipboard) -eq "482913")
+          Test-That "Code copie : $(Get-Clipboard)" ((Get-Clipboard) -eq "482913")
           Test-That "Fenetre toujours cachee" (-not (Test-Shown))
           Wait-Notices "Notification du code partie" 0
-          # A cote du bouton, un clic ouvre le mail.
+          # Au-dessus du bouton, un clic ouvre le mail.
           Send-Mail "Code de connexion : 771204"
-          $named = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, "Copier 771204")
-          foreach ($i in 1..80) {
-            $button = [Windows.Automation.AutomationElement]::RootElement.FindFirst("Descendants", $named)
-            if ($button) { break }
-            Start-Sleep -Milliseconds 250
-          }
-          Test-That "Second bouton" $button
+          foreach ($i in 1..80) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
+          Test-That "Second code affiche" (Test-Banner)
           Start-Sleep -Milliseconds 700
-          $place = $button.Current.BoundingRectangle
-          [Win.Mouse]::SetCursorPos($place.X + $place.Width / 2, $place.Y - 45) | Out-Null
-          Start-Sleep -Milliseconds 500
-          [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
-          Start-Sleep -Milliseconds 80
-          [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+          Click-Screen 790 610
           Start-Sleep -Seconds 4
           Save-Screen 57-code-ouvert
           Test-That "Mail du code ouvert" (Test-Shown)
