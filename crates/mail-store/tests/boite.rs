@@ -1530,7 +1530,10 @@ fn mails_taken_back_show_at_once() {
             }
         }
     }
-    // The server has them there too.
+    // The server has them there too, once it was told of the way back.
+    for _ in 0..2 {
+        here.store.exchange(true).unwrap();
+    }
     let there = open("retour-ailleurs");
     there.store.exchange(true).unwrap();
     assert_eq!(inbox(&there).len(), before.len());

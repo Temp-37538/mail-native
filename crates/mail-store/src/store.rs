@@ -654,12 +654,13 @@ fn show_moved(folders: &mut [Mails], one: &Move) {
     to.mails.push(mail);
 }
 
-/// Shows a mail in this folder as it was last seen, when no folder has it.
+/// Shows a mail in this folder as it was last seen, unless it is there. It may
+/// be in others: they are its labels.
 fn keep_shown(folders: &mut [Mails], goal: &str, mut mail: Mail) {
-    if folders.iter().any(|folder| folder.mails.iter().any(|known| known.seq == mail.seq)) {
+    let Some(folder) = folders.iter_mut().find(|folder| folder.collection == goal) else { return };
+    if folder.mails.iter().any(|known| known.seq == mail.seq) {
         return;
     }
-    let Some(folder) = folders.iter_mut().find(|folder| folder.collection == goal) else { return };
     let id = MailId { account: mail.summary.id.account, local: id(mail.seq, goal) };
     mail.summary = Arc::new(Summary { id, folder: folder.role, ..(*mail.summary).clone() });
     folder.mails.push(mail);
@@ -1901,7 +1902,8 @@ impl Store {
             reached.keep(&self.home)?;
             let mut state = self.state()?;
             state.untold.clear();
-            let left = state.settle_moves(true)?;
+            // Doubted, a folder just emptied still has its mails here.
+            let left = state.settle_moves(doubts.is_empty())?;
             drop(state);
             // A folder just emptied is believed at the next exchange.
             if doubts.is_empty() {
@@ -2294,9 +2296,11 @@ mod tests {
             let mut trial = Trial::new(name);
             trial.folder("INBOX", Some("inbox"));
             trial.folder("Corbeille", Some("trash"));
+            trial.folder("Famille", None);
             for number in [2, 28] {
                 trial.put("INBOX", number, &[]);
             }
+            trial.put("Famille", 2, &[]);
             let update = |trial: &mut Trial| trial.state.update(&trial.home, &trial.previews).unwrap();
             let there = |trial: &Trial| (trial.count("INBOX"), trial.count("Corbeille"));
             update(&mut trial);
@@ -2316,6 +2320,9 @@ mod tests {
                 assert_eq!(there(&trial), home);
             }
             let is_same = |trial: &Trial| inbox(trial).iter().any(|mail| mail.summary == before);
+            // The folder it left is not believed empty yet: nothing is sure.
+            assert_eq!(trial.state.settle_moves(false).unwrap(), 0);
+            assert_eq!(trial.state.moves.all().len(), 1);
             trial.drop_mail("INBOX", 2);
             for _ in 0..2 {
                 update(&mut trial);
