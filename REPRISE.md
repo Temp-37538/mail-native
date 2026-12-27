@@ -47,6 +47,7 @@
 
 - 26 décembre 2026 : mesuré avec 50 000 mails sur un faux Gmail. Ce qui coûtait : toute la boîte relue après chaque réception (0,9 s, contre 4 ms), Neverest qui recharge toute la boîte chaque minute (12 s), un vieux mail marqué « lu » ou « suivi » qui n'arrive dans Gmail qu'après 15 s, et la mémoire. Une PR par sujet, « 10WH (10x Win Hunt) ». À essayer par le propriétaire.
 - 26 décembre 2026 : un mail arrive dès que le serveur le reçoit, au lieu d'attendre la minute. Essayé sur les faux Gmail et Outlook : à confirmer par le propriétaire sur ses vraies boîtes. Voir `crates/mail-app/README.md`, « À savoir ».
+- 27 décembre 2026 : recherche dix fois plus rapide (20 000 mails : 19 ms par lettre au lieu de 190, sous Linux), et plus aucun mail oublié au-delà de 2 000 résultats. À confirmer par le propriétaire sur sa vraie boîte.
 - Déjà rapide, à ne pas reprendre : dessin de la fenêtre, passage d'un mail à l'autre, ouverture, démarrage d'une petite boîte.
 - Lire la boîte à part, sans la bloquer, a été essayé et écarté : la base répond parfois par une erreur.
 

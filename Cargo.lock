@@ -1509,6 +1509,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ical-rs"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87c99e9e61b28da43ab66a0c676ba4678b3060cd4ba6690e6295f5e0085b6496"
+dependencies = [
+ "jiff",
+ "jiff-tzdb",
+ "memchr",
+]
+
+[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1713,6 +1724,7 @@ dependencies = [
  "blake3",
  "encoding_rs",
  "fs4",
+ "ical-rs",
  "jiff",
  "libc",
  "log",
@@ -1722,6 +1734,7 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
+ "vcard-rs",
 ]
 
 [[package]]
@@ -3923,6 +3936,15 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vcard-rs"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e0bf98fed3a46522c7893facb4f2b133945e829f4965a2afecb0207b255eaee"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

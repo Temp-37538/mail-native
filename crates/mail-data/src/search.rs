@@ -13,7 +13,7 @@ pub enum Found {
     Near,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Field {
     From,
     To,
@@ -36,7 +36,7 @@ const FILES: [&str; 3] = ["pj", "fichier", "piece"];
 
 /// `léa "devis cuisine" de:marval objet:facture pj:plan`: each part must be in
 /// the mail. All of it is folded.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Search {
     /// Anywhere in the mail.
     pub anywhere: Vec<String>,
@@ -58,8 +58,9 @@ pub struct Looked<'a> {
     pub own: &'a str,
     pub is_written: bool,
     pub attached: bool,
-    /// Whether all the words of `anywhere` are in it.
-    pub in_text: bool,
+    /// Whether each of the words of `anywhere` is in its text or the names of
+    /// its files. A word not told is not.
+    pub in_text: &'a [bool],
     /// Whether those of `files` are in the names of its files.
     pub in_files: bool,
 }
@@ -160,10 +161,11 @@ impl Search {
         let people = if is_written { to } else { from };
         // All that is received goes to the person: it tells nothing.
         let others = || to.split(", ").filter(|one| own.is_empty() || !one.contains(own));
-        let among = |word: &String| {
+        let among = |(at, word): (usize, &String)| {
             // A few letters are in the middle of too many words.
             let inside = |text: &str| word.chars().count() >= 3 && text.contains(word);
-            begins(from, word)
+            in_text.get(at) == Some(&true)
+                || begins(from, word)
                 || begins(subject, word)
                 || inside(from)
                 || inside(subject)
@@ -173,15 +175,15 @@ impl Search {
             Some(Found::People)
         } else if words.iter().all(|word| begins(people, word) || begins(subject, word)) {
             Some(Found::Subject)
-        } else if in_text || words.iter().all(among) {
+        } else if words.iter().enumerate().all(among) {
             Some(Found::Text)
         } else if self.is_near {
-            let near = |word: &String| {
+            let near = |(at, word): (usize, &String)| {
                 let around = [from, subject].into_iter().chain(others());
                 let mut around = around.flat_map(|text| text.split(|c: char| !c.is_alphanumeric()));
-                among(word) || word.chars().count() >= 4 && around.any(|one| is_near(one, word))
+                among((at, word)) || word.chars().count() >= 4 && around.any(|one| is_near(one, word))
             };
-            words.iter().all(near).then_some(Found::Near)
+            words.iter().enumerate().all(near).then_some(Found::Near)
         } else {
             None
         }
@@ -215,7 +217,11 @@ mod tests {
         assert_eq!(find("lea plage"), None);
         // One's own address, and a few letters in the middle of a word.
         assert_eq!((find("boite"), find("te"), find("à:moi@boite").is_some()), (None, None, true));
-        assert_eq!(Search::new("plage").find(Looked { in_text: true, ..look(&lines()) }), Some(Found::Text));
+        assert_eq!(Search::new("plage").find(Looked { in_text: &[true], ..look(&lines()) }), Some(Found::Text));
+        // One word in the text, and one of those it also goes to.
+        let search = Search::new("plage zoe");
+        assert_eq!(search.find(Looked { in_text: &[true, false], ..look(&lines()) }), Some(Found::Text));
+        assert_eq!(search.find(Looked { in_text: &[false, true], ..look(&lines()) }), None);
         // One written here is about whom it goes to.
         assert_eq!(Search::new("zoé").find(Looked { is_written: true, ..look(&lines()) }), Some(Found::People));
     }
@@ -251,5 +257,7 @@ mod tests {
         for typed in ["fontanier", "zontanel", "lex", "fontenel plage"] {
             assert_eq!((typed, near(typed)), (typed, None));
         }
+        let near = Search::new("fontenel plage").near().unwrap();
+        assert_eq!(near.find(Looked { in_text: &[false, true], ..look(&lines()) }), Some(Found::Near));
     }
 }

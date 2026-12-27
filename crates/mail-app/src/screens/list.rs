@@ -12,7 +12,7 @@ use crate::{
     ui::*,
     with,
 };
-use mail_data::{Found, Place, Role, Summary};
+use mail_data::{Found, Place, Role, Search, Summary};
 use std::{cell::Cell, sync::Arc};
 use zgx::{
     compose::{VariableHeights, prelude::*, variable_virtual_list},
@@ -173,7 +173,8 @@ enum Row {
     /// The day of the mails under it, or where a search finds them.
     Title(&'static str),
     /// `mixed`: the mails of several accounts are listed, and each says its own.
-    Mail { mail: Arc<Summary>, mixed: bool },
+    /// `sought`: the search that found it by its text, to show where.
+    Mail { mail: Arc<Summary>, mixed: bool, sought: Option<Arc<Search>> },
 }
 
 /// Where each day begins among the mails, the latest being the first.
@@ -198,7 +199,7 @@ fn rows(mails: &[Arc<Summary>], parts: &[(usize, &'static str)], mixed: bool) ->
         while let Some((_, name)) = parts.next_if(|(start, _)| *start <= at) {
             rows.push(Row::Title(name));
         }
-        rows.push(Row::Mail { mail: mail.clone(), mixed });
+        rows.push(Row::Mail { mail: mail.clone(), mixed, sought: None });
     }
     rows
 }
@@ -213,6 +214,16 @@ fn found_name(found: Found) -> &'static str {
     }
 }
 
+/// Has the mails found by their text show where.
+fn show_passages(rows: &mut [Row], search: &Arc<Search>) {
+    let text = Row::Title(found_name(Found::Text));
+    let start = rows.iter().position(|row| *row == text).map_or(rows.len(), |at| at + 1);
+    for row in &mut rows[start..] {
+        let Row::Mail { sought, .. } = row else { break };
+        *sought = Some(search.clone());
+    }
+}
+
 fn mails(app: &App) -> View {
     let app = app.clone();
     component(move |cx| {
@@ -221,11 +232,14 @@ fn mails(app: &App) -> View {
         let heights = VariableHeights::new(&runtime, 0, HEIGHT);
         cx.retain(runtime.effect(with!([app, shown, heights, runtime] move || {
             let mixed = app.several() && (app.only.get().is_none() || app.listed() == Place::Everywhere);
+            let sought = app.sought.borrow().clone();
             let sections = app.sections.with(|all| all.iter().map(|(at, found)| (*at, found_name(*found))).collect::<Vec<_>>());
             let rows = app.items.with(|items| {
                 let parts = if sections.is_empty() { by_day(items, &clock::days()) } else { sections };
                 app.titles.replace(parts.iter().map(|(at, _)| *at).collect());
-                rows(items, &parts, mixed)
+                let mut rows = rows(items, &parts, mixed);
+                show_passages(&mut rows, &sought);
+                rows
             });
             runtime.batch(|| {
                 let tall = |row: &Row| if matches!(row, Row::Title(_)) { TITLE_HEIGHT } else { HEIGHT };
@@ -240,7 +254,7 @@ fn mails(app: &App) -> View {
             // A mail that changes is another line.
             move |at| shown.with(|rows| rows.get(at).cloned()),
             with!([app] move |_, row: Option<Row>, cx| match row {
-                Some(Row::Mail { mail, mixed }) => line(&app, &mail, mixed, cx),
+                Some(Row::Mail { mail, mixed, sought }) => line(&app, &mail, mixed, sought, cx),
                 Some(Row::Title(name)) => title_line(name),
                 None => div(),
             }),
@@ -324,7 +338,7 @@ pub fn subject(subject: &str) -> &str {
     if subject.trim().is_empty() { "(sans objet)" } else { subject }
 }
 
-fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
+fn line(app: &App, mail: &Arc<Summary>, mixed: bool, sought: Option<Arc<Search>>, cx: &mut Context) -> View {
     let id = mail.id.clone();
     // Those chosen together, or the one open.
     let selected = with!([app, id] move || {
@@ -363,13 +377,26 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
                 .truncate(),
         ))
         .when(found, |view| view.child(text(role_name(mail.folder)).text_size(11.).text_color(FAINT).shrink_0()));
+    let words = match sought {
+        // Nothing until it is read: the first words would show for an instant.
+        Some(search) => {
+            let part: Signal<Option<String>> = cx.state(None);
+            app.seek_passage(&mail.id, &search, &part);
+            let first = mail.preview.clone();
+            text_signal(move || {
+                part.with(|part| part.as_ref().map(|part| if part.is_empty() { &first } else { part }.clone()))
+                    .unwrap_or_default()
+            })
+        }
+        None => text(mail.preview.clone()),
+    };
     let words = column().gap(3.).items_stretch().child(top).child(middle).child(
         row()
             .w_full()
             .h(17.)
             .gap(8.)
             .items_center()
-            .child(filling(text(mail.preview.clone()).text_size(12.5).text_color(FAINT).truncate()))
+            .child(filling(words.text_size(12.5).text_color(FAINT).truncate()))
             .when_some(app.line(mail.id.account).filter(|_| mixed), |view, line| view.child(account_mark(line, 13.))),
     );
     let line = row()
@@ -558,7 +585,8 @@ pub fn for_mail(app: &App, mail: &Arc<Summary>) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mail_data::{MailId, Person};
+    use crate::{app::Peek, trial::Trial};
+    use mail_data::{MailId, Person, text::fold};
 
     fn mail(date: i64) -> Arc<Summary> {
         Arc::new(Summary {
@@ -590,5 +618,29 @@ mod tests {
             .collect();
         assert_eq!(names, ["a", "130", "100", "b", "99", "d", "10"]);
         assert_eq!(starts, [(0, "a"), (2, "b"), (3, "d")]);
+    }
+
+    #[test]
+    fn a_mail_found_by_its_text_shows_where() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        let search = |typed: &str| {
+            app.query.set(typed.into());
+            app.relist();
+            here.until("la réponse", || *app.sought.borrow() == Arc::new(Search::new(typed)));
+            let list = column().h(800.).items_stretch().child(mails(app));
+            here.laid_out(WIDTH, list).into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        // In the middle of the mail about the plans, whose first words are others.
+        let texts = search("coulissante");
+        let title = texts.iter().position(|text| text == "Contenu du mail").expect("found by its text");
+        assert!(
+            texts[title..].iter().any(|text| text.starts_with('…') && fold(text).contains("coulissante")),
+            "{texts:?}"
+        );
+        // The same mail, found elsewhere in its text.
+        let texts = search("radiateur");
+        assert!(texts.iter().any(|text| text.starts_with('…') && fold(text).contains("radiateur")), "{texts:?}");
     }
 }

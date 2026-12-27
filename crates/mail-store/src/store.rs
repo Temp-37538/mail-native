@@ -6,6 +6,7 @@ use crate::{
     drafts::{self, Drafts, Entry, is_draft},
     ear::Ear,
     flags, google,
+    index::Held,
     moves::{self, Move, Moves},
     parts::{self, Parts},
     period::{Look, Period, Reached, floor},
@@ -20,13 +21,11 @@ use io_pimdir::{
         PimdirError, PimdirStore,
         producer::{PimdirActionStatus, PimdirEnqueue, PimdirProducer},
         reader::{PimdirChangeCursor, PimdirCollection, PimdirItem, PimdirReader},
-        search::{PimdirIndex, PimdirSearchOptions},
     },
     codec::{PimdirAction, PimdirActionHandle},
     intent::{PimdirSubmit, SUBMIT},
     object::PimdirHash,
     placement::{PimdirFlags, PimdirLinkId},
-    search::query::PimdirQuery,
     summary::{PimdirAddress, PimdirSummary, mail},
 };
 use jiff::Timestamp;
@@ -34,7 +33,7 @@ use mail_data::{
     Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, MailId, Mailbox, Message, Person, Query, Request,
     Role, Search, Service, Summary,
     search::{Looked, searched},
-    text::{address_of, fold, is_address, is_of_outlook, people, short_line},
+    text::{address_of, fold, is_address, is_of_outlook, passage, people, short_line},
 };
 use serde_json::Value;
 use std::{
@@ -61,16 +60,9 @@ const ALL: usize = i32::MAX as usize;
 /// out of `PART`: a mail read alone takes longer than among others.
 const FEW: usize = 500;
 const PART: usize = 4;
-/// How many results of the index a search takes, the latest first.
-const RESULTS: usize = 2_000;
 /// What a list shows of a mail: its sender writes what they want.
 const LONGEST_NAME: usize = 200;
 const LONGEST_SUBJECT: usize = 1_000;
-/// The fields of the index that words are searched in: not whom a mail goes to,
-/// as they all go to the person.
-const TEXTS: [&str; 4] = ["body:", "subject:", "from:", "attachment:"];
-/// How much is shown of the part of a mail that holds what is searched.
-const LONGEST_SNIPPET: usize = 160;
 /// How many of those a mail goes to are searched here: the index has them all.
 const MOST_SEARCHED: usize = 50;
 /// Neverest did what it could: what is left waits for the next run.
@@ -998,33 +990,6 @@ impl Store {
         self.tell_flags()
     }
 
-    /// The mails that hold these words, by their ids in the store, each with
-    /// the part of its text where they are. Each may be in any of `fields`.
-    fn found(&self, fields: &[&str], words: &[String]) -> HashMap<i64, Option<String>> {
-        // Any word may be the start of one.
-        let term = |word: &String| {
-            let plain: String = word.chars().filter(|c| *c != '"' && *c != '*').collect();
-            let prefix = plain.chars().count() >= 2 && plain.chars().all(char::is_alphanumeric);
-            // « and », « or » and « not » mean something else to the index.
-            let operator = matches!(plain.as_str(), "and" | "or" | "not");
-            let term = if prefix && !operator { format!("{plain}*") } else { format!("\"{plain}\"") };
-            let each = fields.iter().map(|field| format!("{field}{term}")).collect::<Vec<_>>();
-            format!("({})", each.join(" or "))
-        };
-        let query = words.iter().map(term).collect::<Vec<_>>().join(" ");
-        // Typing goes on: two letters begin a word of nearly every mail.
-        if words.iter().all(|word| word.chars().count() < 3) {
-            return HashMap::new();
-        }
-        let Ok(query) = PimdirQuery::parse(&query) else { return HashMap::new() };
-        // No index before the first exchange ends: the people and the
-        // subjects are searched without it.
-        let Ok(index) = PimdirIndex::open_query(self.home.store()) else { return HashMap::new() };
-        let options = PimdirSearchOptions { limit: RESULTS, ..Default::default() };
-        let found = index.search(&query, &options).map(|found| found.hits).unwrap_or_default();
-        found.into_iter().map(|hit| (hit.seq, hit.snippet)).collect()
-    }
-
     /// What gives a mail these flags, if it has not them already.
     fn flagged(collection: &str, mail: &Mail, flags: &[(&str, bool)]) -> Option<(String, PimdirAction)> {
         let before = known(&mail.flags);
@@ -1501,10 +1466,18 @@ impl Mailbox for Store {
     fn find(&self, query: &Query) -> Result<Vec<(Found, Arc<Summary>)>, Error> {
         let none = Search::default();
         let search = query.search.as_ref().unwrap_or(&none);
-        let texts = self.found(&TEXTS, &search.anywhere);
-        let files = self.found(&["attachment:"], &search.files);
+        // Typing goes on: two letters begin a word of nearly every mail.
+        let is_told = search.anywhere.iter().any(|word| word.chars().count() >= 3);
+        let words = if is_told { &*search.anywhere } else { &[] };
+        let held = Held::look(&self.home.store(), words, &search.files).unwrap_or_else(|error| {
+            self.home.log("recherche", &error.to_string());
+            Held::default()
+        });
         let own = self.account().address.to_lowercase();
         let state = self.state()?;
+        // The index of another copy of the store names other mails.
+        let is_of = |stamp: &Stamp| held.is_of(&stamp.changes);
+        let held = if state.stamp.as_ref().is_some_and(is_of) { held } else { Held::default() };
         let is_there = |summary: &Summary| {
             summary.is_in(query.place, &query.blocked)
                 && (!query.unread_only || !summary.seen || query.keep.as_ref() == Some(&summary.id))
@@ -1512,24 +1485,16 @@ impl Mailbox for Store {
         let find = |mail: &Mail| {
             let Mail { seq, summary, searched, .. } = mail;
             let is_written = matches!(summary.folder, Role::Sent | Role::Drafts);
-            let text = texts.get(seq);
+            let in_text = held.texts.iter().map(|mails| mails.contains(seq)).collect::<Vec<_>>();
             let found = search.find(Looked {
                 lines: searched,
                 own: &own,
                 is_written,
                 attached: summary.attached,
-                in_text: text.is_some(),
-                in_files: files.contains_key(seq),
+                in_text: &in_text,
+                in_files: !held.files.is_empty() && held.files.iter().all(|mails| mails.contains(seq)),
             })?;
-            let snippet = text.filter(|_| found == Found::Text).and_then(Option::as_deref);
-            let words = snippet.map(|text| short_line(text, LONGEST_SNIPPET)).filter(|words| !words.is_empty());
-            Some((
-                found,
-                match words {
-                    Some(preview) => Arc::new(Summary { preview, ..(**summary).clone() }),
-                    None => summary.clone(),
-                },
-            ))
+            Some((found, summary.clone()))
         };
         // A mail to oneself is in two folders, and one with a label too. The
         // inbox comes first, the label last.
@@ -1551,8 +1516,9 @@ impl Mailbox for Store {
             let to = [&*entry.to, &entry.cc, &entry.bcc];
             let searched = searched(&draft.from.address, to.into_iter(), &entry.subject);
             let text = fold(&entry.body);
-            let in_text = search.anywhere.iter().all(|word| text.contains(word) || searched.contains(word));
-            let looked = Looked { lines: &searched, own: &own, is_written: true, in_text, ..Looked::default() };
+            let in_text: Vec<bool> = search.anywhere.iter().map(|word| text.contains(word)).collect();
+            let looked =
+                Looked { lines: &searched, own: &own, is_written: true, in_text: &in_text, ..Looked::default() };
             Some((search.find(looked)?, draft))
         };
         let drafts = state.drafts.listed(&self.owner()).into_iter().filter(|draft| is_there(draft));
@@ -1596,6 +1562,17 @@ impl Mailbox for Store {
         drop(state);
         let Parts { page, attachments } = Parts::of(&body);
         Ok(Message { id, folder, from, to, cc, bcc, subject, date, body: body_text(&body), page, attachments })
+    }
+
+    fn passage(&self, id: &str, words: &[String]) -> Result<Option<String>, Error> {
+        let body = {
+            let state = self.state()?;
+            if is_draft(id) {
+                return Ok(passage(&state.drafts.get(id)?.body, words));
+            }
+            self.body(&state, id)?
+        };
+        Ok(passage(&body_text(&body), words))
     }
 
     fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error> {

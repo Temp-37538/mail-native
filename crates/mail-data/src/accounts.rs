@@ -144,6 +144,11 @@ impl Accounts {
         self.of(id.account)?.read(&id.local)
     }
 
+    /// The part of a mail found by its text that holds what is searched.
+    pub fn passage(&self, id: &MailId, search: &Search) -> Result<Option<String>, Error> {
+        self.of(id.account)?.passage(&id.local, &search.anywhere)
+    }
+
     pub fn attachment(&self, id: &MailId, at: usize) -> Result<Vec<u8>, Error> {
         self.of(id.account)?.attachment(&id.local, at)
     }
