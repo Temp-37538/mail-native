@@ -83,13 +83,12 @@ impl Arrivals {
     }
 }
 
-/// What to say of these mails, the oldest first. `address` is that of their
-/// account, when there are several.
-pub fn notifications(mails: &[Arc<Summary>], address: Option<&str>) -> Vec<Notification> {
+/// What to say of these mails, the oldest first.
+pub fn notifications(mails: &[Arc<Summary>]) -> Vec<Notification> {
     if mails.len() > MOST {
-        return vec![together(mails, address)];
+        return vec![together(mails)];
     }
-    mails.iter().map(|mail| alone(mail, address)).collect()
+    mails.iter().map(|mail| alone(mail)).collect()
 }
 
 fn name(mail: &Summary) -> String {
@@ -97,17 +96,16 @@ fn name(mail: &Summary) -> String {
     short_line(name, LONGEST_NAME)
 }
 
-fn alone(mail: &Summary, address: Option<&str>) -> Notification {
+fn alone(mail: &Summary) -> Notification {
     let subject = match mail.subject.trim() {
         "" => "(sans objet)".to_owned(),
         subject => short_line(subject, LONGEST_SUBJECT),
     };
-    let lines = [subject, short_line(&mail.preview, LONGEST_PREVIEW), address.unwrap_or_default().to_owned()];
-    let lines: Vec<String> = lines.into_iter().filter(|line| !line.is_empty()).collect();
-    Notification::new(name(mail), lines.join("\n")).tag(tag(&mail.id))
+    let body = format!("{subject}\n{}", short_line(&mail.preview, LONGEST_PREVIEW));
+    Notification::new(name(mail), body.trim_end()).tag(tag(&mail.id))
 }
 
-fn together(mails: &[Arc<Summary>], address: Option<&str>) -> Notification {
+fn together(mails: &[Arc<Summary>]) -> Notification {
     let mut names: Vec<String> = Vec::new();
     for name in mails.iter().rev().map(|mail| name(mail)) {
         if !names.contains(&name) {
@@ -116,8 +114,7 @@ fn together(mails: &[Arc<Summary>], address: Option<&str>) -> Notification {
     }
     let more = names.len() > NAMED;
     names.truncate(NAMED);
-    let names = names.join(", ") + if more { "…" } else { "" };
-    let body = [names].into_iter().chain(address.map(str::to_owned)).collect::<Vec<_>>().join("\n");
+    let body = names.join(", ") + if more { "…" } else { "" };
     // Each account has its own.
     let account = mails.first().map_or(0, |mail| mail.id.account);
     Notification::new(format!("{} nouveaux mails", mails.len()), body).tag(format!("{TOGETHER} {account}"))
@@ -201,13 +198,13 @@ mod tests {
 
     #[test]
     fn a_few_mails_are_told_one_by_one_and_many_together() {
-        let few = notifications(&[mail(1, "Léa"), mail(2, "")], Some("moi@a.example"));
+        let few = notifications(&[mail(1, "Léa"), mail(2, "")]);
         assert_eq!(few.iter().map(|one| &*one.title).collect::<Vec<_>>(), ["Léa", "lea@atelier.example"]);
-        assert_eq!(few[0].body, "Plans\nBonjour\nmoi@a.example");
+        assert_eq!(few[0].body, "Plans\nBonjour");
         assert_eq!(told(few[0].tag.as_ref().unwrap()), Some(mail(1, "").id.clone()));
 
         let many: Vec<_> = ["Jean", "Léa", "Ana", "Léa"].iter().enumerate().map(|(at, name)| mail(at, name)).collect();
-        let [one] = &notifications(&many, None)[..] else { panic!("une seule") };
+        let [one] = &notifications(&many)[..] else { panic!("une seule") };
         assert_eq!((&*one.title, &*one.body), ("4 nouveaux mails", "Léa, Ana, Jean"));
         assert_eq!(told(one.tag.as_ref().unwrap()), None);
     }

@@ -585,7 +585,7 @@ impl App {
             },
             move |app, answer| {
                 let answer = answer.map(|(exchange, arrived)| {
-                    app.tell_of(&line, &arrived);
+                    app.tell_of(&arrived);
                     exchange
                 });
                 line.exchanging.set(false);
@@ -605,10 +605,10 @@ impl App {
     }
 
     /// Has Windows tell of the mails that arrived.
-    fn tell_of(&self, line: &Line, arrived: &[Arc<Summary>]) {
+    fn tell_of(&self, arrived: &[Arc<Summary>]) {
         let notify = self.preferences.notify.borrow().clone();
         if let Some(notify) = notify.filter(|_| !arrived.is_empty() && self.preferences.notices.get_untracked()) {
-            notify(arrivals::notifications(arrived, self.several().then_some(&*line.owner.address)));
+            notify(arrivals::notifications(arrived));
         }
     }
 

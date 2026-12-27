@@ -113,6 +113,7 @@ function Measure-Wheel($what, $x, $y, $notches) {
 # Un mail qui arrive dans le faux Gmail.
 function Send-Mail($subject) {
   $id = [guid]::NewGuid()
+  $subject = "=?utf-8?B?$([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($subject)))?="
   "From: Lea <lea@atelier.example>`r`nTo: moi@boite.example`r`nSubject: $subject`r`nMessage-ID: <$id@atelier.example>`r`nDate: $([DateTime]::UtcNow.ToString('r').Replace('GMT', '+0000'))`r`n`r`nBonjour, voici les plans du salon.`r`n" |
     Set-Content -NoNewline mail.eml
   curl.exe -sSk --url smtps://localhost:4022 --user "moi@boite.example:abcdefghijklmnop" --mail-from moi@boite.example --mail-rcpt moi@boite.example -T mail.eml
