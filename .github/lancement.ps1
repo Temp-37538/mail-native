@@ -1,6 +1,8 @@
 # Mesure le lancement de l'appli sous Windows : voir lancement.yml.
-param([string]$Exe, [int]$Times = 6)
-Add-Type -TypeDefinition @'
+param([string]$Folder)
+Add-Type -AssemblyName System.Drawing
+$parts = @([System.Drawing.Bitmap].Assembly.Location) + @(Get-ChildItem "$PSHOME/System.Private.Windows.*.dll" | ForEach-Object FullName)
+Add-Type -ReferencedAssemblies $parts -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
 public static class Start {
   [DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int what, ref int value, int size);
@@ -32,40 +34,45 @@ public static class Start {
     }
     return clock.ElapsedMilliseconds;
   }
-  public static List<string> Run(string exe, int wait) {
-    var found = new List<string>();
-    var info = new ProcessStartInfo(exe) { UseShellExecute = false, RedirectStandardError = true };
-    info.Environment["ZGX_PROFILE"] = "1";
-    var clock = Stopwatch.StartNew();
-    var app = Process.Start(info);
-    found.Add(clock.ElapsedMilliseconds + "\tCreateProcess");
-    app.ErrorDataReceived += (s, e) => { if (e.Data != null && (e.Data.Contains("mark") || e.Data.StartsWith("PH"))) lock (found) found.Add(clock.ElapsedMilliseconds + "\t" + e.Data); };
-    app.BeginErrorReadLine();
-    bool shown = false;
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr w, int[] p);
+  // Les instants ou la liste des mails change a l'ecran, jusqu'a son dernier etat.
+  public static string List(string exe, int wait) {
+    var clock = Stopwatch.StartNew(); var app = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false });
+    IntPtr window = IntPtr.Zero; long visible = 0; var seen = new List<KeyValuePair<long, int>>();
     while (clock.ElapsedMilliseconds < wait) {
-      if (!shown) EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); var r = new int[4];
-        if (p == app.Id && IsWindowVisible(w) && GetWindowRect(w, r) && r[2] - r[0] > 500) { shown = true; lock (found) found.Add(clock.ElapsedMilliseconds + "\twindow visible"); return false; } return true; }, IntPtr.Zero);
-      Thread.Sleep(2);
+      if (window == IntPtr.Zero) { EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); var r = new int[4];
+        if (p == app.Id && IsWindowVisible(w) && GetWindowRect(w, r) && r[2] - r[0] > 500) { window = w; visible = clock.ElapsedMilliseconds; return false; } return true; }, IntPtr.Zero); Thread.Sleep(1); continue; }
+      var at = new int[] { 280, 130 }; ClientToScreen(window, at); long now = clock.ElapsedMilliseconds;
+      using (var b = new System.Drawing.Bitmap(300, 450)) {
+        using (var g = System.Drawing.Graphics.FromImage(b)) g.CopyFromScreen(at[0], at[1], 0, 0, b.Size);
+        var d = b.LockBits(new System.Drawing.Rectangle(0, 0, 300, 450), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        var all = new int[300 * 450]; Marshal.Copy(d.Scan0, all, 0, all.Length); b.UnlockBits(d);
+        int light = 0; foreach (int c in all) if ((c & 0xFF) > 110) light++;
+        if (seen.Count == 0 || seen[seen.Count - 1].Value != light) seen.Add(new KeyValuePair<long, int>(now, light));
+      }
     }
-    found.Add((long)app.TotalProcessorTime.TotalMilliseconds + "\tCPU ms");
-    app.Kill(true); app.WaitForExit(); Thread.Sleep(500);
-    return found;
+    app.Kill(true); app.WaitForExit(); Thread.Sleep(700);
+    int last = seen.Count == 0 ? 0 : seen[seen.Count - 1].Value; long full = -1;
+    foreach (var one in seen) if (last > 500 && one.Value > last * 0.7) { full = one.Key; break; }
+    var told = new List<string>(); foreach (var one in seen) if (told.Count < 8) told.Add(one.Key + ":" + one.Value);
+    return visible + "\t" + full + "\t" + string.Join(" ", told);
   }
 }
 '@
 
 
-$data = "$env:LOCALAPPDATA/mail-native"
-function Show-Marks($lines) { ($lines | Where-Object { $_ -match "CreateProcess|: run|menus|app built|visible|presented" } | ForEach-Object { ($_ -split "`t")[0] + " " + (($_ -split "`t")[1] -replace '^.*ms: ', '' -replace ' \(.*', '') }) -join " | " }
-foreach ($i in 1..$Times) {
-  "=== deja ouverte : $(Show-Marks ([Start]::Run($Exe, 3000)))"
-  Remove-Item "$data/outils" -Recurse -Force
-  "=== nouvelle version, outils a installer : $(Show-Marks ([Start]::Run($Exe, 9000)))"
-}
-Set-Content "$data/reglages.txt" $env:REGLAGES
-foreach ($i in 1..$Times) {
-  $app = Start-Process $Exe "--arriere-plan" -PassThru
-  Start-Sleep 5
-  "=== arriere-plan : fenetre revenue en $([Start]::Back($Exe, $app.Id)) ms"
-  Stop-Process $app.Id; Start-Sleep 1
+
+foreach ($mode in "tiede", "froid") {
+  $all = @{}
+  foreach ($i in 0..$(if ($mode -eq "tiede") { 6 } else { 4 })) {
+    foreach ($exe in Get-ChildItem $Folder -Filter *.exe | Sort-Object Name) {
+      if ($mode -eq "froid") { $bad = [Start]::Forget(); if ($bad) { "Oubli refuse : $bad" } }
+      $one = [Start]::List($exe.FullName, $(if ($mode -eq "tiede") { 4000 } else { 12000 }))
+      "$mode $i $($exe.BaseName) $one"
+      if ($i -eq 0) { continue }
+      $visible, $full, $rest = $one -split "`t"
+      foreach ($pair in @("fenetre", $visible), @("liste", $full)) { $key = "$($pair[0]) $($exe.BaseName)"; if (-not $all[$key]) { $all[$key] = @() }; $all[$key] += [int]$pair[1] }
+    }
+  }
+  foreach ($key in $all.Keys | Sort-Object) { $s = @($all[$key] | Sort-Object); "=== $mode, $key : $($s[[Math]::Floor($s.Count / 2)]) ms ($($all[$key] -join ' '))" }
 }

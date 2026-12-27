@@ -6,26 +6,49 @@ on:
     paths: [".github/workflows/lancement.yml", ".github/lancement.ps1"]
 permissions:
   contents: read
+  actions: read
 jobs:
   mesurer:
     runs-on: windows-latest
-    timeout-minutes: 15
-    env: { ZGX_RENDERER: gpu, VERSION: essai }
+    timeout-minutes: 30
+    env: { ZGX_RENDERER: gpu, VERSION: essai, BEAUCOUP: 18000, GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - shell: pwsh
         run: |
-          mkdir out | Out-Null
-          curl.exe -sfL -o out/Mail-essai.exe https://github.com/Temp-37538/mail-native/releases/download/essai/Mail-essai.exe
+          mkdir out, exes, recu | Out-Null
+          foreach ($one in @("avant", 52057259495), @("apres", 52058327125)) {
+            gh run download $one[1] -p "Mail-*" -D "recu/$($one[0])"
+            Get-ChildItem "recu/$($one[0])" -Recurse -Filter *.exe | Copy-Item -Destination "exes/$($one[0]).exe"
+          }
+          Copy-Item exes/apres.exe out/Mail-essai.exe
+          Get-ChildItem exes | ForEach-Object { "$($_.Name) $($_.Length)" }
           $env:MAIL_GOOGLE = "$env:RUNNER_TEMP\google"
           Start-Process node "outils/faux-google/serveur.mjs $env:RUNNER_TEMP/google" -RedirectStandardOutput google.log
-          foreach ($i in 1..60) { if ((Get-Content google.log -Raw) -match "Gmail pr") { break }; Start-Sleep 1 }
+          foreach ($i in 1..90) { if ((Get-Content google.log -Raw) -match "Gmail pr") { break }; Start-Sleep 1 }
+          $data = "$env:LOCALAPPDATA/mail-native"
+          mkdir $data | Out-Null
+          [IO.File]::WriteAllText("$data/periode.txt", "toujours")
           . ./outils/fenetre.ps1
           $app = Connect-Gmail
+          $clock = [Diagnostics.Stopwatch]::StartNew(); $before = -1
+          while ($clock.Elapsed.TotalMinutes -lt 12) {
+            Start-Sleep 20
+            $count = if (Test-Path "$data/apercus.txt") { (Get-Content "$data/apercus.txt").Count } else { 0 }
+            "$([int]$clock.Elapsed.TotalSeconds) s : $count mails, listes $((Get-Item "$data/listes.json" -ErrorAction SilentlyContinue).Length)"
+            if ($count -gt 17000 -and $count -eq $before) { break }
+            $before = $count
+          }
+          Save-Screen boite
           Close-App $app
+          # Une ouverture et une reception de plus : les listes gardees sont les dernieres.
+          $app = Open-App; Start-Sleep 45; Close-App $app
+          Get-ChildItem $data -File | ForEach-Object { "$($_.Length) $($_.Name)" }
           Get-MpPreference | ForEach-Object { $_.ExclusionPath } | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
           Set-MpPreference -DisableRealtimeMonitoring $false
           Start-Sleep 10
           "Antivirus : $((Get-MpComputerStatus).RealTimeProtectionEnabled)"
-          $env:REGLAGES = "images : non`ndelai-envoi : 5`narriere-plan : oui"
-          ./.github/lancement.ps1 "$pwd/out/Mail-essai.exe"
+          ./.github/lancement.ps1 "$pwd/exes"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: images, path: "*.png" }
