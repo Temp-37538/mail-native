@@ -820,11 +820,12 @@ fn gmail_sends_copies() {
     let find = |typed: &str| {
         let query = Query { search: Some(Search::new(typed)), ..everywhere(Place::Everywhere) };
         let found = here.store.find(&query).unwrap().into_iter();
-        found.filter(|(_, mail)| mail.subject == "En copie").map(|(found, mail)| (found, mail.preview.clone())).next()
+        found.filter(|(_, mail)| mail.subject == "En copie").map(|(found, mail)| (found, mail.id.local.clone())).next()
     };
     assert_eq!(find("copie").unwrap().0, Found::Subject);
-    let (found, preview) = find("pamplemou").unwrap();
-    assert!(found == Found::Text && preview.contains("pamplemousse"), "{preview}");
+    let (found, id) = find("pamplemou").unwrap();
+    let passage = here.store.passage(&id, &["pamplemou".into()]).unwrap().unwrap();
+    assert!(found == Found::Text && passage.contains("pamplemousse"), "{passage}");
     assert!(find("à:zoe@bien objet:copie pamplemousse").is_some() && find("de:zoe").is_none());
     let query = Query { search: Some(Search::new("pj:")), ..everywhere(Place::Everywhere) };
     let all = here.store.list(&query).unwrap();
