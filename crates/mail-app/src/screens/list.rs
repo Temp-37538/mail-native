@@ -23,12 +23,18 @@ use zgx::{
 };
 
 const WIDTH: f32 = 388.;
-const HEIGHT: f32 = 78.;
-const TITLE_HEIGHT: f32 = 38.;
+/// Multiples of 4, as all that is above the list: whole pixels at 125, 150 and
+/// 175 %. Elsewhere a line falls between two pixels, and one in two is blurred.
+const HEIGHT: f32 = 84.;
+const TITLE_HEIGHT: f32 = 44.;
 /// Under each mail and each day, from one side of the list to the other.
 const UNDER: Insets = Insets { top: 0., right: 0., bottom: 1., left: 0. };
-/// The sender of a mail already read.
-const READ: Color = Color(200, 200, 200, 255);
+/// The sender of a mail already read, and the days.
+const READ: Color = Color(205, 205, 205, 255);
+/// What such a mail is about.
+const READ_SUBJECT: Color = Color(178, 178, 178, 255);
+/// The first words and the time: small, so lighter than `FAINT`.
+const DETAIL: Color = Color(146, 146, 146, 255);
 
 pub fn list(app: &App) -> View {
     let app = app.clone();
@@ -146,7 +152,7 @@ fn title(app: &App) -> View {
                 .font_weight(600)
                 .letter_spacing(-0.3),
         )
-        .child(filling(text_signal(count).text_size(12.).text_color(FAINT).truncate()))
+        .child(filling(text_signal(count).text_size(13.).text_color(DETAIL).truncate()))
         .child(filter)
 }
 
@@ -304,11 +310,11 @@ fn title_line(name: &str) -> View {
     row()
         .w_full()
         .h(TITLE_HEIGHT)
-        .pl(34.)
+        .pl(20.)
         .items_center()
         .border_edges(UNDER)
         .border_color(BETWEEN)
-        .child(text(name.to_owned()).text_size(12.).font_weight(500).text_color(FAINT))
+        .child(text(name.to_owned()).text_size(14.5).font_weight(600).text_color(READ))
 }
 
 /// Who a line is about: those written here are about whom they go to.
@@ -345,7 +351,7 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
         .items_center()
         .child(filling(
             text(who(mail))
-                .text_size(13.5)
+                .text_size(14.5)
                 .font_weight(strong)
                 .text_color(if mail.seen { READ } else { TEXT })
                 .truncate(),
@@ -357,19 +363,19 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
         .items_center()
         .child(filling(
             text(subject(&mail.subject))
-                .text_size(13.)
+                .text_size(14.)
                 .font_weight(if mail.seen { 400 } else { 500 })
-                .text_color(if mail.seen { MUTED } else { TEXT })
+                .text_color(if mail.seen { READ_SUBJECT } else { TEXT })
                 .truncate(),
         ))
-        .when(found, |view| view.child(text(role_name(mail.folder)).text_size(11.).text_color(FAINT).shrink_0()));
+        .when(found, |view| view.child(text(role_name(mail.folder)).text_size(12.).text_color(DETAIL).shrink_0()));
     let words = column().gap(3.).items_stretch().child(top).child(middle).child(
         row()
             .w_full()
-            .h(17.)
+            .h(18.)
             .gap(8.)
             .items_center()
-            .child(filling(text(mail.preview.clone()).text_size(12.5).text_color(FAINT).truncate()))
+            .child(filling(text(mail.preview.clone()).text_size(13.5).text_color(DETAIL).truncate()))
             .when_some(app.line(mail.id.account).filter(|_| mixed), |view, line| view.child(account_mark(line, 13.))),
     );
     let line = row()
@@ -407,9 +413,9 @@ fn facts(mail: &Summary) -> View {
     row()
         .gap(6.)
         .items_center()
-        .when(mail.attached, |view| view.child(icon(Icon::Clip, 13., FAINT)))
+        .when(mail.attached, |view| view.child(icon(Icon::Clip, 14., DETAIL)))
         .when(mail.starred, |view| view.child(icon_filled(Icon::Star, 12., TEXT)))
-        .child(text(clock::short(mail.date)).text_size(12.).text_color(FAINT))
+        .child(text(clock::short(mail.date)).text_size(13.).text_color(DETAIL))
 }
 
 /// What is done most, in the place of the date. As tall as the line of text it

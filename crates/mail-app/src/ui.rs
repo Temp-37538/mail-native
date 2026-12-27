@@ -27,7 +27,7 @@ pub const LINE: Color = gray(24);
 /// Between the parts of the window.
 pub const BORDER: Color = gray(34);
 /// Between two mails of the list, and between two days.
-pub const BETWEEN: Color = gray(52);
+pub const BETWEEN: Color = gray(62);
 /// Around what can be pressed or typed in, and what lies over the rest.
 pub const EDGE: Color = gray(54);
 pub const TEXT: Color = gray(237);
