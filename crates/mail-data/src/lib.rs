@@ -3,9 +3,11 @@
 //! faux mails.
 pub mod accounts;
 pub mod demo;
+pub mod search;
 pub mod text;
 
 pub use accounts::Accounts;
+pub use search::{Found, Search};
 
 use std::{
     collections::{BTreeSet, HashSet},
@@ -115,6 +117,9 @@ pub struct Message {
     pub folder: Role,
     pub from: Person,
     pub to: String,
+    pub cc: String,
+    /// Known of a draft alone: no one else is told.
+    pub bcc: String,
     pub subject: String,
     pub date: i64,
     /// Its text, for an answer and for a mail without a page.
@@ -155,6 +160,9 @@ pub struct Attachment {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Draft {
     pub to: String,
+    pub cc: String,
+    /// Those the others are not told of.
+    pub bcc: String,
     pub subject: String,
     pub body: String,
     /// The mail it answers.
@@ -163,7 +171,7 @@ pub struct Draft {
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        [&self.to, &self.subject, &self.body].iter().all(|field| field.trim().is_empty())
+        [&self.to, &self.cc, &self.bcc, &self.subject, &self.body].iter().all(|field| field.trim().is_empty())
     }
 }
 
@@ -192,8 +200,8 @@ pub enum Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
     pub place: Place,
-    /// Each word must be somewhere in the mail, accents and case ignored.
-    pub text: String,
+    /// See [`Search`]. None finds every mail.
+    pub search: Option<Search>,
     pub unread_only: bool,
     /// Listed even once read: the mail open must not leave under the reader.
     pub keep: Option<MailId>,
@@ -282,8 +290,19 @@ pub trait Mailbox: Send + Sync {
     fn service(&self) -> Option<Service>;
     /// The inbox is counted without the blocked mails.
     fn folders(&self, blocked: &Blocked) -> Result<Vec<Folder>, Error>;
-    /// The latest first.
-    fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error>;
+    /// The mails that are what is asked, in any order, and where what is
+    /// searched is in each.
+    fn find(&self, query: &Query) -> Result<Vec<(Found, Arc<Summary>)>, Error>;
+    /// The part of a mail that holds one of these words, when its text does.
+    fn passage(&self, id: &str, words: &[String]) -> Result<Option<String>, Error> {
+        Ok(text::passage(&self.read(id)?.body, words))
+    }
+    /// The mails of `find`, the latest first.
+    fn list(&self, query: &Query) -> Result<Vec<Arc<Summary>>, Error> {
+        let mut list: Vec<_> = self.find(query)?.into_iter().map(|(_, mail)| mail).collect();
+        list.sort_by_key(|mail| std::cmp::Reverse(mail.date));
+        Ok(list)
+    }
     /// Those its sent mails went to, once for each mail.
     fn written_to(&self) -> Result<Vec<Person>, Error>;
     fn read(&self, id: &str) -> Result<Message, Error>;
@@ -291,6 +310,14 @@ pub trait Mailbox: Send + Sync {
     fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error>;
     fn change(&self, id: &str, change: Change) -> Result<Before, Error>;
     fn undo(&self, before: Before) -> Result<(), Error>;
+    /// The same change to many mails at once, with what became of each.
+    fn change_all(&self, ids: &[String], change: Change) -> Vec<Result<Before, Error>> {
+        ids.iter().map(|id| self.change(id, change)).collect()
+    }
+    /// Takes many changes back at once.
+    fn undo_all(&self, before: Vec<Before>) -> Result<(), Error> {
+        before.into_iter().try_for_each(|one| self.undo(one))
+    }
     /// Saves over the draft `id`, or a new one. Answers its id.
     fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error>;
     /// Whether a mail could be sent as it is, for one that waits before.
@@ -306,9 +333,14 @@ pub trait Mailbox: Send + Sync {
     fn answer(&self, _request: &Request, _send: bool) -> Result<(), Error> {
         Err(Error::Missing)
     }
-    /// Whether an agent asked for the new mails since the last time this was
-    /// asked. Answers at once.
+    /// Whether an agent asked for the new mails, or the server told of some,
+    /// since the last time this was asked. Answers at once.
     fn is_wanted(&self) -> bool {
+        false
+    }
+    /// Whether the server tells of the new mails as they come: they need not be
+    /// asked for as often.
+    fn is_listening(&self) -> bool {
         false
     }
     /// Sends what waits, and with `whole` brings the rest up to date. Long:

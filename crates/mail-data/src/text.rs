@@ -97,11 +97,6 @@ pub fn address_of(person: &str) -> Option<String> {
     Some(inside.trim_start_matches("mailto:").to_owned()).filter(|address| is_address(address))
 }
 
-/// The words of a search, folded.
-pub fn words(query: &str) -> Vec<String> {
-    fold(query).split_whitespace().map(str::to_owned).collect()
-}
-
 /// The start of a mail on one line.
 pub fn preview(body: &str) -> String {
     let mut out = String::new();
@@ -115,6 +110,35 @@ pub fn preview(body: &str) -> String {
         out.push_str(word);
     }
     out
+}
+
+/// The part of a text where the first of these words begins a word, on one
+/// line. The words are folded.
+pub fn passage(text: &str, words: &[String]) -> Option<String> {
+    const BEFORE: usize = 40;
+    const LONGEST: usize = 160;
+    let mut folded = String::with_capacity(text.len());
+    // Where each letter of the text begins, there and once folded.
+    let mut letters = Vec::with_capacity(text.len());
+    let mut buffer = [0; 4];
+    for (at, letter) in text.char_indices() {
+        letters.push((folded.len(), at));
+        match letter {
+            _ if letter.is_ascii() => folded.push(letter.to_ascii_lowercase()),
+            _ => folded += &fold(letter.encode_utf8(&mut buffer)),
+        }
+    }
+    let begins = |at: &usize| !folded[..*at].ends_with(char::is_alphanumeric);
+    let first = |word: &String| folded.match_indices(&**word).map(|(at, _)| at).find(begins);
+    let found = words.iter().filter(|word| !word.is_empty()).filter_map(first).min()?;
+    let letter = letters.partition_point(|(folded, _)| *folded <= found).checked_sub(1)?;
+    let start = letter.saturating_sub(BEFORE);
+    let word = letters[letter].1;
+    let before = &text[letters[start].1..word];
+    // Not from the middle of a word.
+    let cut = if start == 0 { 0 } else { before.find(char::is_whitespace).unwrap_or(before.len()) };
+    let shown = short_line(&text[letters[start].1 + cut..], LONGEST);
+    Some(if start == 0 { shown } else { format!("…{shown}") })
 }
 
 #[cfg(test)]
@@ -162,8 +186,19 @@ mod tests {
     fn accents_and_case_are_ignored() {
         assert_eq!(fold("Réunion À L’Œuvre"), "reunion a l'oeuvre");
         assert_eq!(fold("e\u{301}te\u{301}"), "ete");
-        assert_eq!(words("  Été  2026 "), ["ete", "2026"]);
         assert_eq!(fold("درس"), "درس");
+    }
+
+    #[test]
+    fn a_passage_is_around_the_first_word_found() {
+        let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+        let text = "Bonjour,\n\nVoici la première page du dossier de l’été, avec le cœur du\nprojet : la réunion.";
+        assert_eq!(passage(text, &words(&["bonj"])).unwrap(), one_line(text));
+        let found = passage(text, &words(&["reunion", "coeur"])).unwrap();
+        assert!(found.starts_with('…') && found.ends_with("avec le cœur du projet : la réunion."), "{found}");
+        // Not in the middle of a word.
+        assert_eq!(passage(text, &words(&["union", ""])), None);
+        assert!(passage(&"mot ".repeat(200), &words(&["mot"])).unwrap().chars().count() <= 162);
     }
 
     #[test]

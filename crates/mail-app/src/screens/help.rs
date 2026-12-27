@@ -1,10 +1,14 @@
 //! The keys of the app.
+use super::settings::heading;
 use crate::ui::*;
 use zgx::{compose::prelude::*, scene::Insets};
 
-const SHORTCUTS: [(&str, &[&str]); 16] = [
+const SHORTCUTS: [(&str, &[&str]); 19] = [
     ("Mail suivant, précédent", &["↓", "↑", "J", "K"]),
     ("Sauter une page", &["Page ↓", "Page ↑"]),
+    ("Choisir plusieurs mails, un par un", &["Ctrl clic"]),
+    ("Choisir tous les mails jusqu'à celui-ci", &["Maj clic"]),
+    ("Choisir tous les mails affichés", &["Ctrl A"]),
     ("Archiver, ou remettre en réception", &["E"]),
     ("Supprimer", &["Suppr"]),
     ("Marquer comme lu ou non lu", &["U"]),
@@ -17,8 +21,17 @@ const SHORTCUTS: [(&str, &[&str]); 16] = [
     ("Modifier un brouillon", &["M"]),
     ("Rechercher", &["/", "Ctrl K"]),
     ("Recevoir les nouveaux mails", &["F5"]),
-    ("Fermer le mail, ou vider la recherche", &["Échap"]),
+    ("Désélectionner, fermer le mail, vider la recherche", &["Échap"]),
     ("Envoyer", &["Ctrl Entrée"]),
+];
+
+/// What can be typed in the search field, beside words.
+const SEARCHES: [(&str, &[&str]); 5] = [
+    ("Envoyé par quelqu'un", &["de:léa"]),
+    ("Envoyé à quelqu'un, en copie aussi", &["à:léa"]),
+    ("Dans l'objet seulement", &["objet:devis"]),
+    ("Avec une pièce jointe, ou celle de ce nom", &["pj:", "pj:facture"]),
+    ("Des mots qui se suivent", &["\"devis cuisine\""]),
 ];
 
 pub fn shortcuts() -> View {
@@ -33,5 +46,9 @@ pub fn shortcuts() -> View {
             .child(filling(text(label.to_owned()).text_size(13.5)))
             .children(all.iter().map(|label| keys(label)).collect::<Vec<_>>())
     };
-    column().items_stretch().children(SHORTCUTS.map(line))
+    column()
+        .items_stretch()
+        .children(SHORTCUTS.map(line))
+        .child(heading("Préciser une recherche").mt(28.))
+        .children(SEARCHES.map(line))
 }

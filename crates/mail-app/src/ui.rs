@@ -27,7 +27,7 @@ pub const LINE: Color = gray(24);
 /// Between the parts of the window.
 pub const BORDER: Color = gray(34);
 /// Between two mails of the list, and between two days.
-pub const BETWEEN: Color = gray(52);
+pub const BETWEEN: Color = gray(62);
 /// Around what can be pressed or typed in, and what lies over the rest.
 pub const EDGE: Color = gray(54);
 pub const TEXT: Color = gray(237);
@@ -322,6 +322,10 @@ pub fn empty(symbol: Icon, title: &str, hint: &str) -> View {
         .child(text(title.to_owned()).text_size(15.).font_weight(500).line_height(24.))
         .child(muted(hint, 13.).line_height(20.).text_wrap(true).text_align(TextAlign::Center))
 }
+
+/// The width and the height of the window, for what follows them.
+#[derive(Clone)]
+pub struct WindowSize(pub Signal<(f32, f32)>);
 
 /// A dialog that shows while `shown` holds. `closed` hears the person leave it.
 pub fn dialog(

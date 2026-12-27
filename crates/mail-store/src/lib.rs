@@ -7,8 +7,11 @@ pub mod asks;
 pub mod commands;
 mod dark;
 mod drafts;
+mod ear;
+mod flags;
 mod google;
 mod homes;
+mod index;
 pub mod mark;
 mod microsoft;
 mod moves;
@@ -75,6 +78,10 @@ impl Home {
 
     fn himalaya_config(&self) -> PathBuf {
         self.data.join("himalaya.toml")
+    }
+
+    fn carillon_config(&self) -> PathBuf {
+        self.data.join("carillon.toml")
     }
 
     /// Keeps the last failure of each kind, to be read by whoever repairs.

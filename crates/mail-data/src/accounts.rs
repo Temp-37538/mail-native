@@ -1,12 +1,12 @@
 //! Several accounts as one: their mails together or apart, each change going
 //! to the account that has the mail.
 use crate::{
-    Before, Blocked, Change, Draft, Error, Folder, MailId, Mailbox, Message, Person, Place, Query, Request, Role,
-    Service, Summary,
+    Before, Blocked, Change, Draft, Error, Folder, Found, MailId, Mailbox, Message, Person, Place, Query, Request,
+    Role, Search, Service, Summary,
     text::{fold, is_address},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
@@ -23,10 +23,22 @@ pub struct Accounts {
 pub struct Look {
     /// The folders of each account, by its number.
     pub folders: Vec<(u32, Vec<Folder>)>,
-    /// The latest first.
+    /// The latest first. Of a search, those of each section, one after the
+    /// other.
     pub items: Vec<Arc<Summary>>,
+    /// Where each section of a search begins.
+    pub sections: Vec<(usize, Found)>,
     /// Why an account is missing from it.
     pub problem: Option<Error>,
+}
+
+/// Those of each account together.
+fn by_account<T: Clone>(all: &[T], account: impl Fn(&T) -> u32) -> BTreeMap<u32, Vec<T>> {
+    let mut parts: BTreeMap<u32, Vec<T>> = BTreeMap::new();
+    for one in all {
+        parts.entry(account(one)).or_default().push(one.clone());
+    }
+    parts
 }
 
 impl Accounts {
@@ -51,16 +63,15 @@ impl Accounts {
 
     /// Who the mails were exchanged with, those written to most often first:
     /// whoever only writes here comes after them, however many mails they send.
-    /// The trash, the spam and the blocked senders are left out.
+    /// The person's own addresses come last. The trash, the spam and the
+    /// blocked senders are left out.
     pub fn people(&self) -> Vec<Person> {
-        let query = Query {
-            place: Place::Everywhere,
-            text: String::new(),
-            unread_only: false,
-            keep: None,
-            blocked: Arc::default(),
-        };
-        let own: Vec<String> = self.owners().into_iter().map(|(_, owner)| owner.address.to_lowercase()).collect();
+        let query =
+            Query { place: Place::Everywhere, search: None, unread_only: false, keep: None, blocked: Arc::default() };
+        let mut own: Vec<Person> = self.owners().into_iter().map(|(_, owner)| owner).collect();
+        // A mailbox that does not know whose it is says its address.
+        own.iter_mut().filter(|owner| owner.name == owner.address).for_each(|owner| owner.name.clear());
+        let is_own = |address: &str| own.iter().any(|owner| owner.address.eq_ignore_ascii_case(address));
         // By address: the person, and the mails written to them, then received.
         let mut known: HashMap<String, (Person, [usize; 2])> = HashMap::new();
         let written = self.boxes.iter().filter_map(|one| one.written_to().ok()).flatten().map(|person| (person, 0));
@@ -70,7 +81,7 @@ impl Accounts {
             let address = person.address.to_lowercase();
             // Whoever writes a mail chooses its « From »: one that holds two
             // addresses would add the second unseen.
-            if !is_address(&address) || own.contains(&address) || is_unread(&address) {
+            if !is_address(&address) || is_own(&address) || is_unread(&address) {
                 continue;
             }
             let (kept, count) = known.entry(address).or_insert_with(|| (person.clone(), [0; 2]));
@@ -82,7 +93,7 @@ impl Accounts {
         }
         let mut people: Vec<_> = known.into_values().collect();
         people.sort_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.address.cmp(&b.address)));
-        people.into_iter().map(|(person, _)| person).collect()
+        people.into_iter().map(|(person, _)| person).chain(own).collect()
     }
 
     pub fn of(&self, account: u32) -> Result<&dyn Mailbox, Error> {
@@ -97,26 +108,45 @@ impl Accounts {
     /// does not hide the others. The blocked addresses are filled in here.
     pub fn look(&self, only: Option<u32>, mut query: Query) -> Look {
         query.blocked = self.blocked().clone();
-        let mut look = Look { folders: Vec::new(), items: Vec::new(), problem: None };
+        let mut look = Look { folders: Vec::new(), items: Vec::new(), sections: Vec::new(), problem: None };
+        let mut found = Vec::new();
         for one in &self.boxes {
             let listed = only.is_none_or(|only| only == one.number());
             let answer = one
                 .folders(&query.blocked)
-                .and_then(|folders| Ok((folders, if listed { one.list(&query)? } else { Vec::new() })));
+                .and_then(|folders| Ok((folders, if listed { one.find(&query)? } else { Vec::new() })));
             match answer {
                 Ok((folders, items)) => {
                     look.folders.push((one.number(), folders));
-                    look.items.extend(items);
+                    found.extend(items);
                 }
                 Err(error) => look.problem = Some(error),
             }
         }
-        look.items.sort_by_key(|mail| std::cmp::Reverse(mail.date));
+        if let Some(near) = query.search.as_ref().filter(|_| found.is_empty()).and_then(Search::near) {
+            query.search = Some(near);
+            let boxes = self.boxes.iter().filter(|one| only.is_none_or(|only| only == one.number()));
+            found = boxes.filter_map(|one| one.find(&query).ok()).flatten().collect();
+        }
+        // Only words tell one mail to be closer than another.
+        let is_ranked = query.search.as_ref().is_some_and(|search| !search.anywhere.is_empty());
+        found.sort_by_key(|(place, mail)| (is_ranked.then_some(*place), std::cmp::Reverse(mail.date)));
+        for (at, (place, mail)) in found.into_iter().enumerate() {
+            if is_ranked && look.sections.last().is_none_or(|(_, last)| *last != place) {
+                look.sections.push((at, place));
+            }
+            look.items.push(mail);
+        }
         look
     }
 
     pub fn read(&self, id: &MailId) -> Result<Message, Error> {
         self.of(id.account)?.read(&id.local)
+    }
+
+    /// The part of a mail found by its text that holds what is searched.
+    pub fn passage(&self, id: &MailId, search: &Search) -> Result<Option<String>, Error> {
+        self.of(id.account)?.passage(&id.local, &search.anywhere)
     }
 
     pub fn attachment(&self, id: &MailId, at: usize) -> Result<Vec<u8>, Error> {
@@ -129,6 +159,28 @@ impl Accounts {
 
     pub fn undo(&self, before: Before) -> Result<(), Error> {
         self.of(before.id.account)?.undo(before)
+    }
+
+    /// The same change to many mails, with what became of each, in no order.
+    pub fn change_all(&self, ids: &[MailId], change: Change) -> Vec<Result<Before, Error>> {
+        let mut outcomes = Vec::new();
+        for (account, ids) in by_account(ids, |id| id.account) {
+            let locals: Vec<String> = ids.into_iter().map(|id| id.local).collect();
+            outcomes.extend(match self.of(account) {
+                Ok(mailbox) => mailbox.change_all(&locals, change),
+                Err(error) => locals.iter().map(|_| Err(error.clone())).collect(),
+            });
+        }
+        outcomes
+    }
+
+    /// Takes many changes back. An account that fails does not hold the others.
+    pub fn undo_all(&self, before: &[Before]) -> Result<(), Error> {
+        let mut problem = None;
+        for (account, before) in by_account(before, |before| before.id.account) {
+            problem = problem.or(self.of(account).and_then(|mailbox| mailbox.undo_all(before)).err());
+        }
+        problem.map_or(Ok(()), Err)
     }
 
     /// Saves over the draft `id`, or a new one, in the account it is `from`.
@@ -212,25 +264,33 @@ pub(crate) fn addressees(line: &str) -> Vec<Person> {
     line.split([',', ';']).map(one).filter(|person| !person.address.is_empty()).collect()
 }
 
-/// Those a few letters may mean: the start of the name or of the address
-/// first, then that of any word in them, accents and case ignored.
+/// Those a few letters may mean, accents and case ignored: the start of the
+/// address first, then of the name, then of any word in them, then any part of
+/// what is before the « @ » of the address.
 pub fn suggest<'a>(people: &'a [Person], typed: &str, most: usize) -> Vec<&'a Person> {
     let typed = fold(typed.trim());
     if typed.is_empty() {
         return Vec::new();
     }
-    let (mut first, mut then) = (Vec::new(), Vec::new());
-    for person in people {
-        let texts = [fold(&person.name), fold(&person.address)];
+    let rank = |person: &Person| {
+        let (name, address) = (fold(&person.name), fold(&person.address));
         let in_word =
-            |text: &String| text.match_indices(&typed).any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric));
-        if texts.iter().any(|text| text.starts_with(&typed)) {
-            first.push(person);
-        } else if texts.iter().any(in_word) {
-            then.push(person);
+            |text: &str| text.match_indices(&typed).any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric));
+        // One letter is in every address.
+        let inside =
+            || typed.chars().count() > 1 && address.split('@').next().is_some_and(|user| user.contains(&typed));
+        match () {
+            () if address.starts_with(&typed) => Some(0),
+            () if name.starts_with(&typed) => Some(1),
+            () if in_word(&name) || in_word(&address) => Some(2),
+            () if inside() => Some(3),
+            () => None,
         }
-    }
-    first.into_iter().chain(then).take(most).collect()
+    };
+    let mut found: Vec<_> = people.iter().filter_map(|person| Some((rank(person)?, person))).collect();
+    // Those of a same rank stay in their order.
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, person)| person).take(most).collect()
 }
 
 #[cfg(test)]
@@ -244,7 +304,7 @@ mod tests {
     }
 
     fn look(accounts: &Accounts, only: Option<u32>, place: Place) -> Look {
-        let query = Query { place, text: String::new(), unread_only: false, keep: None, blocked: Arc::default() };
+        let query = Query { place, search: None, unread_only: false, keep: None, blocked: Arc::default() };
         accounts.look(only, query)
     }
 
@@ -275,7 +335,8 @@ mod tests {
             accounts.send(None, 1, draft.clone()).unwrap();
         }
         let people = accounts.people();
-        assert!(people.iter().all(|person| person.address != "moi@boite.example"));
+        let own = |person: &Person| ["moi@boite.example", "contact@mon-atelier.example"].contains(&&*person.address);
+        assert_eq!(people.iter().position(own), Some(people.len() - 2));
         let find = |typed: &str| suggest(&people, typed, 3).into_iter().map(|one| &*one.address).collect::<Vec<_>>();
         assert_eq!(find("zoe")[0], "zoe@nord.example");
         assert_eq!(find("MARTIN Z").len(), 0);
@@ -283,9 +344,57 @@ mod tests {
         assert!(find("lea").len() > 1);
         assert!(is_unread("no-reply@shop.example") && is_unread("ne_pas_repondre@shop.example"));
         assert!(!is_unread("reply@shop.example"));
-        // Not in the middle of a word, and nothing typed suggests no one.
+        // Not in the middle of a name, and nothing typed suggests no one.
         assert!(!find("artin").contains(&"zoe@nord.example"));
         assert!(find(" ").is_empty());
+    }
+
+    #[test]
+    fn the_start_of_an_address_comes_before_a_name() {
+        let person = |name: &str, address: &str| Person { name: name.into(), address: address.into() };
+        let people = [
+            person("Service Paulo", "x1@shop.example"),
+            person("Paul Durand", "pdurand@sud.example"),
+            person("Jean", "jean.paul@sud.example"),
+            person("", "contactpaul@nord.example"),
+            person("Zoé", "paulette@nord.example"),
+        ];
+        let find = |typed: &str| suggest(&people, typed, 9).into_iter().map(|one| &*one.address).collect::<Vec<_>>();
+        let all = ["paulette@nord.example", "pdurand@sud.example", "x1@shop.example", "jean.paul@sud.example"];
+        assert_eq!(find("paul")[..4], all);
+        assert_eq!((find("paul").len(), find("PDUR")), (5, vec!["pdurand@sud.example"]));
+        assert_eq!(find("pdurand@su"), ["pdurand@sud.example"]);
+        // A name is wanted from its start, and so is what comes after the « @ ».
+        assert_eq!((find("urand"), find("hop").len()), (vec!["pdurand@sud.example"], 0));
+    }
+
+    #[test]
+    fn a_search_shows_who_before_what_is_said() {
+        let accounts = accounts(None);
+        let find = |typed: &str| {
+            let query = Query {
+                place: Place::Everywhere,
+                search: Some(Search::new(typed)),
+                unread_only: false,
+                keep: None,
+                blocked: Arc::default(),
+            };
+            accounts.look(None, query)
+        };
+        let look = find("suivi");
+        let starts: Vec<usize> = look.sections.iter().map(|(at, _)| *at).collect();
+        assert_eq!((starts[0], look.sections[0].1), (0, Found::People));
+        let who = |mail: &Summary| fold(&format!("{} {} {}", mail.from.name, mail.from.address, mail.to));
+        assert!(starts.len() > 1, "{:?}", look.sections);
+        assert!(look.items[..starts[1]].iter().all(|mail| who(mail).contains("suivi")));
+        for (at, _) in &look.sections {
+            let end = starts.iter().find(|start| *start > at).copied().unwrap_or(look.items.len());
+            assert!(look.items[*at..end].is_sorted_by(|a, b| a.date >= b.date));
+        }
+        assert_eq!(find("fontenel").sections, [(0, Found::Near)]);
+        // Nothing to rank: by day, as anywhere else.
+        let look = find("de:léa");
+        assert!(look.sections.is_empty() && !look.items.is_empty());
     }
 
     #[test]
