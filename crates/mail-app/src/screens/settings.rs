@@ -9,13 +9,16 @@ use super::{
 use crate::{
     app::{App, Line, Link, OnlyHere, Settings},
     clock,
+    menu::editing,
     motion::follow,
     native,
+    pen::Pen,
     preferences::DELAYS,
+    signing,
     ui::{self, *},
     with,
 };
-use mail_store::Period;
+use mail_store::{Period, Signature};
 use std::{rc::Rc, time::Duration};
 use zgx::{compose::prelude::*, reactive::Signal, scene::Insets};
 
@@ -28,8 +31,11 @@ const VEIL: Duration = Duration::from_millis(140);
 
 const NOTICES: &str = "Notifications de Windows";
 
-const ABOUT_LEAVING: &str = "Te déconnecter retire de ce PC l'accès, les mails, les brouillons et ce qui attend de \
-                             partir de cette adresse. Les mails reçus et envoyés restent dans ta boîte, sur internet.";
+const ABOUT_LEAVING: &str = "Te déconnecter retire de ce PC l'accès, les mails, les brouillons, la signature et ce \
+                             qui attend de partir de cette adresse. Les mails reçus et envoyés restent dans ta boîte, sur internet.";
+
+const ABOUT_SIGNING: &str = "Elle s'ajoute à la fin de tes nouveaux mails, et au-dessus du mail cité dans tes réponses et \
+                             transferts. Laisse vide pour n'en avoir aucune.";
 
 const ABOUT_ERASING: [&str; 2] = [
     "Partent d'un coup : tes comptes et leurs accès, les mails gardés ici, tes réglages, ce que Claude Code a appris \
@@ -37,11 +43,14 @@ const ABOUT_ERASING: [&str; 2] = [
     "Rien ne change chez Gmail ou Outlook : tes mails reçus et envoyés y restent.",
 ];
 
-/// What the person is asked about before it goes.
+/// What takes the place of a part of the settings, until it is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Leaving {
-    Account(u32),
-    All,
+enum Within {
+    /// The person is asked before an account goes, or everything.
+    Leave(u32),
+    Erase,
+    /// The signature of an account is written.
+    Sign(u32),
 }
 
 /// The mails, blurred while the settings are over them.
@@ -59,14 +68,13 @@ pub fn behind(app: &App, mails: View) -> View {
 pub fn dialog(app: &App) -> View {
     let app = app.clone();
     component(move |cx| {
-        // What is about to be taken off this computer, once asked.
-        let leaving: Signal<Option<Leaving>> = cx.state(None);
+        let within: Signal<Option<Within>> = cx.state(None);
         // The part last shown stays while the window goes.
         let part = cx.state(Settings::Accounts);
-        cx.retain(app.runtime.effect(with!([app, part, leaving] move || {
+        cx.retain(app.runtime.effect(with!([app, part, within] move || {
             if let Some(now) = app.settings.get() {
                 part.set(now);
-                leaving.set(None);
+                within.set(None);
             }
         })));
         let close = with!([app] move || {
@@ -90,8 +98,8 @@ pub fn dialog(app: &App) -> View {
                 .selected_when(chosen)
                 .child(icon_plain(symbol, 16.))
                 .child(text(label.to_owned()).text_size(13.5))
-                .on_click(with!([app, leaving] move || {
-                    leaving.set(None);
+                .on_click(with!([app, within] move || {
+                    within.set(None);
                     app.settings.set(Some(now));
                 }))
         };
@@ -122,15 +130,16 @@ pub fn dialog(app: &App) -> View {
             ))
             .child(icon_button(icon(Icon::X, 16., MUTED), "Fermer", "Fermer (Échap)", close.clone()));
         let content = switch(
-            with!([part, leaving] move || (part.get(), leaving.get())),
-            with!([app, leaving] move |(part, asked), cx| {
+            with!([part, within] move || (part.get(), within.get())),
+            with!([app, within] move |(part, asked), cx| {
                 let content = match (part, asked) {
-                    (_, Some(Leaving::All)) => confirm_erasing(&app, &leaving),
-                    (_, Some(Leaving::Account(number))) => confirm(&app, number, &leaving),
+                    (_, Some(Within::Erase)) => confirm_erasing(&app, &within),
+                    (_, Some(Within::Leave(number))) => confirm(&app, number, &within),
+                    (_, Some(Within::Sign(number))) => sign(&app, number, &within),
                     (Settings::Keys, None) => help::shortcuts(),
-                    (Settings::General, None) => general(&app, &leaving),
+                    (Settings::General, None) => general(&app, &within),
                     (Settings::Agents, None) => agents::agents(&app, cx),
-                    (Settings::Accounts, None) => accounts(&app, &leaving),
+                    (Settings::Accounts, None) => accounts(&app, &within),
                 };
                 scroll(cx.state(0.))
                     .scrollbar_style(edge_bar())
@@ -216,7 +225,7 @@ fn one_of(label: String, chosen: impl Fn() -> bool + Clone + 'static, click: imp
         .on_click(click)
 }
 
-fn general(app: &App, leaving: &Signal<Option<Leaving>>) -> View {
+fn general(app: &App, within: &Signal<Option<Within>>) -> View {
     let preferences = &app.preferences;
     let default = match native::is_mail_client() {
         true => muted("C'est fait", 13.),
@@ -321,26 +330,26 @@ fn general(app: &App, leaving: &Signal<Option<Leaving>>) -> View {
             symbol(Icon::Trash),
             "Tout effacer de ce PC",
             "Retire tous tes comptes et tout ce que Mail a gardé ici. À faire avant de supprimer l'appli.",
-            quiet(None, "Tout effacer").mr(-14.).on_click(with!([leaving] move || {
-                leaving.set(Some(Leaving::All));
+            quiet(None, "Tout effacer").mr(-14.).on_click(with!([within] move || {
+                within.set(Some(Within::Erase));
             })),
         ))
 }
 
-fn accounts(app: &App, leaving: &Signal<Option<Leaving>>) -> View {
+fn accounts(app: &App, within: &Signal<Option<Within>>) -> View {
     let add =
         SERVICES.map(|(label, service)| choice(label, service).on_click(with!([app] move || app.add_account(service))));
     column()
         .items_stretch()
         .child(heading("Tes comptes"))
         .child(div().h(1.).bg(BORDER))
-        .children(app.lines.iter().map(|line| account(app, line, leaving)).collect::<Vec<_>>())
+        .children(app.lines.iter().map(|line| account(app, line, within)).collect::<Vec<_>>())
         .child(heading("Ajouter un compte").mt(32.))
         .children(add)
         .child(div().h(1.).bg(BORDER))
 }
 
-fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<Leaving>>) -> View {
+fn account(app: &App, line: &Rc<Line>, within: &Signal<Option<Within>>) -> View {
     let number = line.number;
     let state = with!([line] move || {
         let state = state_name(&line.link.get(), line.waiting.get());
@@ -357,8 +366,11 @@ fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<Leaving>>) -> Vie
             refused.then(|| primary(None, "Se reconnecter").on_click(with!([app] move || app.sign_in(number))))
         }),
     );
-    let leave = quiet(None, "Se déconnecter").on_click(with!([leaving] move || {
-        leaving.set(Some(Leaving::Account(number)));
+    let leave = quiet(None, "Se déconnecter").on_click(with!([within] move || {
+        within.set(Some(Within::Leave(number)));
+    }));
+    let signature = quiet(None, "Signature").on_click(with!([within] move || {
+        within.set(Some(Within::Sign(number)));
     }));
     let symbol = line.service.map_or_else(|| mark(&line.mark, 21.), |service| service_mark(service, 21.));
     let words = column()
@@ -376,21 +388,73 @@ fn account(app: &App, line: &Rc<Line>, leaving: &Signal<Option<Leaving>>) -> Vie
         .child(symbol)
         .child(filling(words))
         .child(again.shrink_0())
-        .child(leave)
+        .child(row().shrink_0().child(signature).child(leave))
 }
 
-fn confirm(app: &App, number: u32, leaving: &Signal<Option<Leaving>>) -> View {
+/// Where the signature of an account is written.
+fn sign(app: &App, number: u32, within: &Signal<Option<Within>>) -> View {
+    let (app, within) = (app.clone(), within.clone());
+    component(move |cx| {
+        let address = app.line(number).map(|line| line.owner.address.clone()).unwrap_or_default();
+        let Signature { text: words, bold } = app.preferences.signature(&address);
+        let end = words.len();
+        let (words, bold) = (cx.state(words), cx.state(bold));
+        let pen = Pen::new(&words, &bold, cx);
+        let done = with!([within] move || {
+            within.set(None);
+        });
+        let keep = with!([app, address, words, bold, done] move || {
+            let signature = words.with_untracked(|words| bold.with_untracked(|bold| signing::trimmed(words, bold)));
+            app.kept(app.preferences.sign(&address, signature));
+            done();
+        });
+        let area = pen
+            .area("Signature")
+            .apply(bare_field)
+            .scrollbar_style(edge_bar())
+            .w_full()
+            .h(190.)
+            .text_size(14.)
+            .line_height(23.)
+            .text_wrap(true);
+        let area = column()
+            .w_full()
+            .items_stretch()
+            .p(14.)
+            .rounded(8.)
+            .border_1()
+            .border_color(EDGE)
+            .child(editing(focused(area, end, cx)));
+        column()
+            .gap(16.)
+            .items_stretch()
+            .child(text(format!("Signature de {address}")).font_weight(500).text_wrap(true))
+            .child(muted(ABOUT_SIGNING, 13.).line_height(20.).text_wrap(true))
+            .child(area)
+            .child(
+                row()
+                    .gap(8.)
+                    .items_center()
+                    .child(primary(None, "Enregistrer").on_click(keep))
+                    .child(quiet(None, "Annuler").on_click(done))
+                    .child(div().flex_grow(1.))
+                    .child(pen.buttons()),
+            )
+    })
+}
+
+fn confirm(app: &App, number: u32, within: &Signal<Option<Within>>) -> View {
     let address = app.lines.iter().find(|line| line.number == number).map(|line| line.owner.address.clone());
     let leave = with!([app] move || app.leave(number));
     sure(
         format!("Déconnecter {} ?", address.unwrap_or_default()),
         muted(ABOUT_LEAVING, 13.).line_height(20.).text_wrap(true),
         primary(None, "Se déconnecter").on_click(leave),
-        leaving,
+        within,
     )
 }
 
-fn confirm_erasing(app: &App, leaving: &Signal<Option<Leaving>>) -> View {
+fn confirm_erasing(app: &App, within: &Signal<Option<Within>>) -> View {
     let lost = lost(app.only_here());
     let about = column()
         .gap(14.)
@@ -405,7 +469,7 @@ fn confirm_erasing(app: &App, leaving: &Signal<Option<Leaving>>) -> View {
         })
         .children(ABOUT_ERASING.map(|words| muted(words, 13.).line_height(20.).text_wrap(true)));
     let erase = with!([app] move || app.erase());
-    sure("Tout effacer de ce PC ?".into(), about, primary(None, "Tout effacer").on_click(erase), leaving)
+    sure("Tout effacer de ce PC ?".into(), about, primary(None, "Tout effacer").on_click(erase), within)
 }
 
 /// What exists nowhere else, in the words of the person.
@@ -427,9 +491,9 @@ fn lost(only: OnlyHere) -> Option<String> {
 }
 
 /// Asks before something is taken off this computer.
-fn sure(question: String, about: View, go: View, leaving: &Signal<Option<Leaving>>) -> View {
-    let stay = with!([leaving] move || {
-        leaving.set(None);
+fn sure(question: String, about: View, go: View, within: &Signal<Option<Within>>) -> View {
+    let stay = with!([within] move || {
+        within.set(None);
     });
     column()
         .gap(16.)

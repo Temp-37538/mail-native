@@ -7,7 +7,7 @@ use crate::{
     tasks::Tasks,
 };
 use mail_data::{Accounts, Error, Mailbox, Service};
-use mail_store::{Account, Home, Homes, Store, commands};
+use mail_store::{Account, Home, Homes, Signature, Store, commands};
 use std::{
     cell::RefCell,
     collections::HashSet,
@@ -315,6 +315,8 @@ impl Session {
     fn leave(&self, number: u32) {
         let Some(store) = self.store(number) else { return };
         self.stores.borrow_mut().retain(|store| store.number() != number);
+        // The folder of the app is common to all: it would stay.
+        let _ = self.preferences.sign(&store.account().address, Signature::default());
         // A draft that changed address has its files in both.
         let others: HashSet<_> = self.stores.borrow().iter().flat_map(|store| store.joined()).collect();
         self.busy.set(true);

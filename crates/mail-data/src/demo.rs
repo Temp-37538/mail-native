@@ -3,7 +3,7 @@
 mod mails;
 
 use crate::{
-    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, Joined, MailId, Mailbox, Message,
+    Attachment, Before, Blocked, Bold, Change, Draft, Error, Exchange, Folder, Found, Joined, MailId, Mailbox, Message,
     Person, Place, Query, Role, Service, Summary,
     accounts::addressees,
     search::{Looked, searched},
@@ -27,6 +27,8 @@ struct Mail {
     instead_of: Option<String>,
     /// See [`Draft::answers`].
     answers: Option<MailId>,
+    /// See [`Draft::bold`].
+    bold: Bold,
     /// See [`searched`].
     searched: String,
     /// Its text, folded.
@@ -47,6 +49,7 @@ impl Mail {
             files: Vec::new(),
             instead_of: None,
             answers: None,
+            bold: Bold::default(),
             searched,
             text,
         }
@@ -216,6 +219,7 @@ impl Mailbox for Demo {
             copied_to,
             answers: mail.answers.clone(),
             instead_of: mail.instead_of.clone(),
+            bold: mail.bold.clone(),
         })
     }
 
@@ -279,8 +283,14 @@ impl Mailbox for Demo {
         let attachments =
             draft.files.iter().map(|file| Attachment { name: file.name.clone(), bytes: file.bytes }).collect();
         let (copies, instead_of, answers) = ([draft.cc, draft.bcc], draft.instead_of, draft.answers);
-        let mail =
-            Mail { copies, instead_of, answers, files: draft.files, ..Mail::new(summary, draft.body, attachments) };
+        let mail = Mail {
+            copies,
+            instead_of,
+            answers,
+            files: draft.files,
+            bold: draft.bold,
+            ..Mail::new(summary, draft.body, attachments)
+        };
         state.mails.insert(at, mail);
         Ok(id)
     }

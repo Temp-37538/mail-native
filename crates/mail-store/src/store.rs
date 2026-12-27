@@ -8,6 +8,7 @@ use crate::{
     flags, google,
     index::Held,
     kept::{self, Kept},
+    laid,
     moves::{self, Move, Moves},
     parts::{self, Parts},
     period::{Look, Period, Reached, floor},
@@ -33,6 +34,7 @@ use jiff::Timestamp;
 use mail_data::{
     Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, Joined, MOST_JOINED, MailId, Mailbox,
     Message, Person, Query, Request, Role, Search, Service, Summary,
+    rich::{self, Bold},
     search::{Looked, searched},
     text::{address_of, fold, is_address, is_of_outlook, passage, people, short_line},
 };
@@ -1233,7 +1235,13 @@ impl Store {
         }
         let mut message = thread.unwrap_or_default();
         message += &String::from_utf8_lossy(&output.stdout);
-        Ok(message.replace("\r\n", "\n").replace('\n', "\r\n").into_bytes())
+        let message = message.replace("\r\n", "\n");
+        let message = match rich::html(&draft.body, &draft.bold) {
+            Some(page) => laid::with_page(&message, &page)
+                .ok_or_else(|| Error::Storage("Le mail n'a pas pu être mis en page.".into()))?,
+            None => message,
+        };
+        Ok(message.replace('\n', "\r\n").into_bytes())
     }
 
     fn enqueue_mail(&self, saved: &str, draft: Draft, recipients: Vec<String>) -> Result<PimdirActionHandle, Error> {
@@ -1728,6 +1736,7 @@ impl Mailbox for Store {
         let state = self.state()?;
         if is_draft(id) {
             let entry = state.drafts.get(id)?.clone();
+            let bold = Bold::of(entry.bold, &entry.body);
             return Ok(Message {
                 id: self.id(id),
                 folder: Role::Drafts,
@@ -1750,6 +1759,7 @@ impl Mailbox for Store {
                 copied_to: Vec::new(),
                 answers: entry.answers.map(|local| self.id(&local)),
                 instead_of: entry.instead_of,
+                bold,
             });
         }
         let body = self.body(&state, id)?;
@@ -1782,6 +1792,7 @@ impl Mailbox for Store {
             copied_to,
             answers: None,
             instead_of: None,
+            bold: Bold::default(),
         })
     }
 

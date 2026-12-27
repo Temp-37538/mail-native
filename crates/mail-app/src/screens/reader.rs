@@ -174,7 +174,7 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
             .child(body.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.));
     }
     let content = head(column().w_full().px(SIDE).pt(22.).pb(56.).items_stretch())
-        .child(content::plain(&message.body))
+        .child(content::draft(&message.body, &message.bold))
         .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mt(28.)))
         .child(div().h(1.).mt(32.).mb(10.).bg(BORDER))
         // The first words, not their button, are under the text.
@@ -435,6 +435,7 @@ mod tests {
             date: 1_798_100_000,
             body: String::new(),
             page: None,
+            bold: Default::default(),
             attachments: Vec::new(),
             files: Vec::new(),
             reply_to: Vec::new(),

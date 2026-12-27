@@ -113,6 +113,7 @@ mod tests {
             copied_to: Vec::new(),
             answers: None,
             instead_of: None,
+            bold: Default::default(),
         }
     }
 

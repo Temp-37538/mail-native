@@ -5,6 +5,7 @@ use crate::{
     files,
     menu::{Item, editing, under},
     motion::entering,
+    pen::Pen,
     ui::*,
     with,
 };
@@ -12,7 +13,7 @@ use mail_data::{
     Joined,
     text::{address_of, people},
 };
-use std::{cell::Cell, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 use zgx::{
     compose::prelude::*,
     input::{EventContext, InputEvent, Key},
@@ -196,7 +197,7 @@ fn join_button(app: &App, cx: &mut Context) -> View {
 }
 
 /// Takes the place of the mail open: what is quoted is in the text.
-pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
+pub fn pane(app: &App, writing: &Rc<Writing>, cx: &mut Context) -> View {
     // The lines of those in copy show once asked for, or when there are some.
     let copied = [&writing.cc, &writing.bcc].iter().any(|line| !line.with_untracked(String::is_empty));
     let (copies, asked) = (cx.state(copied), Cell::new(false));
@@ -234,7 +235,14 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
             })
         }
     });
-    let mut body = text_area("Texte du mail", writing.body.clone())
+    let pen = Pen::new(&writing.body, &writing.bold, cx);
+    let sign = with!([app, pen, writing] move || {
+        let from = writing.from.get();
+        app.runtime.untracked(|| writing.sign_again(&pen, from, app.signature(from)));
+    });
+    cx.retain(app.runtime.effect(sign));
+    let mut body = pen
+        .area("Texte du mail")
         .apply(bare_field)
         .scrollbar_style(edge_bar())
         .w_full()
@@ -274,12 +282,15 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .w_full()
         .py(18.)
         .gap(10.)
+        // A small window has no room for all of it on one line.
+        .flex_wrap()
         .shrink_0()
         .items_center()
         .child(primary(Some(Icon::Send), "Envoyer").on_click(with!([app] move || app.send())))
         .child(keys("Ctrl Entrée"))
         .child(join_button(app, cx))
-        .child(filling(problem(&writing.problem)))
+        .child(pen.buttons())
+        .child(filling(row()))
         .child(quiet(None, "Abandonner").on_click(with!([app] move || app.drop_writing())));
     let content = column()
         .w_full()
@@ -297,6 +308,7 @@ pub fn pane(app: &App, writing: &Writing, cx: &mut Context) -> View {
         .child(line("Objet", filling(editing(field("Objet", &writing.subject)))))
         .child(editing(body).w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
         .child(joined(app, writing, cx))
+        .child(problem(&writing.problem).w_full().shrink_0())
         .child(bottom);
     entering(column().w_full().h_full().items_start().child(content), Duration::from_millis(160), 8.)
 }

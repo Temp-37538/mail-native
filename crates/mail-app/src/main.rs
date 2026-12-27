@@ -13,11 +13,13 @@ mod menu;
 mod motion;
 mod native;
 mod notices;
+mod pen;
 mod preferences;
 mod reply;
 mod screens;
 mod session;
 mod sheet;
+mod signing;
 mod tasks;
 mod toaster;
 #[cfg(test)]

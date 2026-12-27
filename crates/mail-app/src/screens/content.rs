@@ -2,12 +2,14 @@
 use super::reader::SIDE;
 use crate::{
     app::{App, Peek},
-    files, native, reply,
+    files, native,
+    pen::WEIGHT,
+    reply,
     sheet::Target,
     ui::{self, *},
     with,
 };
-use mail_data::{Message, Page, text::short_line};
+use mail_data::{Bold, Message, Page, text::short_line};
 use mail_store::site;
 use std::{cell::Cell, rc::Rc, sync::Arc};
 use zgx::{
@@ -31,6 +33,23 @@ const FILES: usize = 30;
 /// A mail that is only text.
 pub fn plain(body: &str) -> View {
     text(reply::shortened(body)).text_size(15.).line_height(25.).text_wrap(true).selectable(true)
+}
+
+/// A draft, with its bold parts.
+pub fn draft(body: &str, bold: &Bold) -> View {
+    let text = reply::shortened(body);
+    if bold.is_empty() {
+        return plain(body);
+    }
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for part in bold.within(0..text.len()).parts() {
+        spans.push(text_span(&text[at..part.start]));
+        spans.push(text_span(&text[part.clone()]).font_weight(WEIGHT));
+        at = part.end;
+    }
+    spans.push(text_span(&text[at..]));
+    rich_text().children(spans).text_size(15.).line_height(25.).text_wrap(true).selectable(true).into()
 }
 
 /// A mail as its sender laid it out, with what to do about its images.
