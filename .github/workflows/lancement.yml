@@ -14,12 +14,15 @@ jobs:
     env: { ZGX_RENDERER: gpu, VERSION: essai, BEAUCOUP: 18000, GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "Mail-*", path: "recu/avant", merge-multiple: true, run-id: 52057259495, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "Mail-*", path: "recu/apres", merge-multiple: true, run-id: 52058327125, github-token: "${{ github.token }}" }
       - shell: pwsh
         run: |
-          mkdir out, exes, recu | Out-Null
-          foreach ($one in @("avant", 52057259495), @("apres", 52058327125)) {
-            gh run download $one[1] -p "Mail-*" -D "recu/$($one[0])"
-            Get-ChildItem "recu/$($one[0])" -Recurse -Filter *.exe | Copy-Item -Destination "exes/$($one[0]).exe"
+          mkdir out, exes | Out-Null
+          foreach ($one in "avant", "apres") {
+            Get-ChildItem "recu/$one" -Recurse -Filter *.exe | Copy-Item -Destination "exes/$one.exe"
           }
           Copy-Item exes/apres.exe out/Mail-essai.exe
           Get-ChildItem exes | ForEach-Object { "$($_.Name) $($_.Length)" }
