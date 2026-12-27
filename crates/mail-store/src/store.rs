@@ -604,8 +604,9 @@ impl State {
     }
 
     /// Those a mail is copied to, then those it is copied to unseen by the
-    /// others: their names, and their addresses for a draft, to be sent.
-    fn copies(&self, id: &str) -> Result<[String; 2], Error> {
+    /// others: their names, and their addresses for a draft, to be sent. Then
+    /// the addresses it went to.
+    fn copies(&self, id: &str) -> Result<([String; 2], Vec<String>), Error> {
         let (folder, mail) = self.find(id)?;
         let Some(reader) = &self.reader else { return Ok(Default::default()) };
         let place = mail.still.as_deref().unwrap_or(&folder.collection);
@@ -614,7 +615,8 @@ impl State {
         let is_draft = folder.role == Role::Drafts;
         let told =
             |one: &PimdirAddress| if is_draft { one.address.clone() } else { short_line(name(one), LONGEST_NAME) };
-        Ok([&summary.cc, &summary.bcc].map(|all| all.iter().map(told).collect::<Vec<_>>().join(", ")))
+        let copies = [&summary.cc, &summary.bcc].map(|all| all.iter().map(told).collect::<Vec<_>>().join(", "));
+        Ok((copies, summary.to.iter().map(|one| one.address.clone()).collect()))
     }
 
     /// The number Gmail gave a mail in this folder.
@@ -1751,12 +1753,11 @@ impl Mailbox for Store {
         let body = self.body(&state, id)?;
         let mail = state.find(id)?.1;
         let Summary { id, folder, from, mut to, subject, date, .. } = (*mail.summary).clone();
-        let went_to: Vec<String> = mail.to.iter().map(|one| one.address.clone()).collect();
         if folder == Role::Drafts {
             // It can be sent from here: to these, not to what they call themselves.
-            to = went_to.join(", ");
+            to = mail.to.iter().map(|one| &*one.address).collect::<Vec<_>>().join(", ");
         }
-        let [cc, bcc] = state.copies(&id.local)?;
+        let ([cc, bcc], went_to) = state.copies(&id.local)?;
         // The rest is work on this mail alone.
         drop(state);
         let Parts { page, attachments } = Parts::of(&body);
