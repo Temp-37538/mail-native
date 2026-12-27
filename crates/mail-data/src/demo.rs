@@ -64,6 +64,33 @@ impl Demo {
         Self { number, state: Mutex::new(State { mails, made: 0 }), clock }
     }
 
+    /// A mailbox with nothing in it yet.
+    pub fn empty(number: u32, clock: fn() -> i64) -> Self {
+        Self { number, state: Mutex::new(State { mails: Vec::new(), made: 0 }), clock }
+    }
+
+    /// Has a mail come to the inbox. Answers its id.
+    pub fn arrive(&self, subject: &str, address: &str, date: i64) -> String {
+        let mut state = self.state();
+        state.made += 1;
+        let id = format!("arrive-{}", state.made);
+        let summary = Summary {
+            id: self.id(&id),
+            folder: Role::Inbox,
+            from: Person { name: String::new(), address: address.to_owned() },
+            to: self.owner().address,
+            subject: subject.to_owned(),
+            preview: String::new(),
+            date,
+            seen: false,
+            starred: false,
+            attached: false,
+        };
+        let at = state.mails.partition_point(|mail| mail.summary.date > date);
+        state.mails.insert(at, Mail::new(summary, String::new(), Vec::new()));
+        id
+    }
+
     fn id(&self, local: &str) -> MailId {
         MailId { account: self.number, local: local.to_owned() }
     }

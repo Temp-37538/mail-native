@@ -2,6 +2,7 @@
 //! `MAIL_DEMO`, les boîtes fictives de `mail_data::demo`, sans aucun compte.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod arrivals;
 mod carried;
 mod clock;
 mod erase;
@@ -11,6 +12,7 @@ mod mailto;
 mod menu;
 mod motion;
 mod native;
+mod notices;
 mod preferences;
 mod reply;
 mod screens;
@@ -29,6 +31,7 @@ use mail_data::{
     demo::{ACCOUNTS, Demo},
 };
 use mail_store::{Homes, commands};
+use notices::{Desk, Notices};
 use preferences::{Preferences, Saved};
 use session::{Session, Stage};
 use std::{
@@ -172,15 +175,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // Ctrl + F goes to the app's own search.
             cx.ui.set_find_in_page(false);
             let (runtime, tasks) = (cx.ui.runtime.clone(), Tasks::from(&cx.tasks));
-            let preferences = Preferences::new(data, &runtime);
+            let preferences = Preferences::new(data.clone(), &runtime);
             let (stage, app) = match start(&preferences, &runtime, &tasks) {
                 Ok(started) => started,
                 Err(error) => (stopped(&error), Rc::new(|| None) as Mails),
             };
-            let let_go = with!([app] move || {
+            let notices = Notices::default();
+            let let_go = with!([app, notices] move || {
                 if let Some(app) = app() {
                     app.let_go();
                 }
+                // A click on one would open nothing.
+                notices.clear();
             });
             let windows = cx.windows.clone();
             preferences.quit.replace(Some(Rc::new(with!([let_go] move || {
@@ -188,6 +194,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 windows.quit();
             }))));
             let window = cx.window.clone();
+            let desk = Desk {
+                data,
+                app: app.clone(),
+                window: window.clone(),
+                active: cx.ui.observe_window_active(),
+                tasks: tasks.clone(),
+                preferences: preferences.clone(),
+            };
             cx.on_close_requested(with!([window] move || {
                 let stays = preferences.background.with_untracked(|on| *on);
                 if stays {
@@ -217,7 +231,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .font_family(ui::SANS)
                     .text_size(14.)
                     .on_mount(outlined)
-                    .child(stage),
+                    .child(stage)
+                    .child(notices.watch(desk)),
             ));
         })?;
     Ok(())

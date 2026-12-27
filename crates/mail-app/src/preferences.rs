@@ -2,7 +2,10 @@
 use crate::native;
 use mail_store::{Period, Right, Rights, Sending, commands};
 use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc};
-use zgx::reactive::{Runtime, Signal};
+use zgx::{
+    platform::Notification,
+    reactive::{Runtime, Signal},
+};
 
 /// How long a mail waits before it leaves, in seconds.
 pub const DELAYS: [u32; 5] = [0, 5, 10, 20, 30];
@@ -11,6 +14,7 @@ const DELAY: u32 = 5;
 const IMAGES: &str = "images";
 const SEND_DELAY: &str = "delai-envoi";
 const BACKGROUND: &str = "arriere-plan";
+const NOTICES: &str = "notifications";
 
 /// The file they are in, in the folder of the app.
 const FILE: &str = "reglages.txt";
@@ -20,6 +24,7 @@ pub struct Saved {
     pub always_images: bool,
     pub send_delay: u32,
     pub background: bool,
+    pub notices: bool,
 }
 
 impl Saved {
@@ -31,16 +36,18 @@ impl Saved {
             always_images: value(IMAGES) == Some("oui"),
             send_delay: delay.filter(|delay| DELAYS.contains(delay)).unwrap_or(DELAY),
             background: value(BACKGROUND) == Some("oui"),
+            notices: value(NOTICES) != Some("non"),
         }
     }
 
     fn write(self) -> String {
         let word = |on| if on { "oui" } else { "non" };
         format!(
-            "{IMAGES} : {}\n{SEND_DELAY} : {}\n{BACKGROUND} : {}\n",
+            "{IMAGES} : {}\n{SEND_DELAY} : {}\n{BACKGROUND} : {}\n{NOTICES} : {}\n",
             word(self.always_images),
             self.send_delay,
-            word(self.background)
+            word(self.background),
+            word(self.notices)
         )
     }
 
@@ -49,6 +56,8 @@ impl Saved {
         Self::read(&data.and_then(|data| fs::read_to_string(data.join(FILE)).ok()).unwrap_or_default())
     }
 }
+
+pub type Notify = Rc<dyn Fn(Vec<Notification>)>;
 
 pub struct Preferences {
     /// None for the fake mailboxes, which change nothing on this computer.
@@ -62,11 +71,15 @@ pub struct Preferences {
     /// Whether the app starts with Windows, out of sight, and stays there once
     /// its window is closed.
     pub background: Signal<bool>,
+    /// Whether Windows tells of the mails that arrive.
+    pub notices: Signal<bool>,
     /// What agents may do.
     pub rights: RefCell<Rights>,
     pub rights_changed: Signal<u32>,
     /// Whether Claude Code was taught to read the mails.
     pub skill: Signal<bool>,
+    /// Has Windows show these, unless the window is in front.
+    pub notify: RefCell<Option<Notify>>,
     /// Ends the app, window hidden or not.
     pub quit: RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -90,6 +103,8 @@ impl Preferences {
             send_delay: r.signal(saved.send_delay),
             period: r.signal(period),
             background: r.signal(saved.background),
+            notices: r.signal(saved.notices),
+            notify: RefCell::default(),
             quit: RefCell::default(),
         })
     }
@@ -100,6 +115,7 @@ impl Preferences {
             always_images: self.always_images.with_untracked(|on| *on),
             send_delay: self.send_delay.with_untracked(|delay| *delay),
             background: self.background.with_untracked(|on| *on),
+            notices: self.notices.with_untracked(|on| *on),
         };
         fs::write(data.join(FILE), saved.write()).map_err(|error| error.to_string())
     }
@@ -127,6 +143,11 @@ impl Preferences {
             return Err("Windows a refusé ce réglage.".into());
         }
         self.background.set(on);
+        self.keep()
+    }
+
+    pub fn tell_of_mails(&self, on: bool) -> Result<(), String> {
+        self.notices.set(on);
         self.keep()
     }
 
@@ -179,10 +200,10 @@ mod tests {
 
     #[test]
     fn what_is_chosen_is_found_again_and_the_rest_is_as_at_first() {
-        let first = Saved { always_images: false, send_delay: DELAY, background: false };
+        let first = Saved { always_images: false, send_delay: DELAY, background: false, notices: true };
         assert_eq!(Saved::read(""), first);
         assert_eq!(Saved::read("images : peut-être\ndelai-envoi : 7\n"), first);
-        let chosen = Saved { always_images: true, send_delay: 30, background: true };
+        let chosen = Saved { always_images: true, send_delay: 30, background: true, notices: false };
         assert_eq!(Saved::read(&chosen.write()), chosen);
     }
 }

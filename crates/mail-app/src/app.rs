@@ -1,5 +1,6 @@
 //! What the screens share: the mailbox, what is listed, the mail open.
 use crate::{
+    arrivals::{self, Arrivals},
     clock, files,
     layout::Layout,
     preferences::Preferences,
@@ -181,6 +182,8 @@ pub struct Line {
     rests: Cell<Option<Instant>>,
     /// When they were last asked for.
     asked: Cell<Option<Instant>>,
+    /// The mails of its inbox that are not new.
+    arrivals: Arc<Arrivals>,
 }
 
 /// The first letter of each address, else the next one no other has.
@@ -370,6 +373,7 @@ impl App {
                 since: r.signal(None),
                 rests: Cell::new(None),
                 asked: Cell::new(None),
+                arrivals: Arc::default(),
             }))
         };
         let lines: std::io::Result<Vec<_>> = owners.into_iter().zip(marks).map(line).collect();
@@ -570,10 +574,20 @@ impl App {
             self.show_arrivals(line);
         }
         let (number, line, start) = (line.number, line.clone(), Instant::now());
+        let arrivals = line.arrivals.clone();
         self.ask_on(
             &line.clone().courier,
-            move |accounts| accounts.of(number)?.exchange(whole),
+            move |accounts| {
+                arrivals.look(accounts, number, clock::now());
+                let exchange = accounts.of(number)?.exchange(whole)?;
+                let arrived = if whole { arrivals.take(accounts, number, clock::now()) } else { Vec::new() };
+                Ok((exchange, arrived))
+            },
             move |app, answer| {
+                let answer = answer.map(|(exchange, arrived)| {
+                    app.tell_of(&arrived);
+                    exchange
+                });
                 line.exchanging.set(false);
                 let took = start.elapsed();
                 let long = answer.is_ok() && took * REST > ASK_EVERY;
@@ -588,6 +602,34 @@ impl App {
                 }
             },
         );
+    }
+
+    /// Has Windows tell of the mails that arrived.
+    fn tell_of(&self, arrived: &[Arc<Summary>]) {
+        let notify = self.preferences.notify.borrow().clone();
+        if let Some(notify) = notify.filter(|_| !arrived.is_empty() && self.preferences.notices.get_untracked()) {
+            notify(arrivals::notifications(arrived));
+        }
+    }
+
+    /// Shows what a notification was about: its mail, or the inbox.
+    pub fn show_told(&self, tag: &str) {
+        // What is over the mails would hide it.
+        self.settings.set(None);
+        self.doubt.set(None);
+        self.picture.set(None);
+        self.crowd.set(None);
+        self.request.set(None);
+        self.stop_writing();
+        self.go(Place::Folder(Role::Inbox), None);
+        if let Some(id) = arrivals::told(tag) {
+            self.open(&id);
+        }
+    }
+
+    /// Says why Windows shows none.
+    pub fn not_told(&self, why: &str) {
+        self.toast(Kind::Failed, "Windows ne montre pas les notifications", Some(why.to_owned()), None);
     }
 
     pub fn line(&self, number: u32) -> Option<&Rc<Line>> {
