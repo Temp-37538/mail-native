@@ -49,8 +49,14 @@ jobs:
           Click-At $app 72 692 1; Click-At $app 130 188 1; Click-At $app 942 500 1; Press "{ESC}" 1
           $app.CloseMainWindow() | Out-Null; Start-Sleep 2; State
           Send-Mail "Plans du salon"
-          foreach ($i in 1..5) { Start-Sleep -Milliseconds 700; See "b$i" }
-          [Win.Mouse]::SetCursorPos(830, 640) | Out-Null; Start-Sleep 1
+          function Test-Banner {
+            $p = New-Object System.Drawing.Bitmap 1, 1
+            [System.Drawing.Graphics]::FromImage($p).CopyFromScreen(960, 690, 0, 0, $p.Size)
+            $c = $p.GetPixel(0, 0); $c.R -gt 200 -and $c.G -gt 200 -and $c.B -gt 200
+          }
+          foreach ($i in 1..60) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
+          "banniere $i"; Start-Sleep 1; See b1
+          [Win.Mouse]::SetCursorPos(830, 660) | Out-Null; Start-Sleep -Milliseconds 700
           [Win.Mouse]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 80; [Win.Mouse]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
           Start-Sleep 4; See c1; State
           $app.CloseMainWindow() | Out-Null; Start-Sleep 2; State
