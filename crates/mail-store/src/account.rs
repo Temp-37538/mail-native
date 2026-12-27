@@ -278,12 +278,14 @@ impl Account {
             crate::drafts::FILE,
             crate::moves::FILE,
             crate::previews::FILE,
+            crate::kept::FILE,
+            crate::kept::PARTIAL,
             crate::agents::RECEIVED,
             crate::agents::FAILED,
             crate::requests::FILE,
             crate::period::REACHED,
         ];
-        let journals = ["reste", "echange", "envoi", "libelles", "connexion", "acces", "ecoute"];
+        let journals = ["reste", "echange", "envoi", "libelles", "connexion", "acces", "ecoute", "listes"];
         let journals = journals.map(|kind| format!("journal-{kind}.txt"));
         let remove = |name: &str| match fs::remove_file(home.data.join(name)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
