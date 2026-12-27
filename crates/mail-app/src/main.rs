@@ -5,6 +5,7 @@ mod app;
 mod arrivals;
 mod carried;
 mod clock;
+mod conversation;
 mod erase;
 mod files;
 mod layout;

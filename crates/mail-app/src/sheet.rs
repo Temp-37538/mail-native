@@ -25,12 +25,9 @@ const SCHEME: &str = "courrier";
 /// How long before the text is shown instead: no WebView2, or none that works.
 const PATIENCE: Duration = Duration::from_secs(8);
 
-/// Before the mail. Its own styles come after, and win.
-fn head(original: bool, remote: bool) -> String {
-    let (scheme, back, text, link, rule, thumb) = match original {
-        true => ("light", "#fff", "#111", "#0b57d0", "#ddd", "#bbb"),
-        false => ("dark", "#000", "#e8e8e8", "#8ab4f8", "#444", "#2a2a2a"),
-    };
+/// What the parts of a mail look like, when it does not say.
+fn parts(original: bool, remote: bool) -> String {
+    let (link, rule) = if original { ("#0b57d0", "#ddd") } else { ("#8ab4f8", "#444") };
     // Around what a picture has of see-through: a black logo is made out. A
     // photo has none, nor the frame of a picture that is held back.
     let glow = match (original, remote) {
@@ -43,19 +40,30 @@ fn head(original: bool, remote: bool) -> String {
         }
     };
     format!(
+        "a {{ color: {link} }} img {{ max-width: 100% }} {glow}\
+         blockquote {{ margin: 0 0 0 8px; padding-left: 12px; border-left: 2px solid {rule} }}"
+    )
+}
+
+/// Before the mail. Its own styles come after, and win.
+fn head(original: bool, remote: bool) -> String {
+    let (scheme, back, text, thumb) = match original {
+        true => ("light", "#fff", "#111", "#bbb"),
+        false => ("dark", "#000", "#e8e8e8", "#2a2a2a"),
+    };
+    let parts = parts(original, remote);
+    format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mail</title>\
          <meta name=\"color-scheme\" content=\"{scheme}\"><style>\
          html {{ background: {back}; color: {text} }}\
          body {{ margin: 0; padding: 20px; font: 15px/1.6 \"Segoe UI\", sans-serif; overflow-wrap: break-word }}\
-         a {{ color: {link} }}\
-         img {{ max-width: 100% }} {glow}\
+         {parts}\
          ::-webkit-scrollbar {{ width: 10px !important; height: 10px !important; background: {back} !important }}\
          ::-webkit-scrollbar-button {{ display: none !important }}\
          ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner {{ background: {back} !important }}\
          ::-webkit-scrollbar-thumb {{ background: {thumb} !important; border: 2px solid {back} !important;\
          border-radius: 5px !important }}\
          ::-webkit-scrollbar-thumb:hover {{ background-color: #7d7d7d !important }}\
-         blockquote {{ margin: 0 0 0 8px; padding-left: 12px; border-left: 2px solid {rule} }}\
          </style></head><body>"
     )
 }
@@ -73,19 +81,43 @@ fn lock(remote: bool) -> String {
     )
 }
 
-/// The mail on the page.
+/// Mails that one page shows, each shut in its own part of it.
+pub trait Mails {
+    /// The one the page begins with.
+    fn first(&self) -> usize;
+    fn page(&self, at: usize) -> Option<&Arc<Page>>;
+    /// All of them. `parts` are the styles each one starts from, on white or
+    /// else on black.
+    fn html(&self, original: bool, parts: &dyn Fn(bool) -> String) -> String;
+}
+
+/// What a page is made of.
+#[derive(Clone)]
+pub enum Content {
+    Mail(Arc<Page>),
+    Conversation(Rc<dyn Mails>),
+}
+
+/// The mail on the page, or those of its conversation.
 #[derive(Default)]
 struct Served {
     /// Another one for each showing: an earlier page gets nothing more.
     number: u64,
-    page: Option<Arc<Page>>,
+    content: Option<Content>,
     remote: bool,
     /// As its sender wrote it, on white mostly, or else on black.
     original: bool,
 }
 
 impl Served {
-    fn html(&self, page: &Page) -> String {
+    fn html(&self, content: &Content) -> String {
+        let page = match content {
+            Content::Mail(page) => page,
+            Content::Conversation(mails) => {
+                let mails = mails.html(self.original, &|is_light| parts(is_light, self.remote));
+                return format!("{}{mails}</body></html>", head(false, self.remote));
+            }
+        };
         let dark = if self.original { None } else { mail_store::dark(&page.html) };
         let head = head(dark.is_none(), self.remote);
         format!("{head}{}</body></html>", dark.as_ref().unwrap_or(&page.html))
@@ -95,15 +127,52 @@ impl Served {
         format!("{SCHEME}://m{}/", self.number)
     }
 
+    /// Where it begins too: a mail of a conversation.
+    fn start(&self) -> String {
+        match &self.content {
+            Some(Content::Conversation(mails)) if mails.first() > 0 => format!("{}#m{}", self.address(), mails.first()),
+            _ => self.address(),
+        }
+    }
+
+    /// The page a part of an address is about, and its number there: `3`, or
+    /// `1/3` for the second mail of a conversation.
+    fn part(&self, path: &str) -> Option<(&Arc<Page>, usize)> {
+        match self.content.as_ref()? {
+            Content::Mail(page) => Some((page, path.parse().ok()?)),
+            Content::Conversation(mails) => {
+                let (mail, at) = path.split_once('/')?;
+                Some((mails.page(mail.parse().ok()?)?, at.parse().ok()?))
+            }
+        }
+    }
+
+    /// What the page of a conversation offers around its mails.
+    fn offered(&self, path: &str) -> Option<Target> {
+        if !matches!(self.content, Some(Content::Conversation(_))) {
+            return None;
+        }
+        let two = |path: &str| path.split_once('/').and_then(|(mail, at)| Some((mail.parse().ok()?, at.parse().ok()?)));
+        let file = |path, save| two(path).map(|(mail, file)| Target::File { mail, file, save });
+        match path.split_once('/') {
+            None if path == "avant" => Some(Target::Earlier),
+            Some(("repondre", at)) => at.parse().ok().map(Target::Answer),
+            Some(("fichier", path)) => file(path, false),
+            Some(("garder", path)) => file(path, true),
+            _ => None,
+        }
+    }
+
     fn answer(&self, request: &SchemeRequest) -> Option<SchemeResponse> {
-        let page = self.page.as_ref().filter(|_| request.method == "GET")?;
-        let path = request.url.strip_prefix(&self.address())?;
+        let content = self.content.as_ref().filter(|_| request.method == "GET")?;
+        let path = without_place(&request.url).strip_prefix(&self.address())?;
         let (kind, body) = match path.strip_prefix("image/") {
             Some(at) => {
-                let picture = page.images.get(at.parse::<usize>().ok()?)?;
+                let (page, at) = self.part(at)?;
+                let picture = page.images.get(at)?;
                 (picture.kind.clone(), picture.bytes.clone())
             }
-            None if path.is_empty() => ("text/html; charset=utf-8".into(), self.html(page).into_bytes()),
+            None if path.is_empty() => ("text/html; charset=utf-8".into(), self.html(content).into_bytes()),
             None => return None,
         };
         let headers = [
@@ -121,8 +190,10 @@ impl Served {
 
     /// Where a link of the page leads.
     fn target(&self, url: &str) -> Option<Target> {
-        if let Some(at) = url.strip_prefix(&self.address()).and_then(|path| path.strip_prefix("lien/")) {
-            return Some(Target::Lying(self.page.as_ref()?.lying.get(at.parse::<usize>().ok()?)?.clone()));
+        if let Some(path) = url.strip_prefix(&self.address()) {
+            let Some(at) = path.strip_prefix("lien/") else { return self.offered(path) };
+            let (page, at) = self.part(at)?;
+            return Some(Target::Lying(page.lying.get(at)?.clone()));
         }
         let known = |scheme: &str| url.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme));
         if known("mailto:") {
@@ -130,6 +201,11 @@ impl Served {
         }
         (known("https://") || known("http://")).then(|| Target::Site(url.to_owned()))
     }
+}
+
+/// An address without the place in its page.
+fn without_place(url: &str) -> &str {
+    url.split('#').next().unwrap_or_default()
 }
 
 /// `lea@studio.example` of `mailto:lea%40studio.example?subject=x`. The rest
@@ -146,6 +222,15 @@ pub enum Target {
     /// Its text names another site.
     Lying(String),
     Mail(String),
+    /// Of a conversation, by the place of its mails: the older ones, an answer
+    /// to one, a file of one.
+    Earlier,
+    Answer(usize),
+    File {
+        mail: usize,
+        file: usize,
+        save: bool,
+    },
 }
 
 type Follow = Rc<dyn Fn(Target)>;
@@ -216,7 +301,7 @@ impl Sheet {
         );
         let follow: Rc<RefCell<Option<Follow>>> = Rc::default();
         web.set_navigation_policy(with!([served, follow] move |request: &NavigationRequest| {
-            if request.main_frame && request.url == served.borrow().address() {
+            if request.main_frame && request.url == served.borrow().start() {
                 return true;
             }
             // Only a click leads anywhere, and never on this page.
@@ -234,7 +319,7 @@ impl Sheet {
         let heard = web.on_event(with!([served, drawn, broken, began] move |event| {
             let WebViewEvent::NavigationFinished { url } = event else { return };
             let served = served.borrow();
-            if *url == served.address() {
+            if without_place(url) == served.address() {
                 drawn.set(served.number);
                 broken.set(false);
                 if let Some(began) = began.take() {
@@ -264,35 +349,35 @@ impl Sheet {
         *self.follow.borrow_mut() = Some(Rc::new(follow));
     }
 
-    /// Puts a mail on the page, in place of the one before.
-    pub fn show(&self, page: &Arc<Page>, remote: bool) {
-        self.draw(page.clone(), remote, false);
+    /// Puts a mail or a conversation on the page, in place of the one before.
+    pub fn show(&self, content: Content, remote: bool) {
+        self.draw(content, remote, false);
     }
 
     /// The same mail, with its images from the internet.
     pub fn show_images(&self) {
-        let (page, original) = (self.served.borrow().page.clone(), self.served.borrow().original);
-        if let Some(page) = page {
-            self.draw(page, true, original);
+        let (content, original) = (self.served.borrow().content.clone(), self.served.borrow().original);
+        if let Some(content) = content {
+            self.draw(content, true, original);
         }
     }
 
     /// The same mail in its own colours, or back on black.
     pub fn show_original(&self, original: bool) {
-        let (page, remote) = (self.served.borrow().page.clone(), self.served.borrow().remote);
-        if let Some(page) = page {
-            self.draw(page, remote, original);
+        let (content, remote) = (self.served.borrow().content.clone(), self.served.borrow().remote);
+        if let Some(content) = content {
+            self.draw(content, remote, original);
         }
     }
 
-    fn draw(&self, page: Arc<Page>, remote: bool, original: bool) {
+    fn draw(&self, content: Content, remote: bool, original: bool) {
         let number = self.served.borrow().number + 1;
-        *self.served.borrow_mut() = Served { number, page: Some(page), remote, original };
+        *self.served.borrow_mut() = Served { number, content: Some(content), remote, original };
         self.original.set(original);
         self.began.set(Some(std::time::Instant::now()));
         self.wanted.set(number);
         self.remote.set(remote);
-        self.web.load_url(self.served.borrow().address());
+        self.web.load_url(self.served.borrow().start());
         let (drawn, wanted, broken) = (self.drawn.clone(), self.wanted.clone(), self.broken.clone());
         self.tasks.spawn(async move {
             zgx::timer::sleep(PATIENCE).await;
@@ -382,7 +467,8 @@ impl Sheet {
     /// Where the link under the pointer leads.
     pub fn pointed(&self) -> Option<Target> {
         let url = self.web.hovered_link()?;
-        self.served.borrow().target(&url)
+        let target = self.served.borrow().target(&url)?;
+        matches!(target, Target::Site(_) | Target::Lying(_) | Target::Mail(_)).then_some(target)
     }
 }
 
@@ -398,6 +484,7 @@ fn measure(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversation::tests::{message, opened};
     use mail_data::Picture;
 
     fn served(remote: bool) -> Served {
@@ -408,7 +495,7 @@ mod tests {
             remote: true,
             lying: vec!["https://p.example/".into()],
         };
-        Served { number: 3, page: Some(Arc::new(page)), remote, original: false }
+        Served { number: 3, content: Some(Content::Mail(Arc::new(page))), remote, original: false }
     }
 
     fn get(url: &str) -> SchemeRequest {
@@ -435,7 +522,7 @@ mod tests {
         let body = |original| {
             let html = "<p style=\"color:#000\">x</p>".into();
             let page = Page { html, images: Vec::new(), remote: false, lying: Vec::new() };
-            let served = Served { page: Some(Arc::new(page)), original, ..served(false) };
+            let served = Served { content: Some(Content::Mail(Arc::new(page))), original, ..served(false) };
             let answer = served.answer(&get("courrier://m3/")).unwrap();
             assert!(rule(&answer).starts_with("sandbox; default-src 'none';"));
             String::from_utf8(answer.body).unwrap()
@@ -462,9 +549,40 @@ mod tests {
         assert_eq!(served.target("mailto:lea%40a.example?body=x"), Some(Target::Mail("lea@a.example".into())));
         let several = served.target("mailto:lea@a.example%2Cx@b.example,y@c.example?to=z@d.example");
         assert_eq!(several, Some(Target::Mail("lea@a.example".into())));
+        for url in ["courrier://m3/avant", "courrier://m3/repondre/0", "courrier://m3/lien/0/0"] {
+            assert_eq!(served.target(url), None, "{url}");
+        }
         for url in ["file:///C:/a.exe", "javascript:x", "ms-settings:", "courrier://m3/lien/7", "courrier://m2/lien/0"]
         {
             assert_eq!(served.target(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_conversation_is_one_page_that_keeps_its_mails_apart() {
+        let mails = vec![message(0, Some("<img src=\"image/0\">")), message(1, None), message(2, Some("<p>c</p>"))];
+        let served = Served { content: Some(Content::Conversation(Rc::new(opened(mails)))), ..served(false) };
+        assert_eq!(served.start(), "courrier://m3/#m2");
+        let page = served.answer(&get("courrier://m3/#m2")).unwrap();
+        assert!(rule(&page).starts_with("sandbox; default-src 'none';"));
+        assert_eq!(String::from_utf8(page.body).unwrap().matches("<article ").count(), 3);
+        for (url, bytes) in [("courrier://m3/image/0/0", Some([0])), ("courrier://m3/image/2/0", Some([2]))] {
+            assert_eq!(served.answer(&get(url)).unwrap().body, bytes.unwrap());
+        }
+        for url in ["courrier://m3/image/0", "courrier://m3/image/1/0", "courrier://m3/image/9/0"] {
+            assert_eq!(served.answer(&get(url)), None, "{url}");
+        }
+        for (path, target) in [
+            ("lien/2/0", Target::Lying("https://p2.example/".into())),
+            ("avant", Target::Earlier),
+            ("repondre/1", Target::Answer(1)),
+            ("fichier/1/0", Target::File { mail: 1, file: 0, save: false }),
+            ("garder/2/4", Target::File { mail: 2, file: 4, save: true }),
+        ] {
+            assert_eq!(served.target(&format!("courrier://m3/{path}")), Some(target));
+        }
+        for path in ["lien/1/0", "repondre/x", "fichier/1", "autre", ""] {
+            assert_eq!(served.target(&format!("courrier://m3/{path}")), None, "{path}");
         }
     }
 }

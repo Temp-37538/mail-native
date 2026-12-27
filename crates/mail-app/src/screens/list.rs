@@ -12,8 +12,8 @@ use crate::{
     ui::*,
     with,
 };
-use mail_data::{Found, Place, Role, Search, Summary};
-use std::{cell::Cell, sync::Arc};
+use mail_data::{Found, Place, Role, Search, Summary, Thread, text::fold};
+use std::{cell::Cell, collections::HashSet, sync::Arc};
 use zgx::{
     compose::{VariableHeights, prelude::*, variable_virtual_list},
     input::{EventContext, InputEvent},
@@ -117,7 +117,7 @@ fn search_field(app: &App) -> View {
 fn title(app: &App) -> View {
     let count = with!([app] move || {
         let only = app.only.get().filter(|_| app.listed() != Place::Everywhere);
-        match (app.lines.iter().find(|line| Some(line.number) == only), app.items.with(Vec::len)) {
+        match (app.lines.iter().find(|line| Some(line.number) == only), app.count_listed()) {
             (Some(line), _) => line.owner.address.clone(),
             (None, 1) => "1 mail".to_owned(),
             (None, count) => format!("{} mails", thousands(count)),
@@ -180,7 +180,27 @@ enum Row {
     Title(&'static str),
     /// `mixed`: the mails of several accounts are listed, and each says its own.
     /// `sought`: the search that found it by its text, to show where.
-    Mail { mail: Arc<Summary>, mixed: bool, sought: Option<Arc<Search>> },
+    /// `talk`: of a conversation, who else is in it, and its count of mails.
+    Mail { mail: Arc<Summary>, mixed: bool, sought: Option<Arc<Search>>, talk: Option<Arc<Talk>> },
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Talk {
+    who: String,
+    count: usize,
+}
+
+impl Talk {
+    fn new(line: &Summary, thread: &Thread, is_own: impl Fn(&str) -> bool) -> Self {
+        let mut known = HashSet::new();
+        let others = thread.all.iter().rev().map(|mail| &mail.from).filter(|from| !is_own(&from.address));
+        let others: Vec<_> = others
+            .filter(|from| known.insert(fold(&from.address)))
+            .map(|from| if from.name.trim().is_empty() { &*from.address } else { &*from.name })
+            .collect();
+        let who = if others.is_empty() || line.folder == Role::Sent { who(line) } else { others.join(", ") };
+        Self { who, count: thread.all.len() }
+    }
 }
 
 /// Where each day begins among the mails, the latest being the first.
@@ -205,7 +225,7 @@ fn rows(mails: &[Arc<Summary>], parts: &[(usize, &'static str)], mixed: bool) ->
         while let Some((_, name)) = parts.next_if(|(start, _)| *start <= at) {
             rows.push(Row::Title(name));
         }
-        rows.push(Row::Mail { mail: mail.clone(), mixed, sought: None });
+        rows.push(Row::Mail { mail: mail.clone(), mixed, sought: None, talk: None });
     }
     rows
 }
@@ -245,6 +265,16 @@ fn mails(app: &App) -> View {
                 app.titles.replace(parts.iter().map(|(at, _)| *at).collect());
                 let mut rows = rows(items, &parts, mixed);
                 show_passages(&mut rows, &sought);
+                // Followed too: an answer sent changes the count, not the line.
+                app.threads.with(|threads| {
+                    for row in &mut rows {
+                        if let Row::Mail { mail, talk, .. } = row
+                            && let Some(thread) = threads.get(&mail.id)
+                        {
+                            *talk = Some(Arc::new(Talk::new(mail, thread, |address| app.is_own(address))));
+                        }
+                    }
+                });
                 rows
             });
             runtime.batch(|| {
@@ -260,7 +290,7 @@ fn mails(app: &App) -> View {
             // A mail that changes is another line.
             move |at| shown.with(|rows| rows.get(at).cloned()),
             with!([app] move |_, row: Option<Row>, cx| match row {
-                Some(Row::Mail { mail, mixed, sought }) => line(&app, &mail, mixed, sought, cx),
+                Some(Row::Mail { mail, mixed, sought, talk }) => line(&app, &mail, mixed, sought, talk.as_deref(), cx),
                 Some(Row::Title(name)) => title_line(name),
                 None => div(),
             }),
@@ -344,8 +374,20 @@ pub fn subject(subject: &str) -> &str {
     if subject.trim().is_empty() { "(sans objet)" } else { subject }
 }
 
-fn line(app: &App, mail: &Arc<Summary>, mixed: bool, sought: Option<Arc<Search>>, cx: &mut Context) -> View {
+fn line(
+    app: &App,
+    mail: &Arc<Summary>,
+    mixed: bool,
+    sought: Option<Arc<Search>>,
+    talk: Option<&Talk>,
+    cx: &mut Context,
+) -> View {
     let id = mail.id.clone();
+    let who = talk.map_or_else(|| who(mail), |talk| talk.who.clone());
+    let label = match talk {
+        Some(talk) => format!("{who}, {} mails, {}", talk.count, subject(&mail.subject)),
+        None => format!("{who}, {}", subject(&mail.subject)),
+    };
     // Those chosen together, or the one open.
     let selected = with!([app, id] move || {
         let marked = app.marked.with(|marked| (!marked.is_empty()).then(|| marked.contains(&id)));
@@ -364,11 +406,22 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, sought: Option<Arc<Search>>
         .gap(6.)
         .items_center()
         .child(filling(
-            text(who(mail))
-                .text_size(14.5)
-                .font_weight(strong)
-                .text_color(if mail.seen { READ } else { TEXT })
-                .truncate(),
+            row()
+                .w_full()
+                .gap(5.)
+                .items_center()
+                .child(
+                    text(who)
+                        .text_size(14.5)
+                        .font_weight(strong)
+                        .text_color(if mail.seen { READ } else { TEXT })
+                        .truncate()
+                        .min_w(0.),
+                )
+                // In sight, however long the names.
+                .when_some(talk, |view, talk| {
+                    view.child(text(format!("({})", talk.count)).text_size(13.5).text_color(DETAIL).shrink_0())
+                }),
         ))
         .child(end.shrink_0());
     let middle = row()
@@ -417,7 +470,7 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, sought: Option<Arc<Search>>
         .cursor(Cursor::Pointer)
         .role(Semantic::ListBoxOption)
         .focusable(false)
-        .accessible_label(format!("{}, {}", who(mail), subject(&mail.subject)))
+        .accessible_label(label)
         // Chosen, it stays so under the pointer.
         .reactive_style(with!([selected, over] move || match (selected(), over.get()) {
             (true, _) => Styles::new().bg(RAISED),
@@ -606,6 +659,7 @@ mod tests {
             seen: true,
             starred: false,
             attached: false,
+            thread: 0,
         })
     }
 
@@ -648,5 +702,20 @@ mod tests {
         // The same mail, found elsewhere in its text.
         let texts = search("radiateur");
         assert!(texts.iter().any(|text| text.starts_with('…') && fold(text).contains("radiateur")), "{texts:?}");
+    }
+
+    #[test]
+    fn a_conversation_says_who_is_in_it_and_its_count() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        // Narrow, for the names not to fit.
+        let list = column().h(800.).items_stretch().child(mails(app));
+        let texts = here.laid_out(230., list);
+        let at = texts.iter().position(|(text, _)| text == "Paul Mercier").expect("Paul");
+        let (count, place) = &texts[at + 1];
+        assert_eq!(count, "(4)");
+        assert!(place.width > 10. && place.x >= texts[at].1.x + texts[at].1.width, "{texts:?}");
+        assert!(texts.iter().any(|(text, _)| text == "Nora Haddad, Samir Ouali"), "{texts:?}");
     }
 }

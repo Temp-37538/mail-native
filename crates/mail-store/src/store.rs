@@ -35,6 +35,7 @@ use mail_data::{
     Message, Person, Query, Request, Role, Search, Service, Summary,
     search::{Looked, searched},
     text::{address_of, fold, is_address, is_of_outlook, passage, people, short_line},
+    threads,
 };
 use serde_json::Value;
 use std::{
@@ -71,6 +72,8 @@ const LONGEST_NAME: usize = 200;
 const LONGEST_SUBJECT: usize = 1_000;
 /// How many of those a mail goes to are searched here: the index has them all.
 const MOST_SEARCHED: usize = 50;
+/// A mail answers one other, a few at most: its sender writes what they want.
+const MOST_ANSWERED: usize = 4;
 /// Neverest did what it could: what is left waits for the next run.
 const INCOMPLETE: i32 = 4;
 /// How many mails one command moves: Windows cuts a longer one.
@@ -98,6 +101,10 @@ pub(crate) struct Mail {
     pub to: Vec<Person>,
     /// See [`searched`].
     pub searched: String,
+    /// Its number among the conversations, and those of the mails it says it
+    /// answers.
+    pub key: u64,
+    pub answers: Box<[u64]>,
 }
 
 pub(crate) struct Mails {
@@ -283,7 +290,22 @@ fn read_all(reader: &PimdirReader, home: &Home, previews: &Previews) -> Result<V
         }
         folders.push(Mails { role, collection: collection.id, mails });
     }
+    join(&mut folders);
     Ok(folders)
+}
+
+/// Tells each mail its conversation. The trash counts too: a mail deleted still
+/// joins those around it.
+fn join(folders: &mut [Mails]) {
+    let mut joined = threads::Joined::default();
+    let mails = || folders.iter().flat_map(|folder| &folder.mails);
+    mails().for_each(|mail| joined.join(mail.key, &mail.answers));
+    for mail in folders.iter_mut().flat_map(|folder| &mut folder.mails) {
+        let thread = joined.thread(mail.key);
+        if mail.summary.thread != thread {
+            mail.summary = Arc::new(Summary { thread, ..(*mail.summary).clone() });
+        }
+    }
 }
 
 /// The mails of a folder, the latest first. Each page is made into mails at
@@ -362,6 +384,9 @@ impl Mail {
         let author = format!("{} {}", from.name, from.address);
         let searched = searched(&author, others.iter().map(String::as_str), &subject);
         let preview = object.as_ref().and_then(|object| previews.known().get(object.as_str()).map(|p| p.to_string()));
+        let key = threads::key(mail.as_ref().and_then(|mail| mail.message_id.as_deref()).unwrap_or(link.as_str()));
+        let answers = mail.as_ref().map(|mail| &*mail.in_reply_to).unwrap_or_default();
+        let answers = answers.iter().take(MOST_ANSWERED).map(|id| threads::key(id)).collect();
         let summary = Summary {
             id: MailId { account, local: id(seq, collection) },
             folder,
@@ -373,9 +398,10 @@ impl Mail {
             seen: flags.contains(SEEN),
             starred: flags.contains(STARRED),
             attached: mail.and_then(|mail| mail.attachment).unwrap_or_default(),
+            thread: key,
         };
         let flags = Arc::new(flags);
-        Self { seq, link, still: None, summary: Arc::new(summary), flags, object, to: known, searched }
+        Self { seq, link, still: None, summary: Arc::new(summary), flags, object, to: known, searched, key, answers }
     }
 }
 
@@ -448,6 +474,7 @@ impl State {
         for (goal, mail) in returning {
             keep_shown(&mut self.folders, &goal, mail);
         }
+        join(&mut self.folders);
         self.stamp = Some(stamp);
         Ok(())
     }
@@ -1718,6 +1745,29 @@ impl Mailbox for Store {
         Ok(list)
     }
 
+    fn of_threads(&self, wanted: &HashSet<u64>, first: Role) -> Result<Vec<Arc<Summary>>, Error> {
+        let state = self.state()?;
+        let is_shown = |role: Role| !matches!(role, Role::Drafts | Role::Trash | Role::Spam);
+        let mut order: Vec<&Mails> = state.folders.iter().filter(|folder| is_shown(folder.role)).collect();
+        order.sort_by_key(|folder| match folder.role {
+            role if role == first => 0,
+            Role::Inbox => 1,
+            Role::Own(_) => 3,
+            _ => 2,
+        });
+        let mut once = HashSet::new();
+        let mails = order.iter().flat_map(|folder| &folder.mails).filter(|mail| wanted.contains(&mail.summary.thread));
+        Ok(mails.filter(|mail| once.insert(mail.seq)).map(|mail| mail.summary.clone()).collect())
+    }
+
+    fn thread(&self, id: &str) -> Result<Option<u64>, Error> {
+        if is_draft(id) {
+            return Ok(None);
+        }
+        let mail = self.state()?.find(id)?.1.summary.clone();
+        Ok((mail.folder != Role::Drafts).then_some(mail.thread))
+    }
+
     fn written_to(&self) -> Result<Vec<Person>, Error> {
         let state = self.state()?;
         let sent = state.folders.iter().filter(|folder| folder.role == Role::Sent);
@@ -2512,6 +2562,8 @@ mod tests {
             to: vec![address("Léa  F", "lea@boite.example")],
             cc: vec![address("Max", "max@boite.example")],
             date: Some("2026-01-01T10:00:00Z".into()),
+            message_id: Some("a@x".into()),
+            in_reply_to: vec!["b@x".into()],
             ..Default::default()
         };
         trial.put_with("Envoyés", 1, &[SEEN], summary);
@@ -2521,10 +2573,50 @@ mod tests {
         let expected = concat!(
             r#""mails":[[1,"mid:1",0,null,"Zoé","zoe@boite.example","Léa F","Été 2026",1767261600,false,"#,
             r#"[["Léa F","lea@boite.example"]],"zoe zoe@boite.example\nlea f lea@boite.example, "#,
-            r#"max max@boite.example\nete 2026"]]}]}"#,
+            r#"max max@boite.example\nete 2026",16621852846708502484,[47622155325163269]]]}]}"#,
         );
         assert_eq!(mails, expected);
-        assert!(text.starts_with("{\"format\":1,"));
+        assert!(text.starts_with("{\"format\":2,"));
+    }
+
+    #[test]
+    fn a_conversation_follows_what_comes_and_goes() {
+        let mut trial = Trial::new("conversation");
+        for (name, role) in [("INBOX", Some("inbox")), ("Envoyés", Some("sent")), ("Corbeille", Some("trash"))] {
+            trial.folder(name, role);
+        }
+        let put = |trial: &mut Trial, folder: &str, number: u32, answered: Option<u32>| {
+            let summary = mail::PimdirMailSummary {
+                subject: format!("Mail {number}"),
+                message_id: Some(format!("{number}@x")),
+                in_reply_to: answered.map(|answered| format!("{answered}@x")).into_iter().collect(),
+                ..Default::default()
+            };
+            trial.put_with(folder, number, &[], summary);
+        };
+        let thread = |trial: &Trial, number: u32| {
+            let mut mails = trial.state.folders.iter().flat_map(|folder| &folder.mails);
+            mails.find(|mail| mail.summary.subject == format!("Mail {number}")).unwrap().summary.thread
+        };
+        put(&mut trial, "INBOX", 1, None);
+        put(&mut trial, "INBOX", 3, Some(2));
+        put(&mut trial, "INBOX", 28, None);
+        trial.update();
+        assert!(thread(&trial, 1) != thread(&trial, 3));
+        // The one between them comes last.
+        put(&mut trial, "Envoyés", 2, Some(1));
+        assert!(trial.update(), "the others were left alone");
+        assert!(thread(&trial, 1) == thread(&trial, 3) && thread(&trial, 1) == thread(&trial, 2));
+        assert!(thread(&trial, 28) != thread(&trial, 1));
+        let text = trial.state.lists_to_keep();
+        trial.drop_mail("Envoyés", 2);
+        put(&mut trial, "Corbeille", 2, Some(1));
+        assert!(trial.update());
+        assert_eq!(thread(&trial, 1), thread(&trial, 3));
+        // The same after a start, from the lists kept.
+        kept::keep(&trial.home.data, &text.unwrap_or_else(|| trial.state.lists_to_keep().unwrap())).unwrap();
+        assert!(trial.start_again());
+        assert_eq!(thread(&trial, 1), thread(&trial, 3));
     }
 
     #[test]

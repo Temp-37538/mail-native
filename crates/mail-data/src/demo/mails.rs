@@ -1,6 +1,6 @@
 //! Les faux mails : quelques-uns écrits à la main, et des milliers composés.
 use super::{ACCOUNTS, HOUR, Mail};
-use crate::{Attachment, MailId, Person, Role, Summary, text::preview};
+use crate::{Attachment, MailId, Person, Role, Summary, text::preview, threads};
 
 const DAY: i64 = 24 * HOUR;
 /// How many are composed in each folder.
@@ -186,6 +186,84 @@ const WRITTEN: [Written; 14] = [
     },
 ];
 
+/// How many minutes ago, by whom (nobody else: the owner), and what.
+type Said = (i64, Option<(&'static str, &'static str)>, &'static str);
+
+/// A conversation: each mail with how long ago it came, in minutes, and who
+/// wrote it, or no one for the owner.
+struct Exchange {
+    subject: &'static str,
+    other: (&'static str, &'static str),
+    mails: &'static [Said],
+    unread: usize,
+}
+
+const PAUL: (&str, &str) = ("Paul Mercier", "paul@mercier.example");
+const NORA: (&str, &str) = ("Nora Haddad", "nora@haddad.example");
+
+const EXCHANGES: [Exchange; 2] = [
+    Exchange {
+        subject: "Week-end à la montagne",
+        other: PAUL,
+        mails: &[
+            (
+                1_560,
+                None,
+                "Salut Paul,\n\nEst-ce que le chalet est toujours libre le deuxième week-end de janvier ?\n\nOn serait quatre, on arriverait le vendredi soir.",
+            ),
+            (
+                1_390,
+                Some(PAUL),
+                "Salut,\n\nOui, il est libre ! Il y a six couchages, donc aucun souci.\n\nPense aux chaînes, la route est enneigée après le col.\n\nPaul\n\nLe 26 décembre à 15 h, Moi a écrit :\n> Est-ce que le chalet est toujours libre le deuxième week-end de janvier ?\n> On serait quatre, on arriverait le vendredi soir.",
+            ),
+            (95, None, "Parfait, on prend les chaînes.\n\nOn apporte quoi pour le repas du soir ?"),
+            (
+                18,
+                Some(PAUL),
+                "Le fromage, je m'occupe du reste.\n\nLes clés sont chez la voisine, au numéro 12. Je la préviens que vous arrivez vers 20 h.\n\nÀ bientôt,\nPaul\n\nLe 27 décembre à 15 h, Moi a écrit :\n> Parfait, on prend les chaînes.\n>\n> On apporte quoi pour le repas du soir ?",
+            ),
+        ],
+        unread: 1,
+    },
+    Exchange {
+        subject: "Réunion de rentrée",
+        other: NORA,
+        mails: &[
+            (
+                1_900,
+                Some(NORA),
+                "Bonjour,\n\nJe propose le mardi 5 janvier à 18 h pour la réunion de rentrée. Ça vous va ?\n\nNora",
+            ),
+            (1_700, Some(("Samir Ouali", "samir@ouali.example")), "Mardi me va très bien.\n\nSamir"),
+            (1_650, Some(NORA), "Super, c'est noté pour mardi. Je réserve la salle.\n\nNora"),
+        ],
+        unread: 0,
+    },
+];
+
+fn exchanged(at: usize, exchange: &Exchange, now: i64) -> Vec<Mail> {
+    let me = owner(1);
+    let last = exchange.mails.len();
+    let one = |(place, (ago, from, body)): (usize, &Said)| {
+        let subject = if place == 0 { exchange.subject.to_owned() } else { format!("Re: {}", exchange.subject) };
+        let summary = Summary {
+            id: mail_id(1, format!("exchange-{at}-{place}")),
+            folder: if from.is_some() { Role::Inbox } else { Role::Sent },
+            from: from.map_or_else(|| me.clone(), |(name, address)| person(name, address)),
+            to: if from.is_some() { me.address.clone() } else { exchange.other.1.to_owned() },
+            subject,
+            preview: preview(body),
+            date: now - ago * 60,
+            seen: place + exchange.unread < last,
+            starred: false,
+            attached: false,
+            thread: threads::key(&format!("exchange-{at}")),
+        };
+        Mail::new(summary, (*body).to_owned(), Vec::new())
+    };
+    exchange.mails.iter().enumerate().map(one).collect()
+}
+
 const PEOPLE: [(&str, &str); 16] = [
     ("Inès Carrel", "ines@studio-nord.example"),
     ("Hugo Tessier", "hugo@studio-nord.example"),
@@ -276,6 +354,7 @@ pub fn all(number: u32, now: i64) -> Vec<Mail> {
         .collect();
     if number == 1 {
         mails.push(draft(number, now));
+        mails.extend(EXCHANGES.iter().enumerate().flat_map(|(at, exchange)| exchanged(at, exchange, now)));
     }
     let mut draws = Draws(number.into());
     for (role, count) in COMPOSED {
@@ -309,6 +388,7 @@ fn written(number: u32, at: usize, mail: &Written, now: i64) -> Mail {
         seen: !mail.unread,
         starred: mail.starred,
         attached: !mail.attachments.is_empty(),
+        thread: threads::key(&format!("written-{at}")),
     };
     let attachments = mail.attachments.iter().map(|&(name, bytes)| Attachment { name: name.into(), bytes }).collect();
     Mail::new(summary, mail.body.into(), attachments)
@@ -327,6 +407,7 @@ fn draft(number: u32, now: i64) -> Mail {
         seen: true,
         starred: false,
         attached: false,
+        thread: threads::key("draft-0"),
     };
     Mail::new(summary, body.into(), Vec::new())
 }
@@ -366,6 +447,7 @@ fn composed(number: u32, role: Role, at: usize, date: i64, draws: &mut Draws) ->
         seen: true,
         starred: draws.below(90) == 0,
         attached: !attachments.is_empty(),
+        thread: threads::key(&format!("{role:?}-{at}")),
     };
     Mail::new(summary, body, attachments)
 }

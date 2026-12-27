@@ -8,6 +8,7 @@ pub mod commands;
 mod dark;
 mod drafts;
 mod ear;
+mod enclose;
 mod flags;
 mod google;
 mod homes;
@@ -32,6 +33,7 @@ mod whole;
 
 pub use account::Account;
 pub use dark::dark;
+pub use enclose::{enclosed, enclosed_text};
 pub use homes::{Homes, erase_folder};
 pub use page::{site, web_address};
 pub use period::Period;

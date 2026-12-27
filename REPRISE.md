@@ -45,6 +45,10 @@
 - 27 décembre 2026 : joindre des fichiers à un mail, et garder ceux d'un mail transféré. À essayer par le propriétaire.
 - 27 décembre 2026 : « Répondre à tous », bouton et touche A. À essayer par le propriétaire.
 
+## Conversations
+
+- 27 décembre 2026 : les mails d'un même échange tiennent sur une ligne et se lisent à la suite. Essayé sous Linux sur un faux Gmail. À essayer par le propriétaire sur ses vraies boîtes. Voir `crates/mail-app/README.md`, « Les conversations ».
+
 ## Sécurité
 
 - 25 décembre 2026 : destinataires, mails démesurés et téléchargements des agents revus, puis liens, brouillons, envoi, pièces jointes et retrait d'un compte. À essayer par le propriétaire. Voir `crates/mail-app/README.md`.

@@ -149,6 +149,7 @@ mod tests {
             seen: false,
             starred: false,
             attached: false,
+            thread: 0,
         })
     }
 

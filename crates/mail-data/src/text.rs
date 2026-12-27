@@ -97,6 +97,39 @@ pub fn address_of(person: &str) -> Option<String> {
     Some(inside.trim_start_matches("mailto:").to_owned()).filter(|address| is_address(address))
 }
 
+/// What someone wrote, then the mail they answer, which their program put after
+/// it. That is empty when there is none, or when they wrote around or under it.
+pub fn split_quote(text: &str) -> (&str, &str) {
+    let mut lines = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        lines.push((at, line.trim()));
+        at += line.len();
+    }
+    // As Outlook does: a line, then who wrote the mail.
+    let is_rule = |line: &str| line.len() > 20 && line.chars().all(|c| c == '_');
+    let outlook = lines.windows(2).position(|two| {
+        let is_from = ["De :", "De\u{a0}:", "From:", "De:"].iter().any(|from| two[1].1.starts_with(from));
+        is_from && (is_rule(two[0].1) || two[0].1.starts_with("-----"))
+    });
+    // As the others: each line begins with « > », to the end.
+    let first = lines.iter().rposition(|(_, line)| !line.is_empty() && !line.starts_with('>')).map_or(0, |at| at + 1);
+    let quoted = lines[first..].iter().any(|(_, line)| line.starts_with('>')).then(|| {
+        // « Le 3 janvier, Léa a écrit : », on two lines when it is long.
+        let begins = |line: &str| line.starts_with("Le ") || line.starts_with("On ");
+        match first.checked_sub(1).filter(|at| lines[*at].1.ends_with(':')) {
+            Some(at) if begins(lines[at].1) => at,
+            Some(at) if at > 0 && begins(lines[at - 1].1) => at - 1,
+            _ => first,
+        }
+    });
+    let start = outlook.into_iter().chain(quoted).min().map_or(text.len(), |at| lines[at].0);
+    match text[..start].trim().is_empty() {
+        true => (text, ""),
+        false => (text[..start].trim_end(), text[start..].trim_end()),
+    }
+}
+
 /// The start of a mail on one line.
 pub fn preview(body: &str) -> String {
     let mut out = String::new();
@@ -144,6 +177,23 @@ pub fn passage(text: &str, words: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_is_told_from_what_it_repeats() {
+        let split = |text| split_quote(text);
+        assert_eq!(
+            split("Oui.\n\nLe 3, Léa a écrit :\n> Tu viens ?\n>\n> Léa\n"),
+            ("Oui.", "Le 3, Léa a écrit :\n> Tu viens ?\n>\n> Léa")
+        );
+        assert_eq!(split("Oui.\n\nLe lun. 3 janv. à 10:00, Léa\n<lea@a.example> a écrit :\n\n> Bon").0, "Oui.");
+        assert_eq!(split("Oui.\n> Bon").1, "> Bon");
+        let outlook = format!("Oui.\n{}\nDe : Léa\nObjet : x\n\nBon", "_".repeat(32));
+        assert_eq!(split(&outlook).0, "Oui.");
+        // Under it, between its lines, nothing else, and nothing repeated.
+        for text in ["> Bon\nOui.", "> Un\nOui.\n> Deux\nNon.", "> Bon", "Oui :\nnon", ""] {
+            assert_eq!(split(text), (text, ""));
+        }
+    }
 
     #[test]
     fn folders_of_outlook_are_known() {

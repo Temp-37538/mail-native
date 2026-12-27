@@ -126,6 +126,8 @@ impl Drafts {
             seen: true,
             starred: entry.starred,
             attached: !entry.files.is_empty(),
+            // It is in none until it leaves.
+            thread: 0,
         };
         self.entries.iter().filter(|entry| entry.is_listed()).map(|entry| Arc::new(summary(entry))).collect()
     }

@@ -47,6 +47,17 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - Les mails lus par l'agent partent chez le fournisseur de son modèle.
 - Remplacer `Mail.exe` demande de fermer d'abord le programme de l'agent, qui l'utilise.
 
+## Les conversations
+
+- Dans la réception, « Envoyés », les archives et les dossiers de la personne, les mails d'un même échange tiennent sur une ligne : ceux qui écrivent, et le nombre de mails, les siens compris. Dans une recherche, « Suivis », la corbeille, les brouillons et les indésirables, chaque mail garde sa ligne (`Place::has_threads`).
+- Deux mails vont ensemble si l'un répond à l'autre (`Message-ID` et `In-Reply-To`), jamais parce que leur objet est le même : « Facture » revient chaque mois. Voir `mail-data/src/threads.rs`. Le stockage ne donne pas l'en-tête `References` : si le mail qui fait le lien n'est pas sur le PC (hors de la période choisie), l'échange est coupé en deux.
+- `listes.json` a changé de format : au premier lancement, la liste est relue une fois dans le stockage.
+- Archiver, supprimer ou marquer comme lu une ligne vaut pour ses mails de ce dossier : ceux qu'on a envoyés restent dans « Envoyés ». « Non lu » et « Suivre » ne touchent que le dernier. Les nombres affichés sont des mails, pas des lignes.
+- Ouverte (`conversation.rs`), elle montre les 30 derniers mails, du plus ancien au plus récent, à partir du premier non lu. Le texte qu'une réponse répète est replié. « Répondre » en haut répond au dernier mail ; chaque mail a aussi le sien.
+- Un mail qui arrive dans la conversation ouverte est annoncé par une ligne, pour ne pas déplacer ce qu'on lit. Une réponse qu'on vient d'envoyer s'y ajoute seule.
+- Si un des mails est mis en page, tous vont sur une seule page de WebView2, chacun enfermé dans son propre arbre (« shadow root » déclaré en HTML, sans programme) et son propre cadre (`contain: content`) : son style n'atteint pas les autres et il ne peut pas les couvrir. `mail-store/src/enclose.rs` réécrit d'abord son HTML en entier, pour qu'une balise fermée en trop n'en sorte pas. « Afficher les images » vaut pour toute la conversation.
+- Mesuré sous Linux : 40 000 mails regroupés en 3 ms, 35 000 mails listés en 20 ms.
+
 ## Les réglages
 
 - Une fenêtre sur les mails floutés (`screens/settings.rs`) : Comptes, IA (`screens/agents.rs`), Général, Raccourcis clavier. Le propriétaire en veut peu : n'en ajouter que s'il le demande. Chacun a son icône, ou son logo.
@@ -172,7 +183,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 
 - `cargo test -p mail-app -p mail-data -p mail-store`, `cargo clippy -p mail-app -p mail-data -p mail-store --all-targets -- -D warnings`, `cargo fmt`.
 - Sous Linux sans écran : `libdbus-1-dev`, `xvfb`, `openbox`, `xdotool`, `libxkbcommon-x11-0`. Lancer dans `dbus-run-session` avec `ZGX_RENDERER=gpu`.
-- Sans vrai compte : `node outils/faux-google/serveur.mjs <dossier>` (adresse et mot de passe en tête du fichier), et ouvrir l'appli avec `MAIL_GOOGLE=<dossier>`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger). `BEAUCOUP=50000` donne au faux Gmail dix ans de mails.
+- Sans vrai compte : `node outils/faux-google/serveur.mjs <dossier>` (adresse et mot de passe en tête du fichier), et ouvrir l'appli avec `MAIL_GOOGLE=<dossier>`, `MAIL_OUTILS` (le dossier des programmes) et `MAIL_DOSSIER` (où ranger). `BEAUCOUP=50000` donne au faux Gmail dix ans de mails, `ECHANGES=1` deux conversations.
 - Les deux faux services peuvent tourner ensemble, pour essayer deux comptes. Leur `moi@boite.example` est la même adresse : prendre `pro@boite.example` pour Outlook.
 - Pour Outlook : `node outils/faux-microsoft/serveur.mjs <dossier> <greenmail.jar>`, puis `MAIL_MICROSOFT=<dossier>`. `moi@boite.example` et `pro@` marchent, `neuf@` ne peut pas envoyer, `ferme@` a IMAP coupé.
 - Workflow **Boite** : `mail-store` sous Windows, sur un faux serveur, sur les faux Gmail et Microsoft, puis sur l'adresse AgentMail d'essai.

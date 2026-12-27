@@ -5,9 +5,11 @@ pub mod accounts;
 pub mod demo;
 pub mod search;
 pub mod text;
+pub mod threads;
 
 pub use accounts::Accounts;
 pub use search::{Found, Search};
+pub use threads::Thread;
 
 use std::{
     collections::{BTreeSet, HashSet},
@@ -92,6 +94,8 @@ pub struct Summary {
     pub seen: bool,
     pub starred: bool,
     pub attached: bool,
+    /// The number of its conversation in its account, see [`threads`].
+    pub thread: u64,
 }
 
 impl Summary {
@@ -227,6 +231,14 @@ pub enum Place {
     Everywhere,
 }
 
+impl Place {
+    /// Whether a conversation there is one line. Elsewhere each mail is looked
+    /// for alone: found, starred, or put out of the way.
+    pub fn has_threads(self) -> bool {
+        matches!(self, Self::Folder(Role::Inbox | Role::Sent | Role::Archive | Role::Own(_)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
     pub place: Place,
@@ -333,6 +345,12 @@ pub trait Mailbox: Send + Sync {
         list.sort_by_key(|mail| std::cmp::Reverse(mail.date));
         Ok(list)
     }
+    /// The mails of these conversations, in any order, but for the drafts, the
+    /// trash and the spam. One in several folders comes once, as it is in
+    /// `first` if it is there.
+    fn of_threads(&self, threads: &HashSet<u64>, first: Role) -> Result<Vec<Arc<Summary>>, Error>;
+    /// The conversation a mail is in. None for a draft.
+    fn thread(&self, id: &str) -> Result<Option<u64>, Error>;
     /// Those its sent mails went to, once for each mail.
     fn written_to(&self) -> Result<Vec<Person>, Error>;
     fn read(&self, id: &str) -> Result<Message, Error>;

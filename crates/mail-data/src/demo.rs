@@ -8,7 +8,9 @@ use crate::{
     accounts::addressees,
     search::{Looked, searched},
     text::{fold, preview},
+    threads,
 };
+use std::collections::HashSet;
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
@@ -94,6 +96,14 @@ impl Demo {
         self.cut.store(cut, Ordering::Relaxed);
     }
 
+    /// Has an answer to the mail `answered` come to the inbox. Answers its id.
+    pub fn answer(&self, answered: &str, address: &str, date: i64) -> String {
+        let Summary { subject, thread, .. } = (*self.state().find(answered).expect("a mail").summary).clone();
+        let id = self.arrive(&subject, address, date);
+        Arc::make_mut(&mut self.state().find(&id).expect("just put").summary).thread = thread;
+        id
+    }
+
     /// Has a mail come to the inbox. Answers its id.
     pub fn arrive(&self, subject: &str, address: &str, date: i64) -> String {
         let mut state = self.state();
@@ -110,6 +120,7 @@ impl Demo {
             seen: false,
             starred: false,
             attached: false,
+            thread: threads::key(&id),
         };
         let at = state.mails.partition_point(|mail| mail.summary.date > date);
         state.mails.insert(at, Mail::new(summary, String::new(), Vec::new()));
@@ -178,6 +189,17 @@ impl Mailbox for Demo {
         };
         let state = self.state();
         Ok(state.mails.iter().filter_map(|mail| Some((find(mail)?, mail.summary.clone()))).collect())
+    }
+
+    fn of_threads(&self, wanted: &HashSet<u64>, _: Role) -> Result<Vec<Arc<Summary>>, Error> {
+        let state = self.state();
+        let mails = state.mails.iter().map(|mail| &mail.summary).filter(|mail| wanted.contains(&mail.thread));
+        Ok(mails.filter(|mail| !matches!(mail.folder, Role::Drafts | Role::Trash | Role::Spam)).cloned().collect())
+    }
+
+    fn thread(&self, id: &str) -> Result<Option<u64>, Error> {
+        let mail = self.state().find(id)?.summary.clone();
+        Ok((mail.folder != Role::Drafts).then_some(mail.thread))
     }
 
     fn written_to(&self) -> Result<Vec<Person>, Error> {
@@ -263,6 +285,7 @@ impl Mailbox for Demo {
                 (format!("draft-{}", state.made), false)
             }
         };
+        let answered = draft.answers.as_ref().and_then(|id| state.find(&id.local).ok()).map(|mail| mail.summary.thread);
         let summary = Summary {
             id: self.id(&id),
             folder: Role::Drafts,
@@ -274,6 +297,7 @@ impl Mailbox for Demo {
             seen: true,
             starred,
             attached: !draft.files.is_empty(),
+            thread: answered.unwrap_or_else(|| threads::key(&id)),
         };
         let at = state.mails.partition_point(|mail| mail.summary.date > summary.date);
         let attachments =

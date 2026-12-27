@@ -9,16 +9,18 @@ use super::{
 use crate::{
     app::{App, Peek, Shown},
     clock,
+    conversation::Opened,
     menu::{Item, entry, on_right_click},
     motion::{QUICK, watch_pointer, while_on},
     ui::*,
     with,
 };
 use mail_data::{Message, Place, Role, text::short_line};
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 use zgx::{
-    compose::{NodeHandle, prelude::*},
+    compose::{NodeHandle, RowAlign, ScrollIntoView, prelude::*},
     platform::PlatformService,
+    scene::Insets,
     theme::mix,
 };
 
@@ -27,6 +29,8 @@ pub const SIDE: f32 = 36.;
 
 /// Of the names of those a mail went to, what is shown.
 const MOST_NAMED: usize = 4_000;
+/// How long a mail just shown takes to have its place.
+const PLACED: Duration = Duration::from_millis(30);
 
 pub fn reader(app: &App) -> View {
     let pane = switch(
@@ -43,7 +47,7 @@ pub fn reader(app: &App) -> View {
 
 /// What can be done with the mails chosen together.
 fn together(app: &App) -> View {
-    let count = with!([app] move || match app.marked.with(HashSet::len) {
+    let count = with!([app] move || match app.whole(&app.chosen()).len().max(app.marked.with(HashSet::len)) {
         1 => "1 mail sélectionné".to_owned(),
         count => format!("{} mails sélectionnés", thousands(count)),
     });
@@ -95,12 +99,13 @@ fn reading(app: &App) -> View {
     column().flex_grow(1.).flex_basis(0.).min_h(0.).items_stretch().child(
         switch(
             with!([app] move || {
-                let message = app.message.get();
-                let place = message.is_none().then(|| app.place.get());
-                (message, place)
+                let opened = app.opened.get();
+                let place = opened.is_none().then(|| app.place.get());
+                (opened, place)
             }),
-            with!([app] move |(message, place), cx| match message {
-                Some(message) => open(&app, &message, cx),
+            with!([app] move |(opened, place), cx| match opened {
+                Some(opened) if opened.is_conversation() => exchange(&app, &opened),
+                Some(opened) => open(&app, &opened, cx),
                 None => {
                     let place = place.unwrap_or(Place::Everywhere);
                     empty(place_icon(place), "Aucun mail ouvert", "Les flèches ↑ et ↓ parcourent la liste.")
@@ -116,7 +121,8 @@ fn reading(app: &App) -> View {
     )
 }
 
-fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
+fn open(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
+    let message = opened.latest();
     let is_draft = message.folder == Role::Drafts;
     let actions = match is_draft {
         true => row().child(
@@ -133,30 +139,18 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
                 quiet(Some(Icon::Forward), "Transférer").on_click(with!([app] move || app.with_current(App::forward))),
             ),
     };
-    let head = |view: View| {
-        view.child(
-            text(subject(&message.subject))
-                .heading(1)
-                .text_size(26.)
-                .font_weight(600)
-                .letter_spacing(-0.6)
-                .line_height(33.)
-                .text_wrap(true)
-                .selectable(true),
-        )
-        .child(people(app, message))
-    };
-    if let Some(page) = &message.page {
-        app.sheet.show(page, page.remote && app.preferences.always_images.get_untracked());
+    let head = |view: View| view.child(heading(&message.subject)).child(people(app, message));
+    if let (Some(page), Some(content)) = (&message.page, opened.content()) {
+        app.sheet.show(content, page.remote && app.preferences.always_images.get_untracked());
         let bar = toolbar(app, is_draft, app.has_others(message));
         let top = head(column().w_full().px(SIDE).pt(22.).items_stretch())
             .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mb(14.)));
         let top = column().w_full().shrink_0().items_start().child(readable(app, top));
-        let (app, message, page) = (app.clone(), message.clone(), page.clone());
+        let (app, message, is_remote) = (app.clone(), message.clone(), page.remote);
         // The text, where nothing can show the page.
         let broken = with!([app] move || app.sheet.broken.get());
         let body = switch(broken, move |broken, cx| match broken {
-            false => content::page(&app, &page),
+            false => content::page(&app, is_remote),
             true => scroll(cx.state(0.))
                 .scrollbar_style(edge_bar())
                 .w_full()
@@ -192,6 +186,149 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
         .items_stretch()
         .child(toolbar(app, is_draft, app.has_others(message)))
         .child(body)
+}
+
+fn heading(words: &str) -> View {
+    text(subject(words))
+        .heading(1)
+        .text_size(26.)
+        .font_weight(600)
+        .letter_spacing(-0.6)
+        .line_height(33.)
+        .text_wrap(true)
+        .selectable(true)
+}
+
+/// The mails of a conversation, one after the other.
+fn exchange(app: &App, opened: &Rc<Opened>) -> View {
+    let latest = opened.latest();
+    let account = app.line(latest.id.account).filter(|_| app.several());
+    let count = row()
+        .pt(8.)
+        .pb(18.)
+        .gap(7.)
+        .items_center()
+        .when_some(account, |view, line| view.child(account_mark(line, 13.)))
+        .child(muted(format!("{} mails", thousands(opened.count())), 13.));
+    // The first one began it: those after say « Re: ».
+    let words = &opened.messages[0].subject;
+    let top = column().w_full().px(SIDE).pt(22.).items_stretch().child(heading(words)).child(count);
+    let top = column().w_full().shrink_0().items_stretch().child(readable(app, top)).child(fresh(app));
+    let content = opened.content();
+    let has_page = content.is_some();
+    if let Some(content) = content {
+        app.sheet.show(content, opened.is_remote() && app.preferences.always_images.get_untracked());
+    }
+    let body = switch(
+        with!([app] move || has_page && !app.sheet.broken.get()),
+        with!([app, opened] move |has_page, cx| match has_page {
+            true => content::page(&app, opened.is_remote()),
+            false => mails(&app, &opened, cx),
+        }),
+    );
+    column()
+        .flex_grow(1.)
+        .flex_basis(0.)
+        .min_h(0.)
+        .items_stretch()
+        .child(toolbar(app, false, app.has_others(latest)))
+        .child(top)
+        .child(body.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
+}
+
+/// Mails came while the conversation was read: they show when asked.
+fn fresh(app: &App) -> View {
+    let count = with!([app] move || app.fresh.get());
+    switch_or_none(
+        count,
+        with!([app] move |count, _| {
+            let words = match count {
+                0 => return None,
+                1 => "1 nouveau mail dans cette conversation".to_owned(),
+                count => format!("{} nouveaux mails dans cette conversation", thousands(count)),
+            };
+            let show = with!([app] move || app.show_fresh());
+            Some(
+                row()
+                    .w_full()
+                    .h(34.)
+                    .px(SIDE)
+                    .mb(14.)
+                    .gap(12.)
+                    .items_center()
+                    .child(filling(text(words).text_size(13.).truncate()))
+                    .child(quiet(None, "Afficher").mr(-14.).on_click(show)),
+            )
+        }),
+    )
+    .w_full()
+}
+
+/// The mails of a conversation that are only text, or whose pages cannot show.
+fn mails(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
+    let first = opened.first;
+    let one = |at: usize| {
+        let message = &opened.messages[at];
+        let (who, to) = opened.people(at);
+        let answer = plain("Répondre")
+            .h(24.)
+            .shrink_0()
+            .items_center()
+            .child(muted("Répondre", 13.))
+            .on_click(with!([app, message] move || app.answer_to(&message)));
+        let head = row()
+            .w_full()
+            .gap(10.)
+            .items_center()
+            .child(text(who).text_size(14.).font_weight(600).truncate().min_w(0.).tooltip(message.from.address.clone()))
+            .child(filling(muted(to, 13.).truncate()))
+            .child(answer)
+            .child(
+                text(clock::medium(message.date))
+                    .text_size(12.5)
+                    .text_color(FAINT)
+                    .shrink_0()
+                    .tooltip(clock::long(message.date)),
+            );
+        // Nothing is above the oldest: what it repeats shows.
+        let is_oldest = opened.earlier + at == 0;
+        let body = if is_oldest { content::plain(&message.body) } else { content::folded(&message.body) };
+        column()
+            .w_full()
+            .pt(if at == 0 { 0. } else { 18. })
+            .pb(24.)
+            .gap(10.)
+            .items_stretch()
+            .when(at > 0, |view| view.border_edges(Insets { top: 1., ..Default::default() }).border_color(BORDER))
+            .child(head)
+            .child(body)
+            .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mt(10.)))
+            .when(at == first && at > 0, |view| {
+                view.on_mount(with!([app] move |node: NodeHandle| {
+                    // Once it has its place.
+                    app.tasks.spawn(async move {
+                        zgx::timer::sleep(PLACED).await;
+                        node.scroll_into_view(ScrollIntoView { block: RowAlign::Start, ..Default::default() });
+                    });
+                }))
+            })
+    };
+    let earlier = (opened.earlier > 0).then(|| {
+        quiet(None, &opened.earlier_words()).ml(-14.).mb(10.).on_click(with!([app] move || app.show_earlier()))
+    });
+    let mails = column()
+        .w_full()
+        .px(SIDE)
+        .pb(56.)
+        .items_start()
+        .when_some(earlier, |view, earlier| view.child(earlier))
+        .children((0..opened.messages.len()).map(one).collect::<Vec<_>>());
+    scroll(cx.state(0.))
+        .scrollbar_style(edge_bar())
+        .w_full()
+        .flex_grow(1.)
+        .flex_basis(0.)
+        .child(column().w_full().items_start().child(readable(app, mails)))
 }
 
 fn toolbar(app: &App, is_draft: bool, has_others: bool) -> View {
@@ -258,7 +395,7 @@ fn toolbar(app: &App, is_draft: bool, has_others: bool) -> View {
     // A mail that is only text has no colours of its own.
     let colours = switch_or_none(
         with!([app] move || {
-            let has_page = app.message.with(|message| message.as_ref().is_some_and(|message| message.page.is_some()));
+            let has_page = app.opened.with(|opened| opened.as_ref().is_some_and(|opened| opened.has_page()));
             (has_page && !app.sheet.broken.get()).then(|| app.sheet.original.get())
         }),
         with!([app] move |original: Option<bool>, _| {
