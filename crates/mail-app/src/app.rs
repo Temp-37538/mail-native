@@ -5,18 +5,20 @@ use crate::{
     conversation::{self, Opened},
     files,
     layout::Layout,
+    pen::Pen,
     preferences::Preferences,
     reply,
     sheet::{Sheet, Target},
+    signing,
     tasks::Tasks,
     toaster::{Kind, Toast, Toasts},
     ui::thousands,
 };
 use mail_data::{
-    Accounts, Before, Change, Draft, Error, Exchange, Folder, Found, Joined, MailId, Message, Person, Place, Query,
-    Request, Role, Search, Service, Summary, Thread, accounts::Look,
+    Accounts, Before, Bold, Change, Draft, Error, Exchange, Folder, Found, Joined, MailId, Message, Person, Place,
+    Query, Request, Role, Search, Service, Summary, Thread, accounts::Look,
 };
-use mail_store::Period;
+use mail_store::{Period, Signature};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
@@ -111,6 +113,10 @@ pub struct Writing {
     pub bcc: Signal<String>,
     pub subject: Signal<String>,
     pub body: Signal<String>,
+    /// The parts of the text in bold.
+    pub bold: Signal<Bold>,
+    /// What it was signed with, and for which address.
+    signed: RefCell<(u32, Signature)>,
     /// The files that go with it.
     pub files: Signal<Vec<Joined>>,
     /// How many times some are being copied, to go with it.
@@ -297,8 +303,24 @@ impl Writing {
         let [to, cc, bcc] = [&self.to, &self.cc, &self.bcc].map(Peek::get_untracked);
         let [subject, body] = [&self.subject, &self.body].map(Peek::get_untracked);
         let Draft { answers, instead_of, .. } = self.start.clone();
-        let files = self.files.get_untracked();
-        Draft { to, cc, bcc, subject, body, answers, instead_of, files }
+        let (files, bold) = (self.files.get_untracked(), self.bold.get_untracked());
+        Draft { to, cc, bcc, subject, body, answers, instead_of, files, bold }
+    }
+
+    /// Whether nothing was written but the signature.
+    fn is_blank(&self, draft: &Draft) -> bool {
+        let signature = &self.signed.borrow().1.text;
+        let is_bare = !signature.is_empty() && draft.body.trim() == signature.trim();
+        draft.is_empty() || (is_bare && Draft { body: String::new(), ..draft.clone() }.is_empty())
+    }
+
+    /// The mail leaves from another address, which has its own signature.
+    pub fn sign_again(&self, pen: &Pen, from: u32, signature: Signature) {
+        let (before, old) = self.signed.borrow().clone();
+        if before != from {
+            pen.change(|page| signing::resigned(page, &old, &signature));
+            self.signed.replace((from, signature));
+        }
     }
 
     /// What is not saved yet, to do so while it is written.
@@ -306,20 +328,20 @@ impl Writing {
         let (from, draft) = (self.from.get_untracked(), self.draft());
         let (account, saved) = &*self.saved.borrow();
         let moved = account.is_some_and(|account| account != from);
-        (!self.leaving.get() && !draft.is_empty() && (moved || draft != *saved)).then_some((from, draft))
+        (!self.leaving.get() && !self.is_blank(&draft) && (moved || draft != *saved)).then_some((from, draft))
     }
 
     /// What is to be kept of it, if anything was typed.
     fn changed(&self) -> Option<Draft> {
         let draft = self.draft();
         let moved = self.id.as_ref().is_some_and(|id| id.account != self.from.get_untracked());
-        ((moved || draft != self.start) && !draft.is_empty()).then_some(draft)
+        ((moved || draft != self.start) && !self.is_blank(&draft)).then_some(draft)
     }
 
     /// Where typing starts in the text: above the mail answered, after the
     /// draft continued.
     pub fn caret(&self) -> usize {
-        if self.id.is_some() { reply::typed(&self.start.body) } else { 0 }
+        if self.id.is_some() { signing::caret(&self.start.body, &self.signed.borrow().1) } else { 0 }
     }
 
     /// An answer leaves from the address that has the mail.
@@ -1828,6 +1850,7 @@ impl App {
         // Not from a mailbox that its service keeps from sending.
         let able = || self.lines.iter().find(|line| !line.blocked.get()).or(self.lines.first());
         if let Some(from) = listed.or_else(|| able().map(|line| line.number)) {
+            let start = signing::signed(start, &self.signature(from), false);
             self.start_writing("Nouveau mail", None, from, start);
         }
     }
@@ -1855,6 +1878,11 @@ impl App {
         });
     }
 
+    /// What the mails of an account end with.
+    pub fn signature(&self, account: u32) -> Signature {
+        self.line(account).map(|line| self.preferences.signature(&line.owner.address)).unwrap_or_default()
+    }
+
     /// Whether answering everyone is more than answering.
     pub fn has_others(&self, message: &Message) -> bool {
         reply::has_others(message, |address| self.is_own(address))
@@ -1879,6 +1907,7 @@ impl App {
             }
             let answers = is_answer.then(|| message.id.clone());
             let draft = Draft { answers, ..draft(app, message) };
+            let draft = signing::signed(draft, &app.signature(message.id.account), true);
             match is_answer {
                 true => app.start_writing(title, None, message.id.account, draft),
                 false => app.start_with_files(title, None, message, draft),
@@ -1967,9 +1996,9 @@ impl App {
     }
 
     fn edit(&self, message: &Message) {
-        let Message { id, to, cc, bcc, subject, body, answers, instead_of, files, .. } = message.clone();
+        let Message { id, to, cc, bcc, subject, body, answers, instead_of, files, bold, .. } = message.clone();
         self.keep_from_leaving(&id);
-        let draft = Draft { to, cc, bcc, subject, body, answers, instead_of, files };
+        let draft = Draft { to, cc, bcc, subject, body, answers, instead_of, files, bold };
         self.start_with_files("Brouillon", Some(id.clone()), message, draft);
     }
 
@@ -2000,7 +2029,7 @@ impl App {
 
     fn show_writing(&self, title: &'static str, id: Option<MailId>, from: u32, start: Draft) {
         let r = &self.runtime;
-        let Draft { to, cc, bcc, subject, body, files, .. } = start.clone();
+        let Draft { to, cc, bcc, subject, body, files, bold, .. } = start.clone();
         let opened = id.clone().map(|id| (id, start.clone()));
         let writing = Writing {
             title,
@@ -2017,6 +2046,8 @@ impl App {
             bcc: r.signal(bcc),
             subject: r.signal(subject),
             body: r.signal(body),
+            bold: r.signal(bold),
+            signed: RefCell::new((from, self.signature(from))),
             files: r.signal(files),
             joining: r.signal(0),
             problem: r.signal(None),
@@ -2603,6 +2634,55 @@ mod tests {
         here.app.write_with(draft("Rien"));
         settle(&here);
         assert!(previews(&here, "Rien").is_empty());
+    }
+
+    #[test]
+    fn a_mail_begins_with_the_signature_of_its_address() {
+        let here = Trial::new();
+        let app = &here.app;
+        let address = app.lines[0].owner.address.clone();
+        let signature = Signature { text: "Zoe\nAtelier".into(), bold: Bold::of(Some(0..3), "Zoe") };
+        app.preferences.sign(&address, signature).unwrap();
+        app.write_with(Draft { body: String::new(), ..draft("Signé") });
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        assert_eq!((writing.body.get_untracked().as_str(), writing.caret()), ("\n\nZoe\nAtelier", 0));
+        // Nothing typed, nothing saved.
+        app.stop_writing();
+        settle(&here);
+        assert!(previews(&here, "Signé").is_empty());
+
+        app.write_with(Draft { body: String::new(), ..draft("Signé") });
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        type_in(&here, &writing, "Oui\n\nZoe\nAtelier");
+        writing.bold.set(Bold::of(Some(0..8), "Oui\n\nZoe"));
+        app.stop_writing();
+        settle(&here);
+        app.edit_draft(&here.found(Role::Drafts, "Signé")[0]);
+        here.until("il s'ouvre", || app.writing.get_untracked().is_some());
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        // Signed once, and typed above.
+        assert_eq!((writing.body.get_untracked().as_str(), writing.caret()), ("Oui\n\nZoe\nAtelier", 3));
+        assert_eq!(writing.bold.get_untracked(), Bold::of(Some(0..8), "Oui\n\nZoe"));
+        app.stop_writing();
+
+        here.until("la liste", || app.loaded.get_untracked());
+        let mail = here
+            .demo
+            .list(&Query {
+                place: Place::Folder(Role::Inbox),
+                search: None,
+                unread_only: false,
+                keep: None,
+                blocked: Arc::default(),
+            })
+            .unwrap()[0]
+            .clone();
+        app.reply(&mail);
+        here.until("il s'ouvre", || app.writing.get_untracked().is_some());
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        let body = writing.body.get_untracked();
+        assert!(body.starts_with("\n\nZoe\nAtelier\n\nLe "), "{body}");
+        assert_eq!(writing.bold.get_untracked(), Bold::of(Some(2..5), &body));
     }
 
     #[test]

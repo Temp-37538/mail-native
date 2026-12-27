@@ -3,11 +3,13 @@
 //! faux mails.
 pub mod accounts;
 pub mod demo;
+pub mod rich;
 pub mod search;
 pub mod text;
 pub mod threads;
 
 pub use accounts::Accounts;
+pub use rich::Bold;
 pub use search::{Found, Search};
 pub use threads::Thread;
 
@@ -143,6 +145,8 @@ pub struct Message {
     pub answers: Option<MailId>,
     /// The same, see [`Draft::instead_of`].
     pub instead_of: Option<String>,
+    /// The same, see [`Draft::bold`].
+    pub bold: Bold,
 }
 
 /// A mail laid out by its sender, made harmless: see `mail_store::page`.
@@ -200,6 +204,8 @@ pub struct Draft {
     /// Who wrote that mail, when they ask that the answer go elsewhere.
     pub instead_of: Option<String>,
     pub files: Vec<Joined>,
+    /// The parts of the text in bold.
+    pub bold: Bold,
 }
 
 impl Draft {

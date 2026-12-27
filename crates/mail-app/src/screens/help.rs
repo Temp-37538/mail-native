@@ -3,7 +3,7 @@ use super::settings::heading;
 use crate::ui::*;
 use zgx::{compose::prelude::*, scene::Insets};
 
-const SHORTCUTS: [(&str, &[&str]); 20] = [
+const SHORTCUTS: [(&str, &[&str]); 22] = [
     ("Mail suivant, précédent", &["↓", "↑", "J", "K"]),
     ("Sauter une page", &["Page ↓", "Page ↑"]),
     ("Choisir plusieurs mails, un par un", &["Ctrl clic"]),
@@ -24,6 +24,8 @@ const SHORTCUTS: [(&str, &[&str]); 20] = [
     ("Recevoir les nouveaux mails", &["F5"]),
     ("Désélectionner, fermer le mail, vider la recherche", &["Échap"]),
     ("Envoyer", &["Ctrl Entrée"]),
+    ("Mettre en gras", &["Ctrl B"]),
+    ("Commencer une liste", &["- Espace", "1. Espace"]),
 ];
 
 /// What can be typed in the search field, beside words.

@@ -3,7 +3,7 @@
 use crate::whole;
 use mail_data::{Before, Draft, Error, Joined, MailId, Person, Role, Summary, text::preview};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc};
+use std::{ops::Range, path::PathBuf, sync::Arc};
 
 pub const FILE: &str = "brouillons.json";
 const PREFIX: &str = "brouillon-";
@@ -30,6 +30,9 @@ pub struct Entry {
     /// See [`Draft::files`].
     #[serde(default)]
     pub files: Vec<File>,
+    /// See [`Draft::bold`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bold: Vec<Range<usize>>,
     pub date: i64,
     #[serde(default)]
     starred: bool,
@@ -134,7 +137,8 @@ impl Drafts {
 
     /// Saves over the draft `id`, or a new one.
     pub fn save(&mut self, id: Option<&str>, draft: Draft, date: i64) -> Result<String, Error> {
-        let Draft { to, cc, bcc, subject, body, answers, instead_of, files } = draft;
+        let Draft { to, cc, bcc, subject, body, answers, instead_of, files, bold } = draft;
+        let bold = bold.parts().to_vec();
         let files: Vec<_> = files.into_iter().map(|Joined { name, bytes, path }| File { name, bytes, path }).collect();
         let answers = answers.map(|id| id.local);
         let known = id.filter(|id| is_draft(id));
@@ -143,21 +147,33 @@ impl Drafts {
                 let entry = self.find(id)?;
                 // What the person touched is theirs. An agent may have deleted
                 // it while they were writing: it is back.
-                let same = (&entry.to, &entry.cc, &entry.bcc, &entry.subject, &entry.body, &entry.files)
-                    == (&to, &cc, &bcc, &subject, &body, &files);
+                let same = (&entry.to, &entry.cc, &entry.bcc, &entry.subject, &entry.body, &entry.files, &entry.bold)
+                    == (&to, &cc, &bcc, &subject, &body, &files, &bold);
                 (entry.by_agent, entry.trashed, entry.unseen) = (entry.by_agent && same, false, false);
                 (entry.to, entry.cc, entry.bcc) = (to, cc, bcc);
                 if entry.answers != answers {
                     entry.thread = None;
                 }
                 (entry.subject, entry.body, entry.answers, entry.date) = (subject, body, answers, date);
-                (entry.instead_of, entry.files) = (instead_of, files);
+                (entry.instead_of, entry.files, entry.bold) = (instead_of, files, bold);
                 id.to_owned()
             }
             None => {
                 let number = self.entries.iter().map(|entry| entry.number).max().unwrap_or(0) + 1;
-                let entry =
-                    Entry { number, to, cc, bcc, subject, body, answers, instead_of, files, date, ..Entry::default() };
+                let entry = Entry {
+                    number,
+                    to,
+                    cc,
+                    bcc,
+                    subject,
+                    body,
+                    answers,
+                    instead_of,
+                    files,
+                    bold,
+                    date,
+                    ..Entry::default()
+                };
                 self.entries.push(entry);
                 format!("{PREFIX}{number}")
             }

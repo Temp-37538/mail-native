@@ -2,13 +2,15 @@
 use super::reader::SIDE;
 use crate::{
     app::{App, Peek},
-    files, native, reply,
+    files, native,
+    pen::WEIGHT,
+    reply,
     sheet::Target,
     ui::{self, *},
     with,
 };
 use mail_data::{
-    Message,
+    Bold, Message,
     text::{short_line, split_quote},
 };
 use mail_store::site;
@@ -33,6 +35,23 @@ const FILES: usize = 30;
 /// A mail that is only text.
 pub fn plain(body: &str) -> View {
     text(reply::shortened(body)).text_size(15.).line_height(25.).text_wrap(true).selectable(true)
+}
+
+/// A draft, with its bold parts.
+pub fn draft(body: &str, bold: &Bold) -> View {
+    let text = reply::shortened(body);
+    if bold.is_empty() {
+        return plain(body);
+    }
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for part in bold.within(0..text.len()).parts() {
+        spans.push(text_span(&text[at..part.start]));
+        spans.push(text_span(&text[part.clone()]).font_weight(WEIGHT));
+        at = part.end;
+    }
+    spans.push(text_span(&text[at..]));
+    rich_text().children(spans).text_size(15.).line_height(25.).text_wrap(true).selectable(true).into()
 }
 
 /// The same in a conversation: what it repeats of the mail above is folded.

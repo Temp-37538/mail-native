@@ -662,7 +662,7 @@ jobs:
   publier:
     needs: [exe, verifier, lire, rouvrir, prevenir, notifier, montrer]
     # L'exe du proprietaire vient de main ; l'essai, publie a part, ne le remplace jamais.
-    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-jwrgbg", "temp/project-thread-stloah"]'), github.ref_name)
+    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-jwrgbg", "temp/project-thread-stloah", "temp/project-thread-4qgceb"]'), github.ref_name)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

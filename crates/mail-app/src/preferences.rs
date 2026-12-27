@@ -1,6 +1,6 @@
 //! What the person chose in the settings, kept from one start to the next.
 use crate::native;
-use mail_store::{Period, Right, Rights, Sending, commands};
+use mail_store::{Period, Right, Rights, Sending, Signature, Signatures, commands};
 use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc};
 use zgx::{
     platform::Notification,
@@ -76,6 +76,8 @@ pub struct Preferences {
     /// What agents may do.
     pub rights: RefCell<Rights>,
     pub rights_changed: Signal<u32>,
+    /// What the mails of each address end with.
+    signatures: RefCell<Signatures>,
     /// Whether Claude Code was taught to read the mails.
     pub skill: Signal<bool>,
     /// Has Windows show these, unless the window is in front.
@@ -94,8 +96,10 @@ impl Preferences {
         let rights = Rights::open(data.as_deref().unwrap_or(&env::temp_dir().join("mail-native-demo")));
         let period = data.as_deref().map(Period::of).unwrap_or_default();
         let skill = data.is_some() && commands::has_skill();
+        let signatures = RefCell::new(Signatures::open(data.as_deref()));
         Rc::new(Self {
             data,
+            signatures,
             skill: r.signal(skill),
             rights: RefCell::new(rights),
             rights_changed: r.signal(0),
@@ -149,6 +153,14 @@ impl Preferences {
     pub fn tell_of_mails(&self, on: bool) -> Result<(), String> {
         self.notices.set(on);
         self.keep()
+    }
+
+    pub fn signature(&self, address: &str) -> Signature {
+        self.signatures.borrow().of(address)
+    }
+
+    pub fn sign(&self, address: &str, signature: Signature) -> Result<(), String> {
+        self.signatures.borrow_mut().set(address, signature).map_err(|error| error.to_string())
     }
 
     pub fn allow(&self, addresses: &[String], right: Right, on: bool) -> Result<(), String> {

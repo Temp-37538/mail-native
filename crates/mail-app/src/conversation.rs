@@ -72,6 +72,7 @@ fn unread(mail: &Summary, error: &Error) -> Message {
         subject: mail.subject.clone(),
         date: mail.date,
         body: format!("Ce mail ne s'ouvre pas. {error}"),
+        bold: Default::default(),
         page: None,
         attachments: Vec::new(),
         files: Vec::new(),

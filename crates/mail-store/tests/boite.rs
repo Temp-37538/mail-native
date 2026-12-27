@@ -8,7 +8,7 @@
 //! of `outils/faux-google`, stands for the last two, and so does
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
 use mail_data::{
-    Accounts, Change, Draft, Error, Exchange, Folder, Found, Joined, Mailbox, Place, Query, Role, Search, Summary,
+    Accounts, Bold, Change, Draft, Error, Exchange, Folder, Found, Joined, Mailbox, Place, Query, Role, Search, Summary,
 };
 use mail_store::{
     Account, Home, Homes, Period, Right, Rights, Sending, Store, Tools,
@@ -908,6 +908,46 @@ fn gmail_sends_files() {
     for (at, (name, bytes)) in all.iter().enumerate() {
         assert_eq!(read.attachments[at].name, *name);
         assert!(here.store.attachment(&mail.id.local, at).unwrap() == *bytes, "{name} a changé");
+    }
+}
+
+/// Bold and lists go as a page, beside the text, with files too.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_sends_a_layout() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("mis-en-page");
+    here.store.exchange(true).expect("received");
+    let me = var("MAIL_ESSAI_ADRESSE").unwrap();
+    let path = here.home.data.join("plan.txt");
+    fs::write(&path, "plan").unwrap();
+    let body = "Un été\n\n• lait\n• pain\n\n--\nZoé";
+    let bold = Bold::of(Some(3..8), body);
+    for (subject, files) in [
+        ("Mis en page", Vec::new()),
+        ("Mis en page, avec un fichier", vec![Joined { name: "plan.txt".into(), bytes: 4, path }]),
+    ] {
+        let draft = Draft {
+            to: me.clone(),
+            subject: subject.into(),
+            body: body.into(),
+            files,
+            bold: bold.clone(),
+            ..Draft::default()
+        };
+        let saved = here.store.save_draft(None, draft.clone()).unwrap();
+        assert_eq!(here.store.read(&saved).unwrap().bold, bold);
+        here.store.send(Some(&saved), draft.clone()).unwrap();
+        assert_eq!(here.store.exchange(true).unwrap().waiting, 0);
+        let mail = here.wait_for(Role::Inbox, subject);
+        let read = here.store.read(&mail.id.local).unwrap();
+        assert_eq!(read.body, body);
+        let page = &read.page.expect("a page").html;
+        assert!(page.contains("Un <b>été</b>") && page.contains("<li>lait</li>"), "{page}");
+        assert_eq!(read.attachments.len(), draft.files.len());
+        if !draft.files.is_empty() {
+            assert_eq!(here.store.attachment(&mail.id.local, 0).unwrap(), b"plan");
+        }
     }
 }
 
