@@ -12,6 +12,7 @@ mod flags;
 mod google;
 mod homes;
 mod index;
+mod kept;
 pub mod mark;
 mod microsoft;
 mod moves;
