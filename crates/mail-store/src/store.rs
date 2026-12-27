@@ -399,7 +399,7 @@ impl State {
             queue: queue.iter().map(|one| (one.id, touched(&one.action, &one.collection))).collect(),
             previews: previews.known().len(),
             moves: self.moves.version,
-            moved: self.moves.all().iter().map(|one| (one.seq, one.to.clone())).collect(),
+            moved: self.moves.all().iter().map(|one| (one.seq, one.goal().to_owned())).collect(),
         };
         if self.stamp.as_ref() == Some(&stamp) {
             return Ok(());
@@ -567,9 +567,10 @@ impl State {
     }
 
     /// Forgets the moves the last reception showed done, and those of mails
-    /// no longer there. Answers how many Gmail left undone.
-    fn settle_moves(&mut self) -> Result<usize, Error> {
-        let mut over = Vec::new();
+    /// no longer there. One to go elsewhere since is to be asked from where it
+    /// is, once `is_received` tells where. Answers how many Gmail left undone.
+    fn settle_moves(&mut self, is_received: bool) -> Result<usize, Error> {
+        let mut settled = HashMap::new();
         let mut left = 0;
         for one in self.moves.all() {
             let Some(reader) = &self.reader else { return Ok(0) };
@@ -577,35 +578,59 @@ impl State {
                 Some(item) => self.uid(&one.from, &item.link_id)?.as_ref() == Some(&one.uid),
                 None => false,
             };
-            if !there {
-                over.push(one.clone());
-            } else if one.asked {
-                left += 1;
-            }
+            let next = match (there, &one.then) {
+                (true, None) => {
+                    left += usize::from(one.asked);
+                    continue;
+                }
+                (true, Some(_)) if !is_received => continue,
+                (true, Some(_)) => one.clone().stayed(),
+                (false, None) => None,
+                (false, Some(_)) => {
+                    let mail = reader.get_item(&one.to, one.seq).map_err(told)?;
+                    let uid = mail.map(|mail| self.uid(&one.to, &mail.link_id)).transpose()?.flatten();
+                    if uid.is_none() && !is_received {
+                        continue;
+                    }
+                    // It stays where Gmail put it, and that is told.
+                    left += usize::from(uid.is_none());
+                    uid.and_then(|uid| one.clone().arrived(uid))
+                }
+            };
+            settled.insert((one.seq, one.from.clone(), one.uid.clone()), next);
         }
-        self.moves.retain(|one| !over.contains(one))?;
+        self.moves.replace(|one| match settled.remove(&(one.seq, one.from.clone(), one.uid.clone())) {
+            Some(next) => next,
+            None => Some(one),
+        })?;
         Ok(left)
     }
 }
 
 /// Shows a mail where it goes, before the store has it there.
 fn show_moved(folders: &mut [Mails], one: &Move) {
-    let Some(from) = folders.iter_mut().find(|folder| folder.collection == one.from) else { return };
+    let goal = one.goal();
+    // Gmail may have moved it already, where the person no longer wants it.
+    let there = [&one.from, &one.to].into_iter().take(1 + usize::from(one.then.is_some())).find(|place| {
+        folders.iter().any(|folder| folder.collection == **place && folder.mails.iter().any(|mail| mail.seq == one.seq))
+    });
+    let Some(place) = there.filter(|place| *place != goal) else { return };
+    let Some(from) = folders.iter_mut().find(|folder| folder.collection == *place) else { return };
     let Some(at) = from.mails.iter().position(|mail| mail.seq == one.seq) else { return };
     let mut mail = from.mails.remove(at);
     // Gmail then takes it out of all its labels.
-    if folders.iter().any(|folder| folder.collection == one.to && matches!(folder.role, Role::Trash | Role::Spam)) {
-        for folder in folders.iter_mut().filter(|folder| folder.collection != one.to) {
+    if folders.iter().any(|folder| folder.collection == goal && matches!(folder.role, Role::Trash | Role::Spam)) {
+        for folder in folders.iter_mut().filter(|folder| folder.collection != goal) {
             folder.mails.retain(|mail| mail.seq != one.seq);
         }
     }
-    let Some(to) = folders.iter_mut().find(|folder| folder.collection == one.to) else { return };
+    let Some(to) = folders.iter_mut().find(|folder| folder.collection == goal) else { return };
     if to.mails.iter().any(|mail| mail.seq == one.seq) {
         return;
     }
-    let id = MailId { account: mail.summary.id.account, local: id(one.seq, &one.to) };
+    let id = MailId { account: mail.summary.id.account, local: id(one.seq, goal) };
     let summary = Summary { id, folder: to.role, ..(*mail.summary).clone() };
-    (mail.summary, mail.still) = (Arc::new(summary), Some(one.from.clone()));
+    (mail.summary, mail.still) = (Arc::new(summary), Some(place.clone()));
     to.mails.push(mail);
 }
 
@@ -852,7 +877,7 @@ impl Store {
     fn state_for_all<'a>(&self, mut ids: impl Iterator<Item = &'a str>) -> Result<MutexGuard<'_, State>, Error> {
         let state = self.state()?;
         let asked: HashSet<_> =
-            state.moves.all().iter().filter(|one| one.asked).map(|one| (one.seq, one.to.clone())).collect();
+            state.moves.all().iter().filter(|one| one.asked).map(|one| (one.seq, one.goal().to_owned())).collect();
         let awaited = ids.find(|id| split(id).is_ok_and(|(seq, to)| asked.contains(&(seq, to.to_owned()))));
         let Some(id) = awaited.filter(|_| !asked.is_empty()) else { return Ok(state) };
         drop(state);
@@ -877,15 +902,19 @@ impl Store {
         }
         drop(state);
         self.hold_others()?;
-        self.sync_mails(&["--accept-absences"], self.recent(), &mut Reached::of(&self.home))?;
+        let answer = self.sync_mails(&["--accept-absences"], self.recent(), &mut Reached::of(&self.home))?;
         let mut state = self.state()?;
-        state.settle_moves()?;
+        state.settle_moves(matches!(answer.code, 0 | 3))?;
         state.update(&self.home, &self.previews)?;
         if asked(&state) { Err(Error::Offline) } else { Ok(state) }
     }
 
     /// Has Gmail move a mail at the next exchange.
     fn relocate(&self, state: &mut State, id: &str, to: &str) -> Result<(), Error> {
+        let (seq, place) = split(id)?;
+        if let Some(one) = state.moves.to(seq, place).filter(|one| one.asked).cloned() {
+            return state.moves.redirect(&one, to);
+        }
         let (folder, mail) = state.find(id)?;
         if mail.still.is_some() {
             let one = state.moves.to(mail.seq, &folder.collection).cloned().ok_or(Error::Missing)?;
@@ -893,13 +922,13 @@ impl Store {
         }
         let (seq, from) = (mail.seq, folder.collection.clone());
         let uid = state.uid(&from, &mail.link)?.ok_or(Error::Missing)?;
-        state.moves.add(Move { seq, from, to: to.to_owned(), uid, asked: false })
+        state.moves.add(Move { seq, from, to: to.to_owned(), uid, asked: false, then: None })
     }
 
     /// Asks Gmail the moves that wait. Answers how many it refused.
     fn move_there(&self) -> Result<usize, Error> {
         let mut state = self.state()?;
-        state.settle_moves()?;
+        state.settle_moves(false)?;
         if state.moves.all().is_empty() {
             return Ok(0);
         }
@@ -927,8 +956,7 @@ impl Store {
                 Ok(true) => {}
                 Ok(false) => {
                     refused += uids.len();
-                    let here = |one: &Move| (&one.from, &one.to) == (&route.0, &route.1) && uids.contains(&one.uid);
-                    self.own()?.moves.retain(|one| !here(one))?;
+                    self.own()?.moves.refused(route, uids)?;
                 }
                 Err(error) => {
                     self.own()?.moves.wait(route)?;
@@ -1652,7 +1680,8 @@ impl Mailbox for Store {
     }
 
     fn undo_all(&self, all: Vec<Before>) -> Result<(), Error> {
-        let mut state = self.state_for_all(all.iter().map(|before| &*before.now.local))?;
+        // What Gmail was asked is taken back once it answers: nobody waits.
+        let mut state = self.state()?;
         // The others are taken back all the same.
         let mut problem = None;
         let is_gmail = self.account().is_gmail();
@@ -1695,6 +1724,10 @@ impl Mailbox for Store {
             // Not there yet when an exchange held the store: it comes back
             // with the flags it left with.
             let (folder, mail) = state.find(&before.id.local).ok()?;
+            // Nothing changed about one that Gmail is moving.
+            if state.moves.to(mail.seq, &folder.collection).is_some_and(|one| one.asked) {
+                return None;
+            }
             Self::flagged(&folder.collection, mail, &[(SEEN, before.seen), (STARRED, before.starred)])
         });
         self.enqueue_all(flags.collect())?;
@@ -1837,7 +1870,7 @@ impl Store {
             reached.keep(&self.home)?;
             let mut state = self.state()?;
             state.untold.clear();
-            let left = state.settle_moves()?;
+            let left = state.settle_moves(true)?;
             drop(state);
             // A folder just emptied is believed at the next exchange.
             if doubts.is_empty() {
