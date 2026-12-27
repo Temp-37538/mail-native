@@ -28,11 +28,13 @@ pub struct Moves {
     moves: Vec<Move>,
     /// Moves on at each change.
     pub version: u64,
+    /// Many changes are made: they are written together, by [`Moves::save`].
+    is_held: bool,
 }
 
 impl Moves {
     pub fn open(file: PathBuf) -> Result<Self, Error> {
-        let mut moves = Self { file, moves: Vec::new(), version: 0 };
+        let mut moves = Self { file, moves: Vec::new(), version: 0, is_held: false };
         moves.read_again()?;
         Ok(moves)
     }
@@ -55,10 +57,28 @@ impl Moves {
     /// Whole or not at all: a cut leaves the previous file.
     fn write(&mut self) -> Result<(), Error> {
         self.version += 1;
+        if self.is_held {
+            return Ok(());
+        }
         let bytes = serde_json::to_vec_pretty(&self.moves).map_err(|error| Error::Storage(error.to_string()))?;
         let partial = self.file.with_extension("partiel");
         fs::write(&partial, bytes)?;
         Ok(fs::rename(&partial, &self.file)?)
+    }
+
+    /// Writes what follows only once, at the next [`Moves::save`].
+    pub fn hold(&mut self) {
+        self.is_held = true;
+    }
+
+    /// Writes what was held. All of it is forgotten if it cannot be.
+    pub fn save(&mut self) -> Result<(), Error> {
+        self.is_held = false;
+        let written = self.write();
+        if written.is_err() {
+            self.read_again()?;
+        }
+        written
     }
 
     /// In the order they were asked.
@@ -138,6 +158,14 @@ mod tests {
         assert!(!one.asked);
         again.redirect(&one, "INBOX").unwrap();
         assert!(again.all().is_empty());
+        // Many at once: on the disk once they all are.
+        again.hold();
+        for seq in 1..=3 {
+            again.add(Move { seq, ..one.clone() }).unwrap();
+        }
+        assert!(Moves::open(file.clone()).unwrap().all().is_empty());
+        again.save().unwrap();
+        assert_eq!(Moves::open(file.clone()).unwrap().all(), again.all());
         fs::remove_file(file).unwrap();
     }
 }

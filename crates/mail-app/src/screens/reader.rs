@@ -1,7 +1,7 @@
 //! The mail open, and what can be done with it.
 use super::{
     content,
-    list::{for_mail, subject},
+    list::{Offer, Offered, for_mail, subject},
     shell::title_strip,
     sidebar::{account_mark, place_icon},
     write,
@@ -15,15 +15,13 @@ use crate::{
     with,
 };
 use mail_data::{Message, Place, Role, text::short_line};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 use zgx::{
     compose::{NodeHandle, prelude::*},
     platform::PlatformService,
     theme::mix,
 };
 
-/// The widest a line of text is comfortable to read.
-pub const COLUMN: f32 = 760.;
 /// Between the mail and the list: the icons above start there too.
 pub const SIDE: f32 = 36.;
 
@@ -32,14 +30,65 @@ const MOST_NAMED: usize = 4_000;
 
 pub fn reader(app: &App) -> View {
     let pane = switch(
-        with!([app] move || app.writing.get()),
-        with!([app] move |writing, cx| match writing {
+        with!([app] move || (app.writing.get(), app.marked.with(|marked| !marked.is_empty()))),
+        with!([app] move |(writing, marking), cx| match writing {
             Some(Shown(writing)) => write::pane(&app, &writing, cx),
+            None if marking => together(&app),
             None => reading(&app),
         }),
     );
     let pane = pane.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.);
     filling(column().h_full().items_stretch().child(title_strip()).child(pane))
+}
+
+/// What can be done with the mails chosen together.
+fn together(app: &App) -> View {
+    let count = with!([app] move || match app.marked.with(HashSet::len) {
+        1 => "1 mail sélectionné".to_owned(),
+        count => format!("{} mails sélectionnés", thousands(count)),
+    });
+    let offered = switch(
+        with!([app] move || Offered::of(&app, &app.chosen())),
+        with!([app] move |offered, _| {
+            let line = |(symbol, label, hint, act): Offer| {
+                plain(label)
+                    .w_full()
+                    .h(38.)
+                    .px(12.)
+                    .gap(12.)
+                    .rounded(8.)
+                    .items_center()
+                    .hover(|s| s.bg(RAISED))
+                    .child(icon(symbol, 16., MUTED))
+                    .child(filling(text(label).text_size(13.5)))
+                    .child(keys(hint))
+                    .on_click(with!([app] move || app.with_chosen(act)))
+            };
+            column().w_full().items_stretch().children(offered.offers().into_iter().map(line).collect::<Vec<_>>())
+        }),
+    );
+    let none = plain("Tout désélectionner")
+        .w_full()
+        .h(38.)
+        .px(12.)
+        .gap(12.)
+        .rounded(8.)
+        .items_center()
+        .hover(|s| s.bg(RAISED))
+        .child(icon(Icon::X, 16., MUTED))
+        .child(filling(text("Tout désélectionner").text_size(13.5).text_color(MUTED)))
+        .child(keys("Échap"))
+        .on_click(with!([app] move || app.unmark()));
+    column().flex_grow(1.).flex_basis(0.).min_h(0.).px(24.).items_center().justify_center().child(
+        column()
+            .w_full()
+            .max_w(320.)
+            .items_stretch()
+            .child(text_signal(count).text_size(20.).font_weight(600).letter_spacing(-0.4).pl(12.).mb(14.))
+            .child(offered)
+            .child(div().h(1.).mx(12.).my(6.).bg(BORDER))
+            .child(none),
+    )
 }
 
 fn reading(app: &App) -> View {
@@ -109,7 +158,7 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
                 .w_full()
                 .flex_grow(1.)
                 .flex_basis(0.)
-                .child(readable(&app, content::plain(&message.body).px(SIDE).pb(56.).max_w(COLUMN))),
+                .child(readable(&app, content::plain(&message.body).px(SIDE).pb(56.))),
         });
         return column()
             .flex_grow(1.)
@@ -121,7 +170,7 @@ fn open(app: &App, message: &Rc<Message>, cx: &mut Context) -> View {
             .child(body.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.));
     }
     let content = head(column().w_full().px(SIDE).pt(22.).pb(56.).items_stretch())
-        .child(content::plain(&message.body).max_w(COLUMN))
+        .child(content::plain(&message.body))
         .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mt(28.)))
         .child(div().h(1.).mt(32.).mb(10.).bg(BORDER))
         // The first words, not their button, are under the text.
@@ -154,14 +203,14 @@ fn toolbar(app: &App, is_draft: bool) -> View {
                 true => (Icon::Back, "Remettre en réception", "Remettre en réception (E)"),
                 false => (Icon::Archive, "Archiver", "Archiver (E)"),
             };
-            Some(icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.with_current(App::archive))))
+            Some(icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.with_chosen(App::archive))))
         }),
     );
     let delete = icon_button(
         icon(Icon::Trash, 17., MUTED),
         "Supprimer",
         "Supprimer (Suppr)",
-        with!([app] move || app.with_current(App::delete)),
+        with!([app] move || app.with_chosen(App::delete)),
     );
     let seen = switch(
         with!([app] move || app.current().is_none_or(|mail| mail.seen)),
@@ -170,7 +219,7 @@ fn toolbar(app: &App, is_draft: bool) -> View {
                 true => (Icon::Mail, "Marquer comme non lu", "Marquer comme non lu (U)"),
                 false => (Icon::MailOpen, "Marquer comme lu", "Marquer comme lu (U)"),
             };
-            icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.with_current(App::toggle_seen)))
+            icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.with_chosen(App::toggle_seen)))
         }),
     );
     let star = switch(
@@ -180,7 +229,7 @@ fn toolbar(app: &App, is_draft: bool) -> View {
                 true => (icon_filled(Icon::Star, 17., TEXT), "Ne plus suivre", "Ne plus suivre (S)"),
                 false => (icon(Icon::Star, 17., MUTED), "Suivre", "Suivre (S)"),
             };
-            icon_button(symbol, label, hint, with!([app] move || app.with_current(App::toggle_star)))
+            icon_button(symbol, label, hint, with!([app] move || app.with_chosen(App::toggle_star)))
         }),
     );
     let block = switch_or_none(
@@ -285,6 +334,8 @@ fn people(app: &App, message: &Message) -> View {
     } else {
         format!("À {}", short_line(&message.to, MOST_NAMED))
     };
+    let copies = [("Cc", &message.cc), ("Cci", &message.bcc)].into_iter().filter(|(_, line)| !line.trim().is_empty());
+    let copies = copies.map(|(label, line)| unrolled(format!("{label} {}", short_line(line, MOST_NAMED))));
     let account = app.line(message.id.account).filter(|_| app.several());
     column().w_full().pt(16.).pb(26.).gap(5.).items_stretch().child(name).child(
         row()
@@ -292,7 +343,7 @@ fn people(app: &App, message: &Message) -> View {
             .gap(7.)
             .items_start()
             .when_some(account, |view, line| view.child(account_mark(line, 13.).h(20.)))
-            .child(filling(unrolled(to))),
+            .child(filling(column().items_stretch().gap(3.).child(unrolled(to)).children(copies.collect::<Vec<_>>()))),
     )
 }
 
@@ -363,6 +414,8 @@ mod tests {
             folder: Role::Inbox,
             from: Person { name: "Marie Durand ".repeat(30), address: address.into() },
             to: "moi@boite.example".into(),
+            cc: String::new(),
+            bcc: String::new(),
             subject: String::new(),
             date: 1_798_100_000,
             body: String::new(),
@@ -370,14 +423,15 @@ mod tests {
             attachments: Vec::new(),
         };
         // The first in the smallest window, the last in a large one.
-        for width in [228., 420., COLUMN] {
+        const WIDE: f32 = 760.;
+        for width in [228., 420., WIDE] {
             let texts = here.laid_out(width, people(&here.app, &message));
             let place = |text: &str| texts.iter().find(|(shown, _)| shown == text).expect("montré").1;
             let (name, address) = (place(&message.from.name), place(address));
             assert!((80. ..=280.).contains(&name.width), "{name:?}");
             assert!(address.x >= name.x + name.width || address.y >= name.y + name.height, "{name:?} {address:?}");
             assert!(address.width >= 80. && address.x + address.width <= width, "{address:?}");
-            assert!(width < COLUMN || address.width > 140., "{address:?}");
+            assert!(width < WIDE || address.width > 140., "{address:?}");
         }
     }
 }

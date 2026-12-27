@@ -1,4 +1,4 @@
-//! The addresses offered under the « À » field while a few letters are typed.
+//! The addresses offered under a field of people while a few letters are typed.
 use crate::{
     app::{App, Peek},
     menu::surface,
@@ -16,7 +16,7 @@ use zgx::{
     reactive::Signal,
 };
 
-const MOST: usize = 5;
+const MOST: usize = 8;
 /// The address keeps its place beside the longest name.
 const LONGEST_NAME: f32 = 180.;
 

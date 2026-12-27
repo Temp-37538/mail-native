@@ -35,6 +35,7 @@ pub fn tools_beside(data: &Path) -> Result<Tools, String> {
         neverest: program("neverest"),
         himalaya: program("himalaya"),
         ortie: program("ortie"),
+        carillon: program("carillon"),
         microsoft: folder.join("microsoft.toml"),
         vault: vault()?,
     })

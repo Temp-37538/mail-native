@@ -254,6 +254,7 @@ impl Account {
         };
         let neverest = format!("[accounts.{NAME}]\nstore.root = {store}\n{since}{access}");
         fs::write(home.neverest_config(), neverest)?;
+        fs::write(home.carillon_config(), carillon_config(&access))?;
         let himalaya = format!(
             "[accounts.{NAME}]\ndefault = true\nemail = {}\npimdir.root = {store}\npimdir.account = \"{NAME}\"\n",
             quoted(&self.address),
@@ -273,6 +274,7 @@ impl Account {
             "neverest.toml",
             "himalaya.toml",
             "ortie.toml",
+            "carillon.toml",
             crate::drafts::FILE,
             crate::moves::FILE,
             crate::previews::FILE,
@@ -281,7 +283,7 @@ impl Account {
             crate::requests::FILE,
             crate::period::REACHED,
         ];
-        let journals = ["reste", "echange", "envoi", "libelles", "connexion", "acces"];
+        let journals = ["reste", "echange", "envoi", "libelles", "connexion", "acces", "ecoute"];
         let journals = journals.map(|kind| format!("journal-{kind}.txt"));
         let remove = |name: &str| match fs::remove_file(home.data.join(name)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -315,6 +317,15 @@ fn with_access(home: &Home, connect: impl FnOnce() -> Result<Account, Error>) ->
     outcome
 }
 
+/// What Carillon is told: the same server and the same access, to hear of the
+/// inbox alone. A connection hears of one folder.
+fn carillon_config(access: &str) -> String {
+    let of_neverest = ["imap.collection.", "imap.item."];
+    let is_access = |line: &&str| line.starts_with("imap.") && !of_neverest.iter().any(|key| line.starts_with(key));
+    let lines: Vec<_> = access.lines().filter(is_access).collect();
+    format!("[accounts.{NAME}]\nimap.mailbox = \"INBOX\"\n{}\n", lines.join("\n"))
+}
+
 /// What a failure of the servers means to the person.
 fn failure(reason: &str) -> Error {
     let reason = reason.to_lowercase();
@@ -330,7 +341,14 @@ mod tests {
 
     fn home(name: &str) -> Home {
         let none = PathBuf::new;
-        let tools = Tools { neverest: none(), himalaya: none(), ortie: none(), microsoft: none(), vault: Vec::new() };
+        let tools = Tools {
+            neverest: none(),
+            himalaya: none(),
+            ortie: none(),
+            carillon: none(),
+            microsoft: none(),
+            vault: Vec::new(),
+        };
         let data = std::env::temp_dir().join(format!("mail-{name}-{}", std::process::id()));
         fs::create_dir_all(data.join("mails/objets")).unwrap();
         Home { data, tools, number: 900_000 + std::process::id() }

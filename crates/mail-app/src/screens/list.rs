@@ -12,7 +12,7 @@ use crate::{
     ui::*,
     with,
 };
-use mail_data::{Place, Role, Summary};
+use mail_data::{Found, Place, Role, Summary};
 use std::{cell::Cell, sync::Arc};
 use zgx::{
     compose::{VariableHeights, prelude::*, variable_virtual_list},
@@ -24,7 +24,7 @@ use zgx::{
 
 const WIDTH: f32 = 388.;
 const HEIGHT: f32 = 78.;
-const DAY_HEIGHT: f32 = 38.;
+const TITLE_HEIGHT: f32 = 38.;
 /// Under each mail and each day, from one side of the list to the other.
 const UNDER: Insets = Insets { top: 0., right: 0., bottom: 1., left: 0. };
 /// The sender of a mail already read.
@@ -152,7 +152,9 @@ fn title(app: &App) -> View {
 
 fn nothing(app: &App) -> View {
     app.runtime.untracked(|| match (app.listed(), app.unread_only.get()) {
-        (Place::Everywhere, _) => empty(Icon::Search, "Aucun résultat", "Essaie avec un autre mot."),
+        (Place::Everywhere, _) => {
+            empty(Icon::Search, "Aucun résultat", "Essaie un autre mot, ou précise :\nde:léa, objet:devis, pj:facture")
+        }
         (_, true) => empty(Icon::MailOpen, "Tout est lu", "Il n'y a aucun mail non lu ici."),
         _ if app.starting() => {
             empty(Icon::Inbox, "Réception des mails", "La première fois peut prendre quelques minutes.")
@@ -168,26 +170,47 @@ fn nothing(app: &App) -> View {
 /// A line of the list.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Row {
-    /// The day of the mails under it.
-    Day(&'static str),
+    /// The day of the mails under it, or where a search finds them.
+    Title(&'static str),
     /// `mixed`: the mails of several accounts are listed, and each says its own.
     Mail { mail: Arc<Summary>, mixed: bool },
 }
 
-fn rows(mails: &[Arc<Summary>], days: &[(i64, &'static str)], mixed: bool) -> (Vec<Row>, Vec<usize>) {
-    let mut rows = Vec::with_capacity(mails.len() + days.len());
-    let (mut firsts, mut at) = (Vec::new(), 0);
+/// Where each day begins among the mails, the latest being the first.
+fn by_day(mails: &[Arc<Summary>], days: &[(i64, &'static str)]) -> Vec<(usize, &'static str)> {
+    let mut at = 0;
+    let mut starts = Vec::new();
     for (from, name) in days {
-        // The latest first.
         let end = at + mails[at..].partition_point(|mail| mail.date >= *from);
         if end > at {
-            firsts.push(at);
-            rows.push(Row::Day(name));
-            rows.extend(mails[at..end].iter().map(|mail| Row::Mail { mail: mail.clone(), mixed }));
+            starts.push((at, *name));
         }
         at = end;
     }
-    (rows, firsts)
+    starts
+}
+
+/// The mails, each part under its title.
+fn rows(mails: &[Arc<Summary>], parts: &[(usize, &'static str)], mixed: bool) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(mails.len() + parts.len());
+    let mut parts = parts.iter().peekable();
+    for (at, mail) in mails.iter().enumerate() {
+        while let Some((_, name)) = parts.next_if(|(start, _)| *start <= at) {
+            rows.push(Row::Title(name));
+        }
+        rows.push(Row::Mail { mail: mail.clone(), mixed });
+    }
+    rows
+}
+
+/// What is over the mails found there.
+fn found_name(found: Found) -> &'static str {
+    match found {
+        Found::People => "Personnes",
+        Found::Subject => "Objet",
+        Found::Text => "Contenu du mail",
+        Found::Near => "Orthographe proche",
+    }
 }
 
 fn mails(app: &App) -> View {
@@ -198,10 +221,14 @@ fn mails(app: &App) -> View {
         let heights = VariableHeights::new(&runtime, 0, HEIGHT);
         cx.retain(runtime.effect(with!([app, shown, heights, runtime] move || {
             let mixed = app.several() && (app.only.get().is_none() || app.listed() == Place::Everywhere);
-            let (rows, firsts) = app.items.with(|items| rows(items, &clock::days(), mixed));
-            app.days.replace(firsts);
+            let sections = app.sections.with(|all| all.iter().map(|(at, found)| (*at, found_name(*found))).collect::<Vec<_>>());
+            let rows = app.items.with(|items| {
+                let parts = if sections.is_empty() { by_day(items, &clock::days()) } else { sections };
+                app.titles.replace(parts.iter().map(|(at, _)| *at).collect());
+                rows(items, &parts, mixed)
+            });
             runtime.batch(|| {
-                let tall = |row: &Row| if matches!(row, Row::Day(_)) { DAY_HEIGHT } else { HEIGHT };
+                let tall = |row: &Row| if matches!(row, Row::Title(_)) { TITLE_HEIGHT } else { HEIGHT };
                 heights.replace(rows.iter().map(tall)).expect("heights above zero");
                 shown.set(rows);
             });
@@ -214,7 +241,7 @@ fn mails(app: &App) -> View {
             move |at| shown.with(|rows| rows.get(at).cloned()),
             with!([app] move |_, row: Option<Row>, cx| match row {
                 Some(Row::Mail { mail, mixed }) => line(&app, &mail, mixed, cx),
-                Some(Row::Day(name)) => day(name),
+                Some(Row::Title(name)) => title_line(name),
                 None => div(),
             }),
         )
@@ -232,10 +259,51 @@ fn mails(app: &App) -> View {
     .w_full()
 }
 
-fn day(name: &str) -> View {
+/// Asks before many mails move at once.
+pub fn crowd(app: &App) -> View {
+    let app = app.clone();
+    component(move |cx| {
+        let shown = with!([app] move || app.crowd.get().is_some());
+        let close = with!([app] move || { app.crowd.set(None); });
+        // What it says stays as it fades.
+        let told: Signal<(String, &'static str, &'static str)> = cx.state(Default::default());
+        cx.retain(app.runtime.effect(with!([app, told] move || {
+            let Some(moving) = app.crowd.get() else { return };
+            let (act, about) = match moving.to {
+                Role::Trash => ("Supprimer", "Ils vont dans la corbeille."),
+                Role::Archive => ("Archiver", "Ils quittent la boîte de réception et restent dans les archives."),
+                _ => ("Remettre en réception", "Ils reviennent dans la boîte de réception."),
+            };
+            told.set((format!("{act} {} mails ?", thousands(moving.mails.len())), about, act));
+        })));
+        let title = with!([told] move || told.with(|told| told.0.clone()));
+        let about = with!([told] move || format!("{} Tu pourras annuler juste après.", told.with(|told| told.1)));
+        let act = switch(
+            with!([told] move || told.with(|told| told.2)),
+            with!([app] move |act, _| primary(None, act).on_click(with!([app] move || app.move_crowd()))),
+        );
+        let content = column()
+            .p(20.)
+            .gap(10.)
+            .items_stretch()
+            .child(text_signal(title).text_size(15.).font_weight(600))
+            .child(text_signal(about).text_size(13.).text_color(MUTED).line_height(20.).text_wrap(true))
+            .child(
+                row()
+                    .mt(8.)
+                    .gap(8.)
+                    .justify_end()
+                    .child(quiet(None, "Ne rien changer").on_click(close.clone()))
+                    .child(act),
+            );
+        dialog("Beaucoup de mails", 420., cx, shown, close, content)
+    })
+}
+
+fn title_line(name: &str) -> View {
     row()
         .w_full()
-        .h(DAY_HEIGHT)
+        .h(TITLE_HEIGHT)
         .pl(34.)
         .items_center()
         .border_edges(UNDER)
@@ -258,7 +326,11 @@ pub fn subject(subject: &str) -> &str {
 
 fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
     let id = mail.id.clone();
-    let selected = with!([app, id] move || app.selected.with(|now| now.as_ref() == Some(&id)));
+    // Those chosen together, or the one open.
+    let selected = with!([app, id] move || {
+        let marked = app.marked.with(|marked| (!marked.is_empty()).then(|| marked.contains(&id)));
+        marked.unwrap_or_else(|| app.selected.with(|now| now.as_ref() == Some(&id)))
+    });
     let strong = if mail.seen { 400 } else { 600 };
     let found = app.runtime.untracked(|| app.listed()) == Place::Everywhere;
     let over = cx.state(false);
@@ -313,18 +385,19 @@ fn line(app: &App, mail: &Arc<Summary>, mixed: bool, cx: &mut Context) -> View {
         .role(Semantic::ListBoxOption)
         .focusable(false)
         .accessible_label(format!("{}, {}", who(mail), subject(&mail.subject)))
-        .hover(|s| s.bg(CARD))
-        .reactive_style(with!([selected] move || match selected() {
-            true => Styles::new().bg(RAISED),
-            false => Styles::new(),
+        // Chosen, it stays so under the pointer.
+        .reactive_style(with!([selected, over] move || match (selected(), over.get()) {
+            (true, _) => Styles::new().bg(RAISED),
+            (false, true) => Styles::new().bg(CARD),
+            (false, false) => Styles::new(),
         }))
         .selected_when(selected)
         .child(dot)
         .child(filling(words))
         .on_event(watch_pointer(over))
-        .on_click(with!([app] move || {
+        .on_click_with(with!([app] move |modifiers| {
             app.leave_search();
-            app.choose(&id);
+            app.press(&id, modifiers);
         }));
     on_right_click(line, with!([app, mail] move || for_mail(&app, &mail)))
 }
@@ -342,8 +415,9 @@ fn facts(mail: &Summary) -> View {
 /// What is done most, in the place of the date. As tall as the line of text it
 /// is on, for nothing to move.
 fn quick(app: &App, mail: &Arc<Summary>) -> View {
-    let button = |symbol: Icon, label: &str, act: fn(&App, &Arc<Summary>)| {
-        square_button(icon(symbol, 16., MUTED), 28., label, label, with!([app, mail] move || act(&app, &mail)))
+    let button = |symbol: Icon, label: &str, act: fn(&App, &[Arc<Summary>])| {
+        let click = with!([app, mail] move || act(&app, &app.with_it(&mail)));
+        square_button(icon(symbol, 16., MUTED), 28., label, label, click)
     };
     let seen = match mail.seen {
         true => button(Icon::Mail, "Marquer comme non lu", App::toggle_seen),
@@ -358,6 +432,53 @@ fn quick(app: &App, mail: &Arc<Summary>) -> View {
         .when(mail.folder != Role::Trash, |view| view.child(button(Icon::Trash, "Supprimer", App::delete)))
 }
 
+/// Its icon, its name, its key, and what it does to the mails chosen.
+pub type Offer = (Icon, &'static str, &'static str, fn(&App, &[Arc<Summary>]));
+
+/// What can be done with several mails at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offered {
+    can_archive: bool,
+    is_away: bool,
+    can_delete: bool,
+    /// Whether they are all read, unless they are only drafts.
+    seen: Option<bool>,
+    starred: bool,
+}
+
+impl Offered {
+    pub fn of(app: &App, mails: &[Arc<Summary>]) -> Self {
+        let mut read = mails.iter().filter(|mail| mail.folder != Role::Drafts).map(|mail| mail.seen).peekable();
+        Self {
+            can_archive: mails.iter().any(|mail| can_archive(app, mail)),
+            is_away: !mails.iter().any(|mail| mail.folder == Role::Inbox) && mails.iter().any(|mail| put_away(mail)),
+            can_delete: mails.iter().any(|mail| mail.folder != Role::Trash),
+            seen: read.peek().is_some().then(|| read.all(|seen| seen)),
+            starred: mails.iter().all(|mail| mail.starred),
+        }
+    }
+
+    /// As the keys do them.
+    pub fn offers(self) -> Vec<Offer> {
+        let mut offers: Vec<Offer> = Vec::new();
+        if self.can_archive {
+            offers.push((Icon::Archive, "Archiver", "E", App::archive));
+        } else if self.is_away {
+            offers.push((Icon::Back, "Remettre en réception", "E", App::archive));
+        }
+        match self.seen {
+            Some(true) => offers.push((Icon::Mail, "Marquer comme non lus", "U", App::toggle_seen)),
+            Some(false) => offers.push((Icon::MailOpen, "Marquer comme lus", "U", App::toggle_seen)),
+            None => {}
+        }
+        offers.push((Icon::Star, if self.starred { "Ne plus suivre" } else { "Suivre" }, "S", App::toggle_star));
+        if self.can_delete {
+            offers.push((Icon::Trash, "Supprimer", "Suppr", App::delete));
+        }
+        offers
+    }
+}
+
 fn put_away(mail: &Summary) -> bool {
     matches!(mail.folder, Role::Archive | Role::Trash | Role::Spam)
 }
@@ -366,8 +487,22 @@ fn can_archive(app: &App, mail: &Summary) -> bool {
     mail.folder == Role::Inbox && app.runtime.untracked(|| app.has(Role::Archive, Some(mail.id.account)))
 }
 
-/// What a right click offers for a mail. Nothing here opens it.
+/// What a right click offers for a mail, or for all those chosen with it.
+/// Nothing here opens it.
 pub fn for_mail(app: &App, mail: &Arc<Summary>) -> Vec<Item> {
+    let mails = app.with_it(mail);
+    if mails.len() > 1 {
+        let offers = app.runtime.untracked(|| Offered::of(app, &mails)).offers();
+        let offer =
+            |(symbol, label, keys, act): Offer| entry(symbol, label, keys, with!([app] move || app.with_chosen(act)));
+        let mut items: Vec<_> = offers.into_iter().map(offer).collect();
+        items.push(Item::Rule);
+        items.push(entry(Icon::X, "Tout désélectionner", "Échap", with!([app] move || app.unmark())));
+        return items;
+    }
+    let all = |symbol: Icon, label: &str, keys: &'static str, act: fn(&App, &[Arc<Summary>])| {
+        entry(symbol, label, keys, with!([app, mail] move || act(&app, std::slice::from_ref(&mail))))
+    };
     let act = |symbol: Icon, label: &str, keys: &'static str, act: fn(&App, &Arc<Summary>)| {
         entry(symbol, label, keys, with!([app, mail] move || act(&app, &mail)))
     };
@@ -381,19 +516,19 @@ pub fn for_mail(app: &App, mail: &Arc<Summary>) -> Vec<Item> {
     }
     items.push(Item::Rule);
     items.push(match mail.starred {
-        true => act(Icon::Star, "Ne plus suivre", "S", App::toggle_star),
-        false => act(Icon::Star, "Suivre", "S", App::toggle_star),
+        true => all(Icon::Star, "Ne plus suivre", "S", App::toggle_star),
+        false => all(Icon::Star, "Suivre", "S", App::toggle_star),
     });
     if mail.folder != Role::Drafts {
         items.push(match mail.seen {
-            true => act(Icon::Mail, "Marquer comme non lu", "U", App::toggle_seen),
-            false => act(Icon::MailOpen, "Marquer comme lu", "U", App::toggle_seen),
+            true => all(Icon::Mail, "Marquer comme non lu", "U", App::toggle_seen),
+            false => all(Icon::MailOpen, "Marquer comme lu", "U", App::toggle_seen),
         });
     }
     if put_away(mail) {
-        items.push(act(Icon::Back, "Remettre en réception", "E", App::archive));
+        items.push(all(Icon::Back, "Remettre en réception", "E", App::archive));
     } else if can_archive(app, mail) {
-        items.push(act(Icon::Archive, "Archiver", "E", App::archive));
+        items.push(all(Icon::Archive, "Archiver", "E", App::archive));
     }
     // About whom it is from; those written here are from oneself.
     if !matches!(mail.folder, Role::Drafts | Role::Sent) {
@@ -415,7 +550,7 @@ pub fn for_mail(app: &App, mail: &Arc<Summary>) -> Vec<Item> {
     }
     if mail.folder != Role::Trash {
         items.push(Item::Rule);
-        items.push(act(Icon::Trash, "Supprimer", "Suppr", App::delete));
+        items.push(all(Icon::Trash, "Supprimer", "Suppr", App::delete));
     }
     items
 }
@@ -444,15 +579,16 @@ mod tests {
     fn each_day_is_over_its_mails_and_empty_ones_do_not_show() {
         let days = [(100, "a"), (50, "b"), (20, "c"), (i64::MIN, "d")];
         let mails = [130, 100, 99, 10].map(mail);
-        let (rows, firsts) = rows(&mails, &days, false);
+        let starts = by_day(&mails, &days);
+        let rows = rows(&mails, &starts, false);
         let names: Vec<_> = rows
             .iter()
             .map(|row| match row {
-                Row::Day(name) => (*name).to_owned(),
+                Row::Title(name) => (*name).to_owned(),
                 Row::Mail { mail, .. } => mail.date.to_string(),
             })
             .collect();
         assert_eq!(names, ["a", "130", "100", "b", "99", "d", "10"]);
-        assert_eq!(firsts, [0, 2, 3]);
+        assert_eq!(starts, [(0, "a"), (2, "b"), (3, "d")]);
     }
 }

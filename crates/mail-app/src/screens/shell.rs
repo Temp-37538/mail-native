@@ -68,6 +68,7 @@ fn window(app: &App) -> View {
         .child(request::dialog(app))
         .child(content::doubt(app))
         .child(content::picture(app))
+        .child(list::crowd(app))
         .child(toaster::host(app))
 }
 
@@ -82,6 +83,7 @@ fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bo
     if app.settings.with_untracked(Option::is_some)
         || app.doubt.with_untracked(Option::is_some)
         || app.picture.with_untracked(Option::is_some)
+        || app.crowd.with_untracked(Option::is_some)
         || app.request.with_untracked(Option::is_some)
     {
         return false;
@@ -105,6 +107,8 @@ fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bo
                 "k" | "f" => focus_search(app),
                 "n" => app.write(),
                 "z" if !typing => app.undo_last(),
+                // In a field, it is its text.
+                "a" if !typing => app.mark_all(),
                 _ => return false,
             },
             _ => return false,
@@ -125,7 +129,7 @@ fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bo
         Key::PageUp => app.step(-PAGE),
         Key::Home => app.open_at(0),
         Key::End => app.open_at(usize::MAX),
-        Key::Delete | Key::Backspace => app.with_current(App::delete),
+        Key::Delete | Key::Backspace => app.with_chosen(App::delete),
         Key::Escape if !repeat => return app.go_back(),
         Key::Character(letter) => return letter_down(app, &letter.to_lowercase(), repeat),
         _ => return false,
@@ -137,11 +141,11 @@ fn letter_down(app: &App, letter: &str, repeat: bool) -> bool {
     match letter {
         "j" => app.step(1),
         "k" => app.step(-1),
-        "e" => app.with_current(App::archive),
+        "e" => app.with_chosen(App::archive),
         // Held down, the others would go back and forth.
         _ if repeat => return false,
-        "u" => app.with_current(App::toggle_seen),
-        "s" => app.with_current(App::toggle_star),
+        "u" => app.with_chosen(App::toggle_seen),
+        "s" => app.with_chosen(App::toggle_star),
         "b" => app.with_current(App::block),
         "z" => app.undo_last(),
         "c" => app.write(),

@@ -108,7 +108,14 @@ mod tests {
     fn the_first_account_stays_where_it_was_and_others_have_their_folder() {
         let data = std::env::temp_dir().join(format!("mail-comptes-{}", std::process::id()));
         let none = PathBuf::new;
-        let tools = Tools { neverest: none(), himalaya: none(), ortie: none(), microsoft: none(), vault: Vec::new() };
+        let tools = Tools {
+            neverest: none(),
+            himalaya: none(),
+            ortie: none(),
+            carillon: none(),
+            microsoft: none(),
+            vault: Vec::new(),
+        };
         let homes = Homes { data: data.clone(), tools };
         let account = |address: &str| format!(r#"{{"address":"{address}","access":"outlook"}}"#);
         let add = |address: &str| {

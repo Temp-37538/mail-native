@@ -87,7 +87,8 @@ impl Requests {
             number += 1;
             id = format!("envoi-{number}");
         }
-        let Draft { to, subject, body, answers } = draft;
+        // An agent writes to those it names there alone.
+        let Draft { to, subject, body, answers, .. } = draft;
         let answers = answers.map(|mail| mail.local);
         self.all.push(One { id: id.clone(), to, subject, body, answers, date: now.as_second(), state: State::Attente });
         let mut extra = self.all.iter().filter(|one| one.state != State::Attente).count().saturating_sub(KEPT);
@@ -110,6 +111,7 @@ impl Requests {
                 subject: one.subject.clone(),
                 body: one.body.clone(),
                 answers: one.answers.as_ref().map(id),
+                ..Draft::default()
             },
             date: one.date,
         });

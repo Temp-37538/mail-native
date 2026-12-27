@@ -323,6 +323,10 @@ pub fn empty(symbol: Icon, title: &str, hint: &str) -> View {
         .child(muted(hint, 13.).line_height(20.).text_wrap(true).text_align(TextAlign::Center))
 }
 
+/// The width and the height of the window, for what follows them.
+#[derive(Clone)]
+pub struct WindowSize(pub Signal<(f32, f32)>);
+
 /// A dialog that shows while `shown` holds. `closed` hears the person leave it.
 pub fn dialog(
     label: &str,

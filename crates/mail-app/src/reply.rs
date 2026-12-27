@@ -25,7 +25,7 @@ pub fn reply(message: &Message) -> Draft {
         to: message.from.address.clone(),
         subject: prefixed("Re:", &message.subject),
         body: format!("\n\nLe {}, {} a écrit :\n{quoted}", clock::long(message.date), message.from.name),
-        answers: None,
+        ..Draft::default()
     }
 }
 
@@ -48,7 +48,7 @@ pub fn forward(message: &Message) -> Draft {
             from.address,
             clock::long(*date),
         ),
-        answers: None,
+        ..Draft::default()
     }
 }
 
@@ -63,6 +63,8 @@ mod tests {
             folder: Role::Inbox,
             from: Person { name: "Léa".into(), address: "lea@atelier.example".into() },
             to: "moi@boite.example".into(),
+            cc: String::new(),
+            bcc: String::new(),
             subject: subject.into(),
             date: 0,
             body: "Bonjour,\n\nÀ demain.".into(),
