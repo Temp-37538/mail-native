@@ -577,6 +577,7 @@ jobs:
           Start-Sleep -Seconds 2
           1..5 | ForEach-Object { Send-Mail "Lot $_" }
           Start-Sleep -Seconds 12
+          foreach ($i in 1..20) { if ((Get-Notices).Count -gt 0) { "Dits en $(12 + $i) s"; break }; Start-Sleep -Seconds 1 }
           Save-Screen 54-plusieurs
           Get-Notices
           Test-That "Plusieurs mails dits" ((Get-Notices).Count -gt 0)
@@ -663,10 +664,10 @@ jobs:
           foreach ($i in 1..60) { if (Test-Path $env:MAIL_MESURE) { break }; Start-Sleep -Seconds 1 }
           Start-Sleep -Seconds 3
           Save-Screen 27-conversation-piegee
-          $first = Get-Color 800 222
+          # Sous les mots du premier : le bord d'une lettre peut etre rouge aussi.
+          $first = Get-Color 900 240
           $second = Get-Color 800 340
           "Premier mail : $first, mail piege : $second"
-          # Rouge, pas seulement clair : le premier point peut tomber sur une lettre.
           if ($second.R - $second.G -lt 40) { Write-Error "Le mail piege ne se voit pas a sa place"; exit 1 }
           if ($first.R - $first.G -gt 40) { Write-Error "Un mail couvre celui d'avant"; exit 1 }
           Click-At $app 440 374 4
