@@ -145,12 +145,14 @@ impl PartialEq for Opened {
 const RULE: &str = "hr { border: 0; border-top: 1px solid #8884 }";
 
 impl Opened {
-    /// To begin with `from`, when it is among them.
-    pub fn new(read: Read, from: Option<&MailId>, is_own: impl Fn(&str) -> bool) -> Self {
+    /// To begin with `from`, when it is among them. `address` is that of their
+    /// mailbox.
+    pub fn new(read: Read, from: Option<&MailId>, address: &str) -> Self {
         let Read { messages, leaves, earlier, first } = read;
         let from = from.and_then(|from| messages.iter().position(|message| message.id == *from));
-        let own = messages.iter().map(|message| is_own(&message.from.address)).collect();
-        let has_others = messages.last().is_some_and(|latest| reply::has_others(latest, &is_own));
+        let own =
+            messages.iter().map(|message| reply::is_sent(message.folder, &message.from.address, address)).collect();
+        let has_others = messages.last().is_some_and(|latest| reply::has_others(latest, address));
         let messages = messages.into_iter().map(Rc::new).collect();
         Self { messages, leaves, earlier, first: from.unwrap_or(first), own, has_others }
     }
@@ -319,20 +321,37 @@ pub mod tests {
 
     pub fn opened(messages: Vec<Message>) -> Opened {
         let leaves = messages.iter().enumerate().map(|(at, message)| leaf(at, message, at == 0, false)).collect();
-        Opened::new(Read { first: messages.len() - 1, messages, leaves, earlier: 0 }, None, |address| address == "x")
+        Opened::new(Read { first: messages.len() - 1, messages, leaves, earlier: 0 }, None, "moi@boite.example")
+    }
+
+    /// From one address of the person to another, both in the app.
+    #[test]
+    fn only_what_left_this_mailbox_is_from_oneself() {
+        let mail = |folder, from: &str| {
+            let from = Person { name: "Sam".into(), address: from.into() };
+            Message { folder, from, ..message(0, None) }
+        };
+        let mails = vec![
+            mail(Role::Inbox, "sam@autre.example"),
+            mail(Role::Archive, "Moi@boite.example"),
+            mail(Role::Sent, "alias@boite.example"),
+        ];
+        let opened = opened(mails);
+        assert_eq!([0, 1, 2].map(|at| opened.people(at).0), ["Sam", "Moi", "Moi"]);
     }
 
     #[test]
     fn the_page_ends_with_a_reply_to_the_latest() {
-        let end = |to: &str| {
-            let latest = Message { to: to.into(), ..message(1, Some("<p>b</p>")) };
+        let end = |to: &[&str]| {
+            let went_to = to.iter().map(|one| one.to_string()).collect();
+            let latest = Message { went_to, ..message(1, Some("<p>b</p>")) };
             let html = opened(vec![message(0, None), latest]).html(false, &|_| String::new());
             html[html.rfind("</article>").unwrap()..].to_owned()
         };
-        let alone = end("x");
+        let alone = end(&["moi@boite.example"]);
         assert!(alone.contains("href=\"repondre/1\"") && alone.contains("href=\"transferer/1\""), "{alone}");
         assert!(!alone.contains("tous/"), "{alone}");
-        assert!(end("x, max@atelier.example").contains("href=\"tous/1\""));
+        assert!(end(&["moi@boite.example", "max@atelier.example"]).contains("href=\"tous/1\""));
     }
 
     #[test]

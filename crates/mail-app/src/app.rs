@@ -778,8 +778,9 @@ impl App {
         self.lines.iter().find(|line| line.number == number)
     }
 
-    pub fn is_own(&self, address: &str) -> bool {
-        self.lines.iter().any(|line| line.owner.address.eq_ignore_ascii_case(address))
+    /// The address of the mailbox that has this mail.
+    pub fn address_of(&self, mail: &MailId) -> &str {
+        self.line(mail.account).map_or("", |line| &line.owner.address)
     }
 
     /// Whether the account of a mail has to be told.
@@ -1196,7 +1197,10 @@ impl App {
             return;
         }
         let more = thread.all.len().saturating_sub(opened.count());
-        let is_answered = thread.all.last().is_some_and(|mail| self.is_own(&mail.from.address));
+        let is_answered = thread
+            .all
+            .last()
+            .is_some_and(|mail| reply::is_sent(mail.folder, &mail.from.address, self.address_of(&mail.id)));
         // One the person just sent takes its place. Another would push away
         // what is being read: it is told.
         if more > 0 && is_answered {
@@ -1229,13 +1233,14 @@ impl App {
             place @ Place::Folder(folder) if place.has_threads() => Some(folder),
             _ => None,
         };
+        let own = self.address_of(&id).to_owned();
         self.ask(
             move |accounts| conversation::read(accounts, &id, folder, most),
             move |app, read| {
                 if app.reading.get() != turn {
                     return;
                 }
-                let opened = Opened::new(read, from.as_ref(), |address| app.is_own(address));
+                let opened = Opened::new(read, from.as_ref(), &own);
                 app.runtime.batch(|| {
                     app.fresh.set(0);
                     app.opened.set(Some(Rc::new(opened)));
@@ -1850,23 +1855,23 @@ impl App {
 
     /// Answers a mail, or goes on with it when it is a draft.
     pub fn reply(&self, mail: &Arc<Summary>) {
-        self.answer(&self.latest(mail), ANSWER, |app, message| reply::reply(message, |address| app.is_own(address)));
+        self.answer(&self.latest(mail), ANSWER, |app, message| reply::reply(message, app.address_of(&message.id)));
     }
 
     /// Answers one mail of a conversation, not its latest.
     pub fn answer_to(&self, message: &Message) {
-        self.answer(&message.id, ANSWER, |app, message| reply::reply(message, |address| app.is_own(address)));
+        self.answer(&message.id, ANSWER, |app, message| reply::reply(message, app.address_of(&message.id)));
     }
 
     /// Answers everyone the mail went to. With no one else, it is a reply.
     pub fn reply_all(&self, mail: &Arc<Summary>) {
         self.answer(&self.latest(mail), ANSWER_ALL, |app, message| {
-            reply::reply_all(message, |address| app.is_own(address))
+            reply::reply_all(message, app.address_of(&message.id))
         });
     }
 
     pub fn answer_all_to(&self, message: &Message) {
-        self.answer(&message.id, ANSWER_ALL, |app, message| reply::reply_all(message, |address| app.is_own(address)));
+        self.answer(&message.id, ANSWER_ALL, |app, message| reply::reply_all(message, app.address_of(&message.id)));
     }
 
     pub fn forward_on(&self, message: &Message) {

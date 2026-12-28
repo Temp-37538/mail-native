@@ -558,6 +558,15 @@ const second = `<div dir="ltr">Oui, demain à 18 h si tu veux.
 <blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">Je la prends. Je peux passer demain ?</blockquote></div>`;
 const third = `<html><body style="background:#fff;color:#000;font-family:Calibri,sans-serif"><p>N'oublie pas une couverture pour la protéger, il va pleuvoir.</p>
 <p>Je te joins la notice.</p><hr><div id="divRplyFwdMsg"><b>De :</b> Claire Dumont<br><b>Objet :</b> Étagère en chêne</div><div>Oui, demain à 18 h si tu veux.</div></body></html>`;
+// Une réponse comme l'appli l'écrit : du gras et une liste.
+const ours = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head><body><div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">
+<div>Je <b>la prends</b>. Demain, je peux passer :</div>
+<ul>
+<li>à 18 h</li>
+<li>à 19 h</li>
+</ul>
+</div></body></html>`;
 // Un échange piégé : la réponse essaie de sortir de sa place, de cacher les
 // autres mails et de les recouvrir.
 const escape = `<style>article, .mail, header, p { display: none !important } body { background: red }</style><div>Ma réponse.</div>
@@ -567,7 +576,7 @@ if (process.env.ECHANGES) {
   fill("e1", ...CLAIRE, "Étagère en chêne", 400, ["INBOX"], ["\\Seen"],
     `Content-Type: multipart/related; boundary=dedans\r\n\r\n--dedans\r\n${part("text/html", first)}\r\n` +
     `--dedans\r\n${file("image/png", "etagere.png", "Content-ID: <etagere>\r\nContent-Disposition: inline", photo)}\r\n--dedans--\r\n`);
-  fill("e2", "Moi", ME, "Re: Étagère en chêne", 380, [SENT], ["\\Seen"], answers("e1", text("Je la prends. Je peux passer demain ?")), CLAIRE[1]);
+  fill("e2", "Moi", ME, "Re: Étagère en chêne", 380, [SENT], ["\\Seen"], answers("e1", part("text/html", ours)), CLAIRE[1]);
   fill("e3", ...CLAIRE, "Re: Étagère en chêne", 200, ["INBOX"], ["\\Seen"], answers("e2", part("text/html", second)));
   fill("e4", ...CLAIRE, "Re: Étagère en chêne", 30, ["INBOX"], [],
     answers("e3", `Content-Type: multipart/mixed; boundary=coupe\r\n\r\n--coupe\r\n${part("text/html", third)}\r\n--coupe\r\n` +
