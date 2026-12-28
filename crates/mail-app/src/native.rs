@@ -1,6 +1,26 @@
 //! What zgx does not give of the window, asked of Windows itself. On the
 //! interface's thread, which owns the window.
 
+#[cfg(windows)]
+mod opening;
+#[cfg(windows)]
+pub use opening::Opening;
+
+/// Elsewhere than on Windows, a maximized window comes as it should.
+#[cfg(not(windows))]
+pub struct Opening;
+
+#[cfg(not(windows))]
+impl Opening {
+    pub fn in_place(_: bool) -> Self {
+        Self
+    }
+
+    pub fn show(&self) {}
+
+    pub fn done(&self) {}
+}
+
 /// The window's own edge, as those inside it (`ui::EDGE`). Windows 11 only:
 /// Windows 10 refuses, and keeps its edge.
 #[cfg(windows)]
