@@ -61,6 +61,7 @@
 
 - 27 décembre 2026 : Windows annonce les nouveaux mails quand la fenêtre n'est pas devant. Essayé et validé par le propriétaire (exe 0.1.151, puis l'adresse qui reçoit retirée à sa demande). Voir `crates/mail-app/README.md`, « Les réglages ».
 - 27 décembre 2026 : un bouton de la notification copie le code de connexion reçu par mail. À essayer par le propriétaire.
+- 28 décembre 2026 : la notification montre autant de texte que celle de Spark (tout le début gardé du mail, Windows coupe). À confirmer par le propriétaire.
 
 ## Vitesse
 

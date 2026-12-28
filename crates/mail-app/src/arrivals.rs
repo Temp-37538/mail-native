@@ -15,7 +15,8 @@ const MOST: usize = 3;
 const NAMED: usize = 4;
 const LONGEST_NAME: usize = 60;
 const LONGEST_SUBJECT: usize = 90;
-const LONGEST_PREVIEW: usize = 100;
+/// All that is kept of it: Windows cuts what does not fit.
+const LONGEST_PREVIEW: usize = 160;
 /// The tag of the one that tells several mails.
 const TOGETHER: &str = "reception";
 /// Windows cuts a longer tag.
