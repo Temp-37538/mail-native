@@ -47,6 +47,10 @@
 
 - 27 décembre 2026 : Windows annonce les nouveaux mails quand la fenêtre n'est pas devant. Essayé et validé par le propriétaire (exe 0.1.151, puis l'adresse qui reçoit retirée à sa demande). Voir `crates/mail-app/README.md`, « Les réglages ».
 
+## Ouverture
+
+- 28 décembre 2026 : fermée agrandie, la fenêtre ne semble plus s'écraser au lancement, comme dans `iptv-native`. À essayer par le propriétaire. Voir `crates/mail-app/README.md`, « À savoir ».
+
 ## Vitesse
 
 - 26 décembre 2026 : mesuré avec 50 000 mails sur un faux Gmail. Ce qui coûtait : toute la boîte relue après chaque réception (0,9 s, contre 4 ms), Neverest qui recharge toute la boîte chaque minute (12 s), un vieux mail marqué « lu » ou « suivi » qui n'arrive dans Gmail qu'après 15 s, et la mémoire. Une PR par sujet, « 10WH (10x Win Hunt) ». Essayé et validé par le propriétaire (exe 0.1.131).
