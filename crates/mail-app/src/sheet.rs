@@ -7,7 +7,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 use zgx::{
@@ -29,9 +29,6 @@ pub const FONTS: [(u16, &[u8]); 3] = [
     (500, include_bytes!("../assets/fonts/Geist-Medium.ttf")),
     (600, include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
 ];
-/// Where a page finds them: apart, so that nothing a mail brings is taken for
-/// a font.
-const LETTERS: &str = "courrier://lettres";
 /// The font the app gives to the mails it lays out, for those who receive them.
 /// Read here, they have that of the app, like the others.
 const SENT_IN: &str = "font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5";
@@ -58,13 +55,33 @@ fn parts(original: bool, remote: bool) -> String {
     )
 }
 
-fn faces() -> String {
-    let face = |(weight, _): (u16, _)| {
-        // The heaviest is for all that is bold.
-        let weights = if weight == 600 { "600 900".to_owned() } else { weight.to_string() };
-        format!("@font-face {{ font-family: Geist; font-weight: {weights}; src: url({LETTERS}/{weight}) }}")
-    };
-    FONTS.map(face).concat()
+/// The letters of the app, for a page: written in it, as WebView2 lets a page
+/// that is locked, so from nowhere, ask for no font, not even here.
+fn faces() -> &'static str {
+    static FACES: LazyLock<String> = LazyLock::new(|| {
+        let face = |(weight, font): (u16, &[u8])| {
+            // The heaviest is for all that is bold.
+            let weights = if weight == 600 { "600 900".to_owned() } else { weight.to_string() };
+            let font = base64(font);
+            format!(
+                "@font-face {{ font-family: Geist; font-weight: {weights}; src: url(data:font/ttf;base64,{font}) }}"
+            )
+        };
+        FONTS.map(face).concat()
+    });
+    &FACES
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let all = three.iter().fold(0_usize, |all, byte| all << 8 | *byte as usize) << (8 * (3 - three.len()));
+        for at in 0..4 {
+            out.push(if at <= three.len() { LETTERS[all >> (18 - 6 * at) & 63] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// The page of a mail without the font the app wrote it in.
@@ -99,12 +116,12 @@ fn head(original: bool, remote: bool) -> String {
 const BACK_IN: Duration = Duration::from_millis(100);
 
 /// What the page may do: no program, no form, no window, no other document,
-/// and no request but for the letters of the app and its images, from the
-/// internet only when `remote`.
+/// and no request but for its images, from the internet only when `remote`.
+/// Its fonts are written in it: those of the app, `page.rs` takes out the others.
 fn lock(remote: bool) -> String {
     let (images, more) = if remote { (" https:", "; upgrade-insecure-requests") } else { ("", "") };
     format!(
-        "sandbox; default-src 'none'; img-src {SCHEME}: data:{images}; font-src {LETTERS}; \
+        "sandbox; default-src 'none'; img-src {SCHEME}: data:{images}; font-src data:; \
          style-src 'unsafe-inline'; \
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'{more}"
     )
@@ -197,9 +214,6 @@ impl Served {
 
     fn answer(&self, request: &SchemeRequest) -> Option<SchemeResponse> {
         let content = self.content.as_ref().filter(|_| request.method == "GET")?;
-        if let Some(weight) = request.url.strip_prefix(LETTERS) {
-            return letters(weight.strip_prefix('/')?);
-        }
         let path = without_place(&request.url).strip_prefix(&self.address())?;
         let (kind, body) = match path.strip_prefix("image/") {
             Some(at) => {
@@ -236,19 +250,6 @@ impl Served {
         }
         (known("https://") || known("http://")).then(|| Target::Site(url.to_owned()))
     }
-}
-
-/// The letters of a weight. A locked page is from nowhere: anyone may read them.
-fn letters(weight: &str) -> Option<SchemeResponse> {
-    let (_, font) = FONTS.into_iter().find(|(one, _)| one.to_string() == weight)?;
-    let headers = [
-        ("Content-Type", "font/ttf"),
-        ("Access-Control-Allow-Origin", "*"),
-        ("X-Content-Type-Options", "nosniff"),
-        ("Cache-Control", "max-age=31536000, immutable"),
-    ];
-    let headers = headers.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
-    Some(SchemeResponse { status: 200, headers, body: font.to_vec() })
 }
 
 /// An address without the place in its page.
@@ -592,20 +593,17 @@ mod tests {
     }
 
     #[test]
-    fn a_page_has_the_letters_of_the_app_and_no_others() {
-        let served = served(false);
-        let page = served.answer(&get("courrier://m3/")).unwrap();
-        assert!(rule(&page).contains("; font-src courrier://lettres; "));
+    fn a_page_has_the_letters_of_the_app() {
+        let page = served(false).answer(&get("courrier://m3/")).unwrap();
+        assert!(rule(&page).contains("; font-src data:; "));
         let html = String::from_utf8(page.body).unwrap();
-        for (weight, font) in FONTS {
-            let url = format!("courrier://lettres/{weight}");
-            assert!(html.contains(&format!("url({url})")));
-            assert_eq!(served.answer(&get(&url)).unwrap().body, font);
+        for (_, font) in FONTS {
+            assert!(html.contains(&base64(font)));
         }
-        for url in ["courrier://lettres", "courrier://lettres/", "courrier://lettres/700", "courrier://lettres/image/0"]
-        {
-            assert_eq!(served.answer(&get(url)), None, "{url}");
-        }
+        assert_eq!(
+            ["", "f", "fo", "foo", "foob"].map(|text| base64(text.as_bytes())),
+            ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg=="]
+        );
     }
 
     #[test]

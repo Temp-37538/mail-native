@@ -59,7 +59,7 @@ pub fn harmless(html: &str, lying: &mut Vec<String>, image: &mut dyn FnMut(&str)
                 let mut sheet = sheet.borrow_mut();
                 sheet.push_str(chunk.as_str());
                 if chunk.last_in_text_node() {
-                    let made = undecided(styles(&sheet, &remote, &mut **image.borrow_mut()));
+                    let made = without_fonts(undecided(styles(&sheet, &remote, &mut **image.borrow_mut())));
                     chunk.replace(&made, ContentType::Html);
                     sheet.clear();
                 } else {
@@ -360,6 +360,23 @@ fn styles(css: &str, remote: &Cell<bool>, image: &mut dyn FnMut(&str) -> Option<
     out
 }
 
+/// A mail brings no font: those of the internet are never asked for, and one
+/// written in the mail would be read by the browser for nothing.
+fn without_fonts(css: String) -> String {
+    const FACE: &str = "@font-face";
+    let lower = css.to_ascii_lowercase();
+    let mut out = String::with_capacity(css.len());
+    let mut from = 0;
+    for (at, _) in lower.match_indices(FACE) {
+        out.push_str(&css[from..at]);
+        // Known to no browser: it is passed over with all it holds.
+        out.push_str("@x-none");
+        from = at + FACE.len();
+    }
+    out.push_str(&css[from..]);
+    out
+}
+
 /// A page is light or dark as the app says (`dark.rs`), not as Windows is.
 fn undecided(css: String) -> String {
     const ASKS: &str = "prefers-color-scheme";
@@ -466,6 +483,13 @@ mod tests {
         assert!(made("<style>td { background: url( 'https://x.example/a.png' ) }</style>").remote);
         assert!(made("<p style='background:url(&quot;https://x.example/a.png&quot;)'>").remote);
         assert!(!made("<a href='https://x.example'>x</a>").remote);
+    }
+
+    #[test]
+    fn a_mail_brings_no_font() {
+        let page =
+            made("<style>@Font-Face { font-family: a; src: url(data:font/ttf;base64,AA) } b { color: red }</style>");
+        assert!(!page.html.to_lowercase().contains("font-face") && page.html.contains("b { color: red }"));
     }
 
     #[test]
