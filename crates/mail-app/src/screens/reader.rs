@@ -128,21 +128,12 @@ fn open(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
         true => row().child(
             primary(Some(Icon::Pencil), "Modifier").on_click(with!([app] move || app.with_current(App::edit_draft))),
         ),
-        false => row()
-            .gap(8.)
-            .child(quiet(Some(Icon::Reply), "Répondre").on_click(with!([app] move || app.with_current(App::reply))))
-            .when(app.has_others(message), |view| {
-                let reply = with!([app] move || app.with_current(App::reply_all));
-                view.child(quiet(Some(Icon::ReplyAll), "Répondre à tous").on_click(reply))
-            })
-            .child(
-                quiet(Some(Icon::Forward), "Transférer").on_click(with!([app] move || app.with_current(App::forward))),
-            ),
+        false => answers(app, opened),
     };
     let head = |view: View| view.child(heading(&message.subject)).child(people(app, message));
     if let (Some(page), Some(content)) = (&message.page, opened.content()) {
         app.sheet.show(content, page.remote && app.preferences.always_images.get_untracked());
-        let bar = toolbar(app, is_draft, app.has_others(message));
+        let bar = toolbar(app, is_draft, opened.has_others);
         let top = head(column().w_full().px(SIDE).pt(22.).items_stretch())
             .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mb(14.)));
         let top = column().w_full().shrink_0().items_start().child(readable(app, top));
@@ -170,9 +161,8 @@ fn open(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
     let content = head(column().w_full().px(SIDE).pt(22.).pb(56.).items_stretch())
         .child(content::draft(&message.body, &message.bold))
         .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mt(28.)))
-        .child(div().h(1.).mt(32.).mb(10.).bg(BORDER))
-        // The first words, not their button, are under the text.
-        .child(actions.ml(if is_draft { 0. } else { -14. }));
+        .child(div().h(1.).mt(32.).mb(22.).bg(BORDER))
+        .child(actions);
     let body = scroll(cx.state(0.))
         .scrollbar_style(edge_bar())
         .w_full()
@@ -184,8 +174,24 @@ fn open(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
         .flex_basis(0.)
         .min_h(0.)
         .items_stretch()
-        .child(toolbar(app, is_draft, app.has_others(message)))
+        .child(toolbar(app, is_draft, opened.has_others))
         .child(body)
+}
+
+/// Under what is read, to go on from it: an answer to the latest mail.
+fn answers(app: &App, opened: &Opened) -> View {
+    let on = |button: View, act: fn(&App, &Message)| {
+        let latest = opened.latest();
+        button.on_click(with!([app, latest] move || act(&app, &latest)))
+    };
+    row()
+        .gap(8.)
+        .flex_wrap()
+        .child(on(primary(Some(Icon::Reply), "Répondre"), App::answer_to))
+        .when(opened.has_others, |view| {
+            view.child(on(quiet(Some(Icon::ReplyAll), "Répondre à tous"), App::answer_all_to))
+        })
+        .child(on(quiet(Some(Icon::Forward), "Transférer"), App::forward_on))
 }
 
 fn heading(words: &str) -> View {
@@ -231,7 +237,7 @@ fn exchange(app: &App, opened: &Rc<Opened>) -> View {
         .flex_basis(0.)
         .min_h(0.)
         .items_stretch()
-        .child(toolbar(app, false, app.has_others(latest)))
+        .child(toolbar(app, false, opened.has_others))
         .child(top)
         .child(body.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
 }
@@ -322,7 +328,9 @@ fn mails(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
         .pb(56.)
         .items_start()
         .when_some(earlier, |view, earlier| view.child(earlier))
-        .children((0..opened.messages.len()).map(one).collect::<Vec<_>>());
+        .children((0..opened.messages.len()).map(one).collect::<Vec<_>>())
+        .child(div().w_full().h(1.).mb(22.).bg(BORDER))
+        .child(answers(app, opened));
     scroll(cx.state(0.))
         .scrollbar_style(edge_bar())
         .w_full()

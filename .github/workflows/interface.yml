@@ -671,6 +671,10 @@ jobs:
           if ($first.R - $first.G -gt 40) { Write-Error "Un mail couvre celui d'avant"; exit 1 }
           Click-At $app 440 374 4
           Save-Screen 28-conversation
+          # Le bouton au bas de la page ouvre la réponse.
+          Click-At $app 440 290 3
+          Click-At $app 720 432 3
+          Save-Screen 29-repondre
           Close-App $app
       # Un mail piege, pose tel quel sur la page : le verrou seul doit le tenir.
       - run: paquet/verrou.exe

@@ -1,7 +1,7 @@
 //! What a new mail starts from when it answers or forwards another.
 use crate::clock;
 use mail_data::{
-    Draft, Message,
+    Draft, Message, Role,
     text::{address_of, is_address, people},
 };
 use std::collections::HashSet;
@@ -23,15 +23,34 @@ fn prefixed(prefix: &str, subject: &str) -> String {
     if known { subject.to_owned() } else { format!("{prefix} {subject}") }
 }
 
-/// `is_own` tells the person's own addresses: the answer to a mail they sent
-/// goes on with those it went to.
-pub fn reply(message: &Message, is_own: impl Fn(&str) -> bool) -> Draft {
+/// Whether the mail was sent from the mailbox it is in, whose address is `own`.
+/// One from another address of the person is a mail received like any other:
+/// they may write from one to the other, or have both in a same mail.
+pub fn is_sent(folder: Role, from: &str, own: &str) -> bool {
+    folder == Role::Sent || from.eq_ignore_ascii_case(own)
+}
+
+/// The valid ones, each once, without those `known`.
+fn others(addresses: &[String], known: &mut HashSet<String>) -> Vec<String> {
+    let wanted = |address: &&String| is_address(address) && known.insert(address.to_lowercase());
+    addresses.iter().filter(wanted).cloned().collect()
+}
+
+/// The answer to a mail sent goes on with those it went to. `own` is the
+/// address of the mailbox the mail is in.
+pub fn reply(message: &Message, own: &str) -> Draft {
     let quoted: String = shortened(&message.body).lines().map(|line| format!("> {line}\n")).collect();
+    let mut went_to = Vec::new();
+    if is_sent(message.folder, &message.from.address, own) {
+        went_to = others(&message.went_to, &mut HashSet::from([own.to_lowercase()]));
+        if went_to.is_empty() {
+            // To oneself alone.
+            went_to = others(&message.went_to, &mut HashSet::new());
+        }
+    }
     // Where the sender asks for it: the person is told, see `Draft::instead_of`.
-    let went_to = || message.went_to.iter().filter(|address| is_address(address)).cloned().collect::<Vec<_>>();
-    let others = if is_own(&message.from.address) { went_to() } else { Vec::new() };
-    let elsewhere = others.is_empty() && !message.reply_to.is_empty();
-    let to = if elsewhere { message.reply_to.clone() } else { others };
+    let elsewhere = went_to.is_empty() && !message.reply_to.is_empty();
+    let to = if elsewhere { message.reply_to.clone() } else { went_to };
     Draft {
         to: if to.is_empty() { message.from.address.clone() } else { to.join(", ") },
         instead_of: elsewhere.then(|| message.from.address.clone()),
@@ -41,24 +60,19 @@ pub fn reply(message: &Message, is_own: impl Fn(&str) -> bool) -> Draft {
     }
 }
 
-/// The same, to everyone the mail went to but the person.
-pub fn reply_all(message: &Message, is_own: impl Fn(&str) -> bool) -> Draft {
-    let draft = reply(message, &is_own);
+/// The same, to everyone the mail went to but this mailbox.
+pub fn reply_all(message: &Message, own: &str) -> Draft {
+    let draft = reply(message, own);
     let mut known: HashSet<String> = people(&draft.to).filter_map(address_of).collect();
     // Who asks for the answers elsewhere does not get them twice.
-    known.insert(message.from.address.to_lowercase());
-    let mut others = |addresses: &[String]| {
-        let wanted =
-            |address: &&String| is_address(address) && !is_own(address) && known.insert(address.to_lowercase());
-        addresses.iter().filter(wanted).cloned().collect::<Vec<_>>()
-    };
-    let [to, cc] = [&message.went_to, &message.copied_to].map(|all| others(all));
+    known.extend([message.from.address.to_lowercase(), own.to_lowercase()]);
+    let [to, cc] = [&message.went_to, &message.copied_to].map(|all| others(all, &mut known));
     let to = [vec![draft.to.clone()], to].concat().join(", ");
     Draft { to, cc: cc.join(", "), ..draft }
 }
 
-pub fn has_others(message: &Message, is_own: impl Fn(&str) -> bool) -> bool {
-    let (one, all) = (reply(message, &is_own), reply_all(message, &is_own));
+pub fn has_others(message: &Message, own: &str) -> bool {
+    let (one, all) = (reply(message, own), reply_all(message, own));
     (one.to, one.cc) != (all.to, all.cc)
 }
 
@@ -89,10 +103,12 @@ pub fn forward(message: &Message) -> Draft {
 mod tests {
     use super::*;
 
+    const OWN: &str = "moi@boite.example";
+
     fn reply(message: &Message) -> Draft {
-        super::reply(message, |address| address == "moi@boite.example")
+        super::reply(message, OWN)
     }
-    use mail_data::{MailId, Person, Role};
+    use mail_data::{MailId, Person};
 
     fn message(subject: &str) -> Message {
         Message {
@@ -160,9 +176,28 @@ mod tests {
         assert_eq!(reply(&sent(&["moi@boite.example"])).to, "moi@boite.example");
     }
 
+    /// The person has the three addresses, and is in the mailbox of `OWN`.
+    #[test]
+    fn a_mail_between_ones_own_addresses_is_answered_like_any_other() {
+        let mail = |folder, from: &str, to: &[&str]| Message {
+            folder,
+            from: Person { name: "Moi".into(), address: from.into() },
+            went_to: to.iter().map(|one| one.to_string()).collect(),
+            ..message("Plans")
+        };
+        let (second, third) = ("perso@courrier.example", "contact@mon-atelier.example");
+        let received = mail(Role::Inbox, second, &["Moi@boite.example", third]);
+        assert_eq!(reply(&received).to, second);
+        assert_eq!(reply_all(&received, OWN).to, format!("{second}, {third}"));
+        assert!(has_others(&received, OWN));
+        assert!(!has_others(&mail(Role::Inbox, second, &[OWN]), OWN));
+        // Sent from here, to oneself too, or under another name of the mailbox.
+        assert_eq!(reply(&mail(Role::Archive, OWN, &[OWN, third])).to, third);
+        assert_eq!(reply(&mail(Role::Sent, "alias@boite.example", &[third])).to, third);
+    }
+
     #[test]
     fn everyone_is_answered_once_and_never_oneself() {
-        let is_own = |address: &str| address.eq_ignore_ascii_case("moi@boite.example");
         let all = |went: &[&str], copied: &[&str], reply_to: &[&str]| {
             let addresses = |all: &[&str]| all.iter().map(|one| one.to_string()).collect::<Vec<_>>();
             let message = Message {
@@ -171,8 +206,8 @@ mod tests {
                 reply_to: addresses(reply_to),
                 ..message("Plans")
             };
-            let draft = reply_all(&message, is_own);
-            (draft.to, draft.cc, has_others(&message, is_own))
+            let draft = reply_all(&message, OWN);
+            (draft.to, draft.cc, has_others(&message, OWN))
         };
         let lea = message("").from.address;
         assert_eq!(all(&["Moi@boite.example"], &[], &[]), (lea.clone(), String::new(), false));

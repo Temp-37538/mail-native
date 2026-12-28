@@ -4,6 +4,7 @@
 use crate::{tasks::Tasks, with};
 use mail_data::{Page, text};
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
@@ -22,6 +23,18 @@ use zgx::{
 
 /// Its own scheme: a page has no address on the internet nor on the disk.
 const SCHEME: &str = "courrier";
+/// The letters of the app, by their weight: a page has the same ones.
+pub const FONTS: [(u16, &[u8]); 3] = [
+    (400, include_bytes!("../assets/fonts/Geist-Regular.ttf")),
+    (500, include_bytes!("../assets/fonts/Geist-Medium.ttf")),
+    (600, include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
+];
+/// Where a page finds them: apart, so that nothing a mail brings is taken for
+/// a font.
+const LETTERS: &str = "courrier://lettres";
+/// The font the app gives to the mails it lays out, for those who receive them.
+/// Read here, they have that of the app, like the others.
+const SENT_IN: &str = "font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5";
 /// How long before the text is shown instead: no WebView2, or none that works.
 const PATIENCE: Duration = Duration::from_secs(8);
 
@@ -45,18 +58,32 @@ fn parts(original: bool, remote: bool) -> String {
     )
 }
 
+fn faces() -> String {
+    let face = |(weight, _): (u16, _)| {
+        // The heaviest is for all that is bold.
+        let weights = if weight == 600 { "600 900".to_owned() } else { weight.to_string() };
+        format!("@font-face {{ font-family: Geist; font-weight: {weights}; src: url({LETTERS}/{weight}) }}")
+    };
+    FONTS.map(face).concat()
+}
+
+/// The page of a mail without the font the app wrote it in.
+pub fn in_our_font(html: &str) -> Cow<'_, str> {
+    if html.contains(SENT_IN) { html.replace(SENT_IN, "").into() } else { html.into() }
+}
+
 /// Before the mail. Its own styles come after, and win.
 fn head(original: bool, remote: bool) -> String {
     let (scheme, back, text, thumb) = match original {
         true => ("light", "#fff", "#111", "#bbb"),
         false => ("dark", "#000", "#e8e8e8", "#2a2a2a"),
     };
-    let parts = parts(original, remote);
+    let (parts, faces) = (parts(original, remote), faces());
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mail</title>\
-         <meta name=\"color-scheme\" content=\"{scheme}\"><style>\
+         <meta name=\"color-scheme\" content=\"{scheme}\"><style>{faces}\
          html {{ background: {back}; color: {text} }}\
-         body {{ margin: 0; padding: 20px; font: 15px/1.6 \"Segoe UI\", sans-serif; overflow-wrap: break-word }}\
+         body {{ margin: 0; padding: 20px; font: 15px/1.67 Geist, \"Segoe UI\", sans-serif; overflow-wrap: break-word }}\
          {parts}\
          ::-webkit-scrollbar {{ width: 10px !important; height: 10px !important; background: {back} !important }}\
          ::-webkit-scrollbar-button {{ display: none !important }}\
@@ -72,11 +99,13 @@ fn head(original: bool, remote: bool) -> String {
 const BACK_IN: Duration = Duration::from_millis(100);
 
 /// What the page may do: no program, no form, no window, no other document,
-/// and no request but for its images, from the internet only when `remote`.
+/// and no request but for the letters of the app and its images, from the
+/// internet only when `remote`.
 fn lock(remote: bool) -> String {
     let (images, more) = if remote { (" https:", "; upgrade-insecure-requests") } else { ("", "") };
     format!(
-        "sandbox; default-src 'none'; img-src {SCHEME}: data:{images}; style-src 'unsafe-inline'; \
+        "sandbox; default-src 'none'; img-src {SCHEME}: data:{images}; font-src {LETTERS}; \
+         style-src 'unsafe-inline'; \
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'{more}"
     )
 }
@@ -118,9 +147,10 @@ impl Served {
                 return format!("{}{mails}</body></html>", head(false, self.remote));
             }
         };
-        let dark = if self.original { None } else { mail_store::dark(&page.html) };
+        let html = in_our_font(&page.html);
+        let dark = if self.original { None } else { mail_store::dark(&html) };
         let head = head(dark.is_none(), self.remote);
-        format!("{head}{}</body></html>", dark.as_ref().unwrap_or(&page.html))
+        format!("{head}{}</body></html>", dark.as_deref().unwrap_or(&html))
     }
 
     fn address(&self) -> String {
@@ -157,6 +187,8 @@ impl Served {
         match path.split_once('/') {
             None if path == "avant" => Some(Target::Earlier),
             Some(("repondre", at)) => at.parse().ok().map(Target::Answer),
+            Some(("tous", at)) => at.parse().ok().map(Target::AnswerAll),
+            Some(("transferer", at)) => at.parse().ok().map(Target::Forward),
             Some(("fichier", path)) => file(path, false),
             Some(("garder", path)) => file(path, true),
             _ => None,
@@ -165,6 +197,9 @@ impl Served {
 
     fn answer(&self, request: &SchemeRequest) -> Option<SchemeResponse> {
         let content = self.content.as_ref().filter(|_| request.method == "GET")?;
+        if let Some(weight) = request.url.strip_prefix(LETTERS) {
+            return letters(weight.strip_prefix('/')?);
+        }
         let path = without_place(&request.url).strip_prefix(&self.address())?;
         let (kind, body) = match path.strip_prefix("image/") {
             Some(at) => {
@@ -203,6 +238,19 @@ impl Served {
     }
 }
 
+/// The letters of a weight. A locked page is from nowhere: anyone may read them.
+fn letters(weight: &str) -> Option<SchemeResponse> {
+    let (_, font) = FONTS.into_iter().find(|(one, _)| one.to_string() == weight)?;
+    let headers = [
+        ("Content-Type", "font/ttf"),
+        ("Access-Control-Allow-Origin", "*"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Cache-Control", "max-age=31536000, immutable"),
+    ];
+    let headers = headers.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+    Some(SchemeResponse { status: 200, headers, body: font.to_vec() })
+}
+
 /// An address without the place in its page.
 fn without_place(url: &str) -> &str {
     url.split('#').next().unwrap_or_default()
@@ -223,9 +271,11 @@ pub enum Target {
     Lying(String),
     Mail(String),
     /// Of a conversation, by the place of its mails: the older ones, an answer
-    /// to one, a file of one.
+    /// to one or to all those it went to, a file of one.
     Earlier,
     Answer(usize),
+    AnswerAll(usize),
+    Forward(usize),
     File {
         mail: usize,
         file: usize,
@@ -542,6 +592,29 @@ mod tests {
     }
 
     #[test]
+    fn a_page_has_the_letters_of_the_app_and_no_others() {
+        let served = served(false);
+        let page = served.answer(&get("courrier://m3/")).unwrap();
+        assert!(rule(&page).contains("; font-src courrier://lettres; "));
+        let html = String::from_utf8(page.body).unwrap();
+        for (weight, font) in FONTS {
+            let url = format!("courrier://lettres/{weight}");
+            assert!(html.contains(&format!("url({url})")));
+            assert_eq!(served.answer(&get(&url)).unwrap().body, font);
+        }
+        for url in ["courrier://lettres", "courrier://lettres/", "courrier://lettres/700", "courrier://lettres/image/0"]
+        {
+            assert_eq!(served.answer(&get(url)), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_mail_of_the_app_is_read_in_its_font() {
+        let html = format!("<div style=\"{SENT_IN}\"><b>Oui</b></div><p style=\"font-family:Georgia\">x</p>");
+        assert_eq!(in_our_font(&html), "<div style=\"\"><b>Oui</b></div><p style=\"font-family:Georgia\">x</p>");
+    }
+
+    #[test]
     fn links_lead_where_they_should() {
         let served = served(false);
         assert_eq!(served.target("https://a.example/"), Some(Target::Site("https://a.example/".into())));
@@ -576,6 +649,8 @@ mod tests {
             ("lien/2/0", Target::Lying("https://p2.example/".into())),
             ("avant", Target::Earlier),
             ("repondre/1", Target::Answer(1)),
+            ("tous/2", Target::AnswerAll(2)),
+            ("transferer/2", Target::Forward(2)),
             ("fichier/1/0", Target::File { mail: 1, file: 0, save: false }),
             ("garder/2/4", Target::File { mail: 2, file: 4, save: true }),
         ] {

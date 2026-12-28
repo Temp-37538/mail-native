@@ -9,6 +9,7 @@ use crate::{
     clock,
     menu::{self, Item, entry, on_right_click},
     motion::watch_pointer,
+    reply,
     ui::*,
     with,
 };
@@ -191,9 +192,10 @@ struct Talk {
 }
 
 impl Talk {
-    fn new(line: &Summary, thread: &Thread, is_own: impl Fn(&str) -> bool) -> Self {
+    fn new(line: &Summary, thread: &Thread, own: &str) -> Self {
         let mut known = HashSet::new();
-        let others = thread.all.iter().rev().map(|mail| &mail.from).filter(|from| !is_own(&from.address));
+        let received = thread.all.iter().rev().filter(|mail| !reply::is_sent(mail.folder, &mail.from.address, own));
+        let others = received.map(|mail| &mail.from);
         let others: Vec<_> = others
             .filter(|from| known.insert(fold(&from.address)))
             .map(|from| if from.name.trim().is_empty() { &*from.address } else { &*from.name })
@@ -271,7 +273,7 @@ fn mails(app: &App) -> View {
                         if let Row::Mail { mail, talk, .. } = row
                             && let Some(thread) = threads.get(&mail.id)
                         {
-                            *talk = Some(Arc::new(Talk::new(mail, thread, |address| app.is_own(address))));
+                            *talk = Some(Arc::new(Talk::new(mail, thread, app.address_of(&mail.id))));
                         }
                     }
                 });
