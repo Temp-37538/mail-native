@@ -45,6 +45,7 @@
 - 27 décembre 2026 : joindre des fichiers à un mail, et garder ceux d'un mail transféré. À essayer par le propriétaire.
 - 27 décembre 2026 : « Répondre à tous », bouton et touche A. À essayer par le propriétaire.
 - 27 décembre 2026 : gras, listes et une signature par adresse. Essayé sur le faux Gmail et dans la fenêtre sous Linux. À essayer par le propriétaire. L'italique n'a pas été demandé.
+- 28 décembre 2026 : une signature réglée pendant l'écriture d'un mail n'y était pas ajoutée. Corrigé, à essayer par le propriétaire.
 
 ## Sécurité
 

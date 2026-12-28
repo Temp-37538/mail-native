@@ -78,6 +78,8 @@ pub struct Preferences {
     pub rights_changed: Signal<u32>,
     /// What the mails of each address end with.
     signatures: RefCell<Signatures>,
+    /// Counts their changes, for the mail being written.
+    pub signatures_changed: Signal<u32>,
     /// Whether Claude Code was taught to read the mails.
     pub skill: Signal<bool>,
     /// Has Windows show these, unless the window is in front.
@@ -100,6 +102,7 @@ impl Preferences {
         Rc::new(Self {
             data,
             signatures,
+            signatures_changed: r.signal(0),
             skill: r.signal(skill),
             rights: RefCell::new(rights),
             rights_changed: r.signal(0),
@@ -160,7 +163,10 @@ impl Preferences {
     }
 
     pub fn sign(&self, address: &str, signature: Signature) -> Result<(), String> {
-        self.signatures.borrow_mut().set(address, signature).map_err(|error| error.to_string())
+        // Changed here even when the file cannot be written.
+        let kept = self.signatures.borrow_mut().set(address, signature);
+        self.signatures_changed.update(|count| *count += 1);
+        kept.map_err(|error| error.to_string())
     }
 
     pub fn allow(&self, addresses: &[String], right: Right, on: bool) -> Result<(), String> {

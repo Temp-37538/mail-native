@@ -238,6 +238,8 @@ pub fn pane(app: &App, writing: &Rc<Writing>, cx: &mut Context) -> View {
     let pen = Pen::new(&writing.body, &writing.bold, cx);
     let sign = with!([app, pen, writing] move || {
         let from = writing.from.get();
+        // Set while the mail is open, in the settings above it.
+        app.preferences.signatures_changed.get();
         app.runtime.untracked(|| writing.sign_again(&pen, from, app.signature(from)));
     });
     cx.retain(app.runtime.effect(sign));

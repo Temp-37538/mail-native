@@ -172,6 +172,8 @@ pub fn html(text: &str, bold: &Bold) -> Option<String> {
     let mut depth = 0;
     let mut list: Option<Marker> = None;
     let mut at = 0;
+    let answered = answered(text);
+    let mut is_answered = false;
     for whole in text.split('\n') {
         let start = at;
         at += whole.len() + 1;
@@ -181,6 +183,10 @@ pub fn html(text: &str, bold: &Bold) -> Option<String> {
         let goes_on = now == depth && marker.zip(list).is_some_and(|((new, _), old)| new.is_like(old));
         if !goes_on && let Some(old) = list.take() {
             page += close(old);
+        }
+        if !is_answered && answered.is_some_and(|from| start >= from) {
+            page += "<div class=\"gmail_quote\">\n";
+            is_answered = true;
         }
         while depth < now {
             let _ = writeln!(page, "<blockquote style=\"{QUOTE}\">");
@@ -194,7 +200,8 @@ pub fn html(text: &str, bold: &Bold) -> Option<String> {
         let part = start + from..start + line.len();
         let words = written(&text[part.clone()], &bold.within(part));
         let Some((marker, _)) = marker else {
-            let _ = writeln!(page, "<div>{}</div>", if words.is_empty() { "<br>" } else { &words });
+            let class = if is_answered && depth == 0 { " class=\"gmail_attr\"" } else { "" };
+            let _ = writeln!(page, "<div{class}>{}</div>", if words.is_empty() { "<br>" } else { &words });
             continue;
         };
         if !goes_on {
@@ -213,8 +220,30 @@ pub fn html(text: &str, bold: &Bold) -> Option<String> {
         page += close(old);
     }
     page += &"</blockquote>\n".repeat(depth);
+    if is_answered {
+        page += "</div>\n";
+    }
     page += "</div></body></html>\n";
     Some(page)
+}
+
+/// Where the mail answered begins, when nothing is written under it. In a page
+/// it is named as Gmail does: mail programs, this one too, fold it by that.
+fn answered(text: &str) -> Option<usize> {
+    let mut from = None;
+    let mut end = text.len();
+    for line in text.split('\n').rev() {
+        let start = end - line.len();
+        end = start.saturating_sub(1);
+        match line.trim_end() {
+            "" => {}
+            line if line.starts_with('>') => from = Some(start),
+            // « Le 3 janvier 2026, Léa a écrit : »
+            line if from.is_some() && line.starts_with("Le ") && line.ends_with(':') => return Some(start),
+            _ => break,
+        }
+    }
+    from
 }
 
 fn close(list: Marker) -> &'static str {
@@ -374,6 +403,20 @@ mod tests {
              <li>d</li>\n</ul>\n</blockquote>\n<div>e</div>\n"
         );
         assert_eq!(inside("  a   b", &bold(&[2..3])), "<div>&nbsp; <b>a</b> &nbsp; b</div>\n");
+    }
+
+    #[test]
+    fn the_mail_answered_is_named_for_those_that_fold_it() {
+        let page = |text: &str| html(text, &Bold::of(Some(0..1), text)).unwrap();
+        let answer = page("Oui\n\nZoe\n\nLe 3 mai, Léa a écrit :\n> Alors ?\n> \n> > Bon\n");
+        let (typed, quote) = answer.split_once("<div class=\"gmail_quote\">\n").unwrap();
+        assert!(typed.contains("Zoe") && !typed.contains("Léa"), "{typed}");
+        assert!(quote.starts_with("<div class=\"gmail_attr\">Le 3 mai, Léa a écrit :</div>\n<blockquote"), "{quote}");
+        assert_eq!(answer.matches("<div").count(), answer.matches("</div>").count());
+        // Written under it, or handed on: it stays in sight.
+        for text in ["Oui\n> Alors ?\nNon", "Oui\n\n---- Mail transféré ----\nDe : Léa\n\nBonjour", "Oui"] {
+            assert!(!page(text).contains("gmail_"), "{text}");
+        }
     }
 
     #[test]

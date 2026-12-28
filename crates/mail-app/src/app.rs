@@ -312,10 +312,11 @@ impl Writing {
         draft.is_empty() || (is_bare && Draft { body: String::new(), ..draft.clone() }.is_empty())
     }
 
-    /// The mail leaves from another address, which has its own signature.
+    /// The mail leaves from another address, which has its own signature, or that
+    /// of its address was changed.
     pub fn sign_again(&self, pen: &Pen, from: u32, signature: Signature) {
         let (before, old) = self.signed.borrow().clone();
-        if before != from {
+        if before != from || old != signature {
             pen.change(|page| signing::resigned(page, &old, &signature));
             self.signed.replace((from, signature));
         }
