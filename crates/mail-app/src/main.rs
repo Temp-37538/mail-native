@@ -52,11 +52,6 @@ use zgx::{
 };
 use zgx_desktop::{Application, ApplicationEvent, FontData, Titlebar, WindowFactory, WindowHandle, WindowOptions};
 
-const FONTS: [&[u8]; 3] = [
-    include_bytes!("../assets/fonts/Geist-Regular.ttf"),
-    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
-    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
-];
 /// By which Windows knows the app.
 const ID: &str = "fr.temp37538.mail-native";
 const THEME: &str = "mail-sombre";
@@ -128,7 +123,7 @@ fn serve_vault(verb: &str, name: &str) -> Option<()> {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut application = Application::new().application_id(ID)?;
-    for font in FONTS {
+    for (_, font) in sheet::FONTS {
         application = application.font(FontData::new(Arc::<[u8]>::from(font))?);
     }
     // The mails shown, and the window they are in, for what Windows asks.

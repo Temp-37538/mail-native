@@ -1714,6 +1714,16 @@ impl App {
                     self.answer_to(&message);
                 }
             }
+            Target::AnswerAll(at) => {
+                if let Some(message) = self.shown(at) {
+                    self.answer_all_to(&message);
+                }
+            }
+            Target::Forward(at) => {
+                if let Some(message) = self.shown(at) {
+                    self.forward_on(&message);
+                }
+            }
             Target::File { mail, file, save } => {
                 let Some(message) = self.shown(mail) else { return };
                 let Some(name) = message.attachments.get(file).map(|file| files::safe_name(&file.name)) else { return };
@@ -1855,9 +1865,12 @@ impl App {
         });
     }
 
-    /// Whether answering everyone is more than answering.
-    pub fn has_others(&self, message: &Message) -> bool {
-        reply::has_others(message, |address| self.is_own(address))
+    pub fn answer_all_to(&self, message: &Message) {
+        self.answer(&message.id, ANSWER_ALL, |app, message| reply::reply_all(message, |address| app.is_own(address)));
+    }
+
+    pub fn forward_on(&self, message: &Message) {
+        self.answer(&message.id, "Transférer", |_, message| reply::forward(message));
     }
 
     pub fn forward(&self, mail: &Arc<Summary>) {

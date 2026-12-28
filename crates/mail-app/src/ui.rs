@@ -46,8 +46,9 @@ macro_rules! icons {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Icon { $($name),* }
         impl Icon {
-            fn bytes(self) -> &'static [u8] {
-                match self { $(Icon::$name => include_bytes!(concat!("../assets/icons/", $file, ".svg"))),* }
+            /// As it is written in a page.
+            pub fn drawn(self) -> &'static str {
+                match self { $(Icon::$name => include_str!(concat!("../assets/icons/", $file, ".svg"))),* }
             }
         }
     };
@@ -68,7 +69,7 @@ fn drawing(icon: Icon, filled: bool) -> Arc<SvgData> {
     DRAWINGS.with_borrow_mut(|drawings| {
         let make = || {
             // Finer than drawn, for the strokes of Geist.
-            let source = String::from_utf8_lossy(icon.bytes());
+            let source = icon.drawn();
             let mut source = source.replace("stroke-width=\"2\"", "stroke-width=\"1.75\"");
             if filled {
                 source = source.replace("fill=\"none\"", "fill=\"currentColor\"");

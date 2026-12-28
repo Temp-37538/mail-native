@@ -2,8 +2,8 @@
 //! as one page when one of them is laid out by its sender.
 use crate::{
     clock, files, reply,
-    sheet::{Content, Mails},
-    ui::weight,
+    sheet::{Content, Mails, in_our_font},
+    ui::{Icon, weight},
 };
 use mail_data::{Accounts, Error, MailId, Message, Page, Role, Summary, text::short_line};
 use std::{rc::Rc, sync::Arc};
@@ -39,6 +39,8 @@ pub struct Opened {
     pub first: usize,
     /// Which of them the person wrote.
     own: Vec<bool>,
+    /// Whether the latest went to others than the one who gets a reply.
+    pub has_others: bool,
 }
 
 /// Whether a mail hands on another one: that is not to be folded.
@@ -50,8 +52,9 @@ fn is_forward(subject: &str) -> bool {
 fn leaf(at: usize, message: &Message, is_oldest: bool, original: bool) -> Leaf {
     let folds = !is_oldest && !is_forward(&message.subject);
     let laid_out = message.page.as_ref().and_then(|page| {
-        let dark = if original { None } else { mail_store::dark(&page.html) };
-        let html = mail_store::enclosed(dark.as_ref().unwrap_or(&page.html), at, folds)?;
+        let html = in_our_font(&page.html);
+        let dark = if original { None } else { mail_store::dark(&html) };
+        let html = mail_store::enclosed(dark.as_deref().unwrap_or(&html), at, folds)?;
         Some(Leaf { html, is_light: dark.is_none() })
     });
     laid_out.unwrap_or_else(|| {
@@ -122,7 +125,14 @@ const STYLES: &str = "\
     .files { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 16px; font-size: 13px; color: #7d7d7d }\
     .files a:first-child { color: #ededed; text-decoration: none }\
     .files a:first-child:hover { text-decoration: underline }\
-    .earlier { display: block; padding: 14px 0; font-size: 13px }";
+    .earlier { display: block; padding: 14px 0; font-size: 13px }\
+    nav { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 22px; border-top: 1px solid #222 }\
+    nav a { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px; border-radius: 8px;\
+    font-size: 13px; font-weight: 500; color: #ededed; text-decoration: none }\
+    nav a:hover { background: #1c1c1c }\
+    nav a:first-child { background: #fff; color: #000 }\
+    nav a:first-child:hover { background: #d0d0d0 }\
+    nav svg { width: 15px; height: 15px }";
 
 /// What was read once is equal to itself alone.
 impl PartialEq for Opened {
@@ -140,8 +150,9 @@ impl Opened {
         let Read { messages, leaves, earlier, first } = read;
         let from = from.and_then(|from| messages.iter().position(|message| message.id == *from));
         let own = messages.iter().map(|message| is_own(&message.from.address)).collect();
+        let has_others = messages.last().is_some_and(|latest| reply::has_others(latest, &is_own));
         let messages = messages.into_iter().map(Rc::new).collect();
-        Self { messages, leaves, earlier, first: from.unwrap_or(first), own }
+        Self { messages, leaves, earlier, first: from.unwrap_or(first), own, has_others }
     }
 
     pub fn latest(&self) -> &Rc<Message> {
@@ -256,6 +267,18 @@ impl Mails for Opened {
             }
             out.push_str("</article>");
         }
+        out.push_str("<nav>");
+        let latest = self.messages.len() - 1;
+        for (path, icon, label) in [
+            ("repondre", Icon::Reply, "Répondre"),
+            ("tous", Icon::ReplyAll, "Répondre à tous"),
+            ("transferer", Icon::Forward, "Transférer"),
+        ] {
+            if path != "tous" || self.has_others {
+                out.push_str(&format!("<a href=\"{path}/{latest}\">{}{label}</a>", icon.drawn()));
+            }
+        }
+        out.push_str("</nav>");
         out
     }
 }
@@ -297,6 +320,19 @@ pub mod tests {
     pub fn opened(messages: Vec<Message>) -> Opened {
         let leaves = messages.iter().enumerate().map(|(at, message)| leaf(at, message, at == 0, false)).collect();
         Opened::new(Read { first: messages.len() - 1, messages, leaves, earlier: 0 }, None, |address| address == "x")
+    }
+
+    #[test]
+    fn the_page_ends_with_a_reply_to_the_latest() {
+        let end = |to: &str| {
+            let latest = Message { to: to.into(), ..message(1, Some("<p>b</p>")) };
+            let html = opened(vec![message(0, None), latest]).html(false, &|_| String::new());
+            html[html.rfind("</article>").unwrap()..].to_owned()
+        };
+        let alone = end("x");
+        assert!(alone.contains("href=\"repondre/1\"") && alone.contains("href=\"transferer/1\""), "{alone}");
+        assert!(!alone.contains("tous/"), "{alone}");
+        assert!(end("x, max@atelier.example").contains("href=\"tous/1\""));
     }
 
     #[test]
