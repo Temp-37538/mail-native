@@ -525,7 +525,7 @@ jobs:
           $app.CloseMainWindow() | Out-Null
           Start-Sleep -Seconds 2
           Test-That "Fenetre cachee" (-not (Test-Shown))
-          Send-Mail "Été à Noël & <devis> 🎉 السلام"
+          Send-Mail "Été à Noël & <devis> 🎉 السلام" ("Bonjour, voici les plans du salon. " * 6)
           foreach ($i in 1..80) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
           Test-That "Affichee" (Test-Banner)
           Start-Sleep -Milliseconds 700
