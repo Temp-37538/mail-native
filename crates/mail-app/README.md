@@ -57,7 +57,7 @@ Exemple de demande : « Cherche dans mes mails quand arrive ma lampe. »
 - « Moi » ne vaut que pour ce qui est parti de cette boîte : un mail venu d'une autre adresse de la personne est un mail reçu, avec son nom (`reply::is_sent`).
 - Un mail qui arrive dans la conversation ouverte est annoncé par une ligne, pour ne pas déplacer ce qu'on lit. Une réponse qu'on vient d'envoyer s'y ajoute seule.
 - Si un des mails est mis en page, tous vont sur une seule page de WebView2, chacun enfermé dans son propre arbre (« shadow root » déclaré en HTML, sans programme) et son propre cadre (`contain: content`) : son style n'atteint pas les autres et il ne peut pas les couvrir. `mail-store/src/enclose.rs` réécrit d'abord son HTML en entier, pour qu'une balise fermée en trop n'en sorte pas. « Afficher les images » vaut pour toute la conversation.
-- Cette page a la police de l'appli : elle la demande à `courrier://lettres`, seule adresse que `font-src` permette, où rien de ce qu'un mail apporte n'est servi. Un mail qui choisit sa police la garde, sauf ceux que l'appli écrit : ils partent en Arial pour les autres, et se lisent ici en Geist.
+- Cette page a la police de l'appli : elle est écrite dedans (`data:`, 0,5 Mo), car WebView2 refuse à une page verrouillée toute police demandée par une adresse, même interne ; sous Linux cela marchait. `page.rs` retire les polices qu'un mail apporte. Un mail qui choisit sa police la garde, sauf ceux que l'appli écrit : ils partent en Arial pour les autres, et se lisent ici en Geist.
 - Mesuré sous Linux : 40 000 mails regroupés en 3 ms, 35 000 mails listés en 20 ms.
 
 ## Les réglages
