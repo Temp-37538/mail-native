@@ -782,6 +782,11 @@ impl App {
         self.lines.iter().any(|line| line.owner.address.eq_ignore_ascii_case(address))
     }
 
+    /// The address of the mailbox that has this mail.
+    fn address_of(&self, message: &Message) -> &str {
+        self.line(message.id.account).map_or("", |line| &line.owner.address)
+    }
+
     /// Whether the account of a mail has to be told.
     pub fn several(&self) -> bool {
         self.lines.len() > 1
@@ -1840,24 +1845,22 @@ impl App {
 
     /// Answers a mail, or goes on with it when it is a draft.
     pub fn reply(&self, mail: &Arc<Summary>) {
-        self.answer(&self.latest(mail), ANSWER, |app, message| reply::reply(message, |address| app.is_own(address)));
+        self.answer(&self.latest(mail), ANSWER, |app, message| reply::reply(message, app.address_of(message)));
     }
 
     /// Answers one mail of a conversation, not its latest.
     pub fn answer_to(&self, message: &Message) {
-        self.answer(&message.id, ANSWER, |app, message| reply::reply(message, |address| app.is_own(address)));
+        self.answer(&message.id, ANSWER, |app, message| reply::reply(message, app.address_of(message)));
     }
 
     /// Answers everyone the mail went to. With no one else, it is a reply.
     pub fn reply_all(&self, mail: &Arc<Summary>) {
-        self.answer(&self.latest(mail), ANSWER_ALL, |app, message| {
-            reply::reply_all(message, |address| app.is_own(address))
-        });
+        self.answer(&self.latest(mail), ANSWER_ALL, |app, message| reply::reply_all(message, app.address_of(message)));
     }
 
     /// Whether answering everyone is more than answering.
     pub fn has_others(&self, message: &Message) -> bool {
-        reply::has_others(message, |address| self.is_own(address))
+        reply::has_others(message, self.address_of(message))
     }
 
     pub fn forward(&self, mail: &Arc<Summary>) {

@@ -44,6 +44,7 @@
 - 27 décembre 2026 : fermer juste après « Envoyer » ne retarde plus le mail, répondre à son propre envoi s'adresse aux bonnes personnes, une réponse reprise des brouillons reste dans sa conversation, un fichier de brouillons abîmé ne bloque plus le compte. À essayer par le propriétaire. Voir `crates/mail-app/README.md`, « Les réglages ».
 - 27 décembre 2026 : joindre des fichiers à un mail, et garder ceux d'un mail transféré. À essayer par le propriétaire.
 - 27 décembre 2026 : « Répondre à tous », bouton et touche A. À essayer par le propriétaire.
+- 28 décembre 2026 : un mail venu d'une autre de ses adresses était pris pour un mail envoyé : « Répondre » s'adressait à tous ses destinataires, soi compris, et « Répondre à tous » manquait. Corrigé, à essayer par le propriétaire.
 
 ## Conversations
 
