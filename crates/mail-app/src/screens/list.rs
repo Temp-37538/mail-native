@@ -415,7 +415,6 @@ fn line(
                 .child(
                     text(who)
                         .text_size(14.5)
-                        .line_height(19.)
                         .font_weight(strong)
                         .text_color(if mail.seen { READ } else { TEXT })
                         .truncate()
@@ -434,7 +433,6 @@ fn line(
         .child(filling(
             text(subject(&mail.subject))
                 .text_size(14.)
-                .line_height(18.)
                 .font_weight(if mail.seen { 400 } else { 500 })
                 .text_color(if mail.seen { READ_SUBJECT } else { TEXT })
                 .truncate(),
