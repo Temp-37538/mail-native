@@ -35,7 +35,7 @@ const READ: Color = Color(205, 205, 205, 255);
 /// What such a mail is about.
 const READ_SUBJECT: Color = Color(178, 178, 178, 255);
 /// The first words and the time: small, so lighter than `FAINT`.
-const DETAIL: Color = Color(146, 146, 146, 255);
+const DETAIL: Color = Color(152, 152, 152, 255);
 
 pub fn list(app: &App) -> View {
     let app = app.clone();
@@ -415,6 +415,7 @@ fn line(
                 .child(
                     text(who)
                         .text_size(14.5)
+                        .line_height(19.)
                         .font_weight(strong)
                         .text_color(if mail.seen { READ } else { TEXT })
                         .truncate()
@@ -433,6 +434,7 @@ fn line(
         .child(filling(
             text(subject(&mail.subject))
                 .text_size(14.)
+                .line_height(18.)
                 .font_weight(if mail.seen { 400 } else { 500 })
                 .text_color(if mail.seen { READ_SUBJECT } else { TEXT })
                 .truncate(),

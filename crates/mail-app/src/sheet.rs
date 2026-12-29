@@ -1,7 +1,7 @@
 //! Where a mail shows as its sender laid it out: one page of WebView2, used
 //! again for each mail. Whoever wrote the mail is unknown, so the page is
 //! locked: `lock` says what it may do, and it is served from here alone.
-use crate::{tasks::Tasks, with};
+use crate::{tasks::Tasks, ui::BACKGROUND, with};
 use mail_data::{Page, text};
 use std::{
     borrow::Cow,
@@ -25,9 +25,9 @@ use zgx::{
 const SCHEME: &str = "courrier";
 /// The letters of the app, by their weight: a page has the same ones.
 pub const FONTS: [(u16, &[u8]); 3] = [
-    (400, include_bytes!("../assets/fonts/Geist-Regular.ttf")),
-    (500, include_bytes!("../assets/fonts/Geist-Medium.ttf")),
-    (600, include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
+    (400, include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+    (500, include_bytes!("../assets/fonts/Inter-Medium.ttf")),
+    (600, include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
 ];
 /// The font the app gives to the mails it lays out, for those who receive them.
 /// Read here, they have that of the app, like the others.
@@ -64,7 +64,7 @@ fn faces() -> &'static str {
             let weights = if weight == 600 { "600 900".to_owned() } else { weight.to_string() };
             let font = base64(font);
             format!(
-                "@font-face {{ font-family: Geist; font-weight: {weights}; src: url(data:font/ttf;base64,{font}) }}"
+                "@font-face {{ font-family: Inter; font-weight: {weights}; src: url(data:font/ttf;base64,{font}) }}"
             )
         };
         FONTS.map(face).concat()
@@ -93,14 +93,14 @@ pub fn in_our_font(html: &str) -> Cow<'_, str> {
 fn head(original: bool, remote: bool) -> String {
     let (scheme, back, text, thumb) = match original {
         true => ("light", "#fff", "#111", "#bbb"),
-        false => ("dark", "#000", "#e8e8e8", "#2a2a2a"),
+        false => ("dark", "#181818", "#e8e8e8", "#3a3a3a"),
     };
     let (parts, faces) = (parts(original, remote), faces());
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mail</title>\
          <meta name=\"color-scheme\" content=\"{scheme}\"><style>{faces}\
          html {{ background: {back}; color: {text} }}\
-         body {{ margin: 0; padding: 20px; font: 15px/1.67 Geist, \"Segoe UI\", sans-serif; overflow-wrap: break-word }}\
+         body {{ margin: 0; padding: 20px; font: 15px/1.67 Inter, \"Segoe UI\", sans-serif; overflow-wrap: break-word }}\
          {parts}\
          ::-webkit-scrollbar {{ width: 10px !important; height: 10px !important; background: {back} !important }}\
          ::-webkit-scrollbar-button {{ display: none !important }}\
@@ -133,7 +133,7 @@ pub trait Mails {
     fn first(&self) -> usize;
     fn page(&self, at: usize) -> Option<&Arc<Page>>;
     /// All of them. `parts` are the styles each one starts from, on white or
-    /// else on black.
+    /// else on dark grey.
     fn html(&self, original: bool, parts: &dyn Fn(bool) -> String) -> String;
 }
 
@@ -151,7 +151,7 @@ struct Served {
     number: u64,
     content: Option<Content>,
     remote: bool,
-    /// As its sender wrote it, on white mostly, or else on black.
+    /// As its sender wrote it, on white mostly, or else on dark grey.
     original: bool,
 }
 
@@ -413,7 +413,7 @@ impl Sheet {
         }
     }
 
-    /// The same mail in its own colours, or back on black.
+    /// The same mail in its own colours, or back on dark grey.
     pub fn show_original(&self, original: bool) {
         let (content, remote) = (self.served.borrow().content.clone(), self.served.borrow().remote);
         if let Some(content) = content {
@@ -493,7 +493,7 @@ impl Sheet {
         // gives a page that is not drawn no place, and WebView2 waits for one.
         let cover = switch_or_none(
             move || drawn.get() != wanted.get(),
-            |waiting, _| waiting.then(|| div().w_full().h_full().bg(rgb(0))),
+            |waiting, _| waiting.then(|| div().w_full().h_full().bg(BACKGROUND)),
         );
         // Empty, it is still over the page: the pointer goes through it.
         let cover = cover.w_full().h_full().pointer_events(false);
@@ -503,7 +503,7 @@ impl Sheet {
             |still, _| match still {
                 Still::Live => None,
                 Still::Image(page) => Some(image("Le mail", page).w_full().h_full().object_fit(ObjectFit::Fill)),
-                Still::Hidden => Some(div().w_full().h_full().bg(rgb(0))),
+                Still::Hidden => Some(div().w_full().h_full().bg(BACKGROUND)),
             },
         );
         let still = still.w_full().h_full().pointer_events(false);
@@ -578,7 +578,9 @@ mod tests {
             assert!(rule(&answer).starts_with("sandbox; default-src 'none';"));
             String::from_utf8(answer.body).unwrap()
         };
-        assert!(body(false).contains("background: #000;") && body(false).contains("color:#e8e8e8"));
+        // The page has the background of the window around it.
+        assert_eq!(BACKGROUND, zgx::scene::Color(0x18, 0x18, 0x18, 255));
+        assert!(body(false).contains("background: #181818;") && body(false).contains("color:#e8e8e8"));
         assert!(body(true).contains("background: #fff;") && body(true).contains("color:#000"));
     }
 
