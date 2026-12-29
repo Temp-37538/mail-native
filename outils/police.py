@@ -5,7 +5,8 @@
     outils/police.py dossier-de-Inter-4.1/extras/ttf
 
 Allège Inter, et lui donne la hauteur de ligne de Geist, la police d'avant : les
-écrans, réglés sur elle, gardent leurs places au pixel près.
+écrans, réglés sur elle, gardent leurs places. Son nom devient « Inter Mail » :
+un Inter installé sur le PC passerait sinon avant celui-ci.
 """
 import sys
 from pathlib import Path
@@ -35,4 +36,9 @@ for weight in ["Regular", "Medium", "SemiBold"]:
     lines.ascent, lines.descent, lines.lineGap = above, -below, 0
     windows.sTypoAscender, windows.sTypoDescender, windows.sTypoLineGap = above, -below, 0
     windows.usWinAscent, windows.usWinDescent = above, below
+    family = "Inter Mail"
+    names = {1: family if weight == "Regular" else f"{family} {weight}", 3: f"{family} {weight}", 4: f"{family} {weight}", 6: f"InterMail-{weight}", 16: family, 17: weight}
+    for name in list(font["name"].names):
+        if name.nameID in names:
+            font["name"].setName(names[name.nameID], name.nameID, name.platformID, name.platEncID, name.langID)
     font.save(OUT / f"Inter-{weight}.ttf")

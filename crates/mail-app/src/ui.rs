@@ -39,7 +39,8 @@ pub const ON_PRIMARY: Color = gray(0);
 pub const DANGER: Color = Color(248, 113, 113, 255);
 pub const SHADOW: Color = Color(0, 0, 0, 255);
 
-pub const SANS: &str = "Inter";
+/// By its own name: an Inter of this PC would come before ours.
+pub const SANS: &str = "Inter Mail";
 
 macro_rules! icons {
     ($($name:ident = $file:literal),* $(,)?) => {
