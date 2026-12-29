@@ -5,6 +5,7 @@ mod app;
 mod arrivals;
 mod carried;
 mod clock;
+mod conversation;
 mod erase;
 mod files;
 mod layout;
@@ -13,11 +14,13 @@ mod menu;
 mod motion;
 mod native;
 mod notices;
+mod pen;
 mod preferences;
 mod reply;
 mod screens;
 mod session;
 mod sheet;
+mod signing;
 mod tasks;
 mod toaster;
 #[cfg(test)]
@@ -51,11 +54,6 @@ use zgx::{
 };
 use zgx_desktop::{Application, ApplicationEvent, FontData, Titlebar, WindowFactory, WindowHandle, WindowOptions};
 
-const FONTS: [&[u8]; 3] = [
-    include_bytes!("../assets/fonts/Geist-Regular.ttf"),
-    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
-    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
-];
 /// By which Windows knows the app.
 const ID: &str = "fr.temp37538.mail-native";
 const THEME: &str = "mail-sombre";
@@ -127,7 +125,7 @@ fn serve_vault(verb: &str, name: &str) -> Option<()> {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut application = Application::new().application_id(ID)?;
-    for font in FONTS {
+    for (_, font) in sheet::FONTS {
         application = application.font(FontData::new(Arc::<[u8]>::from(font))?);
     }
     // The mails shown, and the window they are in, for what Windows asks.
@@ -171,6 +169,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         })
         .run(move |cx| {
+            let (opening, frames) = (Rc::new(native::Opening::in_place(!hidden)), cx.frames.clone());
+            if !hidden {
+                cx.tasks.spawn(with!([opening] async move {
+                    // The sleep ends once that frame is drawn.
+                    frames.next().await;
+                    zgx::timer::sleep(Duration::from_millis(30)).await;
+                    opening.show();
+                }));
+                cx.tasks.spawn(with!([opening] async move {
+                    // Shown by then, whatever became of the first frame.
+                    zgx::timer::sleep(Duration::from_secs(2)).await;
+                    opening.show();
+                }));
+            }
             register_theme(cx.ui.theme());
             // Ctrl + F goes to the app's own search.
             cx.ui.set_find_in_page(false);
@@ -189,25 +201,46 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 notices.clear();
             });
             let windows = cx.windows.clone();
-            preferences.quit.replace(Some(Rc::new(with!([let_go] move || {
+            let end: Rc<dyn Fn()> = Rc::new(with!([let_go] move || {
                 let_go();
                 windows.quit();
+            }));
+            // Not before the mails to send have left, or the person was told.
+            let may_close = with!([app, end] move || app().is_none_or(|app| app.may_close(end.clone())));
+            preferences.quit.replace(Some(Rc::new(with!([may_close] move || {
+                if may_close() {
+                    end();
+                }
             }))));
             let window = cx.window.clone();
+            let active = cx.ui.observe_window_active();
+            let settled = runtime.effect(with!([active, opening, tasks] move || {
+                if active.get() {
+                    tasks.spawn(with!([active, opening] async move {
+                        zgx::timer::sleep(Duration::from_secs(2)).await;
+                        // Started hidden, it waits to be shown for good.
+                        if active.with_untracked(|active| *active) {
+                            opening.done();
+                        }
+                    }));
+                }
+            }));
             let desk = Desk {
                 data,
                 app: app.clone(),
                 window: window.clone(),
-                active: cx.ui.observe_window_active(),
+                active,
                 tasks: tasks.clone(),
                 preferences: preferences.clone(),
             };
             cx.on_close_requested(with!([window] move || {
+                // Kept for as long as the window.
+                let _ = &settled;
                 let stays = preferences.background.with_untracked(|on| *on);
                 if stays {
                     window.set_visible(false);
                 }
-                !stays
+                !stays && may_close()
             }));
             cx.on_closed(let_go);
             front.replace(Some((window, app)));

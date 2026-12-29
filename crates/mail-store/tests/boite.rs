@@ -8,7 +8,7 @@
 //! of `outils/faux-google`, stands for the last two, and so does
 //! `MAIL_MICROSOFT`, the one of `outils/faux-microsoft`.
 use mail_data::{
-    Accounts, Change, Draft, Error, Exchange, Folder, Found, Mailbox, Place, Query, Role, Search, Summary,
+    Accounts, Bold, Change, Draft, Error, Exchange, Folder, Found, Joined, Mailbox, Place, Query, Role, Search, Summary,
 };
 use mail_store::{
     Account, Home, Homes, Period, Right, Rights, Sending, Store, Tools,
@@ -20,7 +20,7 @@ use std::{
     cell::Cell,
     env::{consts::EXE_SUFFIX, temp_dir, var},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
         Arc, LazyLock,
@@ -803,6 +803,7 @@ fn gmail_sends_copies() {
         subject: "En copie".into(),
         body: format!("Bonjour,\n\n{}Il reste un pamplemousse.", "Une phrase de plus. ".repeat(40)),
         answers: None,
+        ..Draft::default()
     };
     let saved = here.store.save_draft(None, draft.clone()).unwrap();
     let kept = here.store.read(&saved).unwrap();
@@ -815,6 +816,8 @@ fn gmail_sends_copies() {
         let mail = here.store.read(&mail.id.local).unwrap();
         assert_eq!((&*mail.to, &*mail.cc), ("ami@bien.example", "zoe@bien.example, max@bien.example"));
         assert_eq!(mail.bcc, "");
+        assert_eq!(mail.went_to, ["ami@bien.example"]);
+        assert_eq!(mail.copied_to, ["zoe@bien.example", "max@bien.example"]);
     }
     // Found by its people, its subject or its text, which then shows where.
     let find = |typed: &str| {
@@ -835,6 +838,130 @@ fn gmail_sends_copies() {
     let query = Query { search: Some(Search::new(&named)), ..query };
     let found = here.store.list(&query).unwrap();
     assert!(found.contains(&all[0]), "{named}");
+}
+
+/// The mail answered may be gone when the answer, kept as a draft, leaves.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_an_answer_taken_up_again_follows_its_conversation() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("reprise");
+    here.store.exchange(true).expect("received");
+    let me = var("MAIL_ESSAI_ADRESSE").unwrap();
+    here.send(Draft { to: me.clone(), subject: "À suivre".into(), body: "Alors ?".into(), ..Draft::default() });
+    let mail = here.wait_for(Role::Inbox, "À suivre");
+    let answers = Some(mail.id.clone());
+    let draft = Draft { to: me, subject: "Re: À suivre".into(), body: "Oui".into(), answers, ..Draft::default() };
+    let saved = here.store.save_draft(None, draft.clone()).unwrap();
+    assert_eq!(here.store.read(&saved).unwrap().answers, draft.answers);
+    here.store.change(&mail.id.local, Change::Move(Role::Trash)).unwrap();
+    here.store.exchange(true).unwrap();
+
+    here.store.send(Some(&saved), Draft { body: "Oui, bien sûr".into(), ..draft }).unwrap();
+    assert_eq!(here.store.exchange(true).unwrap().waiting, 0);
+    here.wait_for(Role::Sent, "Re: À suivre");
+    let sent = received(&here.home.data.join("mails").join("objects")).into_iter();
+    let sent: Vec<_> = sent.filter(|mail| mail.contains("Oui, bien s")).collect();
+    assert!(!sent.is_empty() && sent.iter().all(|mail| mail.contains("In-Reply-To: <")), "{sent:?}");
+}
+
+/// They arrive as they were, whatever they hold.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_sends_files() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("joints");
+    here.store.exchange(true).expect("received");
+    let me = var("MAIL_ESSAI_ADRESSE").unwrap();
+    let folder = here.home.data.join("à joindre");
+    fs::create_dir_all(&folder).unwrap();
+    let every: Vec<u8> = (0..=255).cycle().take(3_000_000).collect();
+    let all = [("Plan é, n° 1.pdf", every), ("lignes.txt", b"a\nb\r\nc\r".to_vec()), ("vide", Vec::new())];
+    let files: Vec<_> = all
+        .iter()
+        .map(|(name, bytes)| {
+            let path = folder.join(name);
+            fs::write(&path, bytes).unwrap();
+            Joined { name: (*name).into(), bytes: bytes.len() as u64, path }
+        })
+        .collect();
+    let draft = Draft { to: me, subject: "Avec des fichiers".into(), body: "Voilà".into(), files, ..Draft::default() };
+    let saved = here.store.save_draft(None, draft.clone()).unwrap();
+    assert!(here.find(Role::Drafts, "Avec des fichiers").unwrap().attached);
+    assert_eq!(here.store.read(&saved).unwrap().files, draft.files);
+    assert_eq!(here.store.attachment(&saved, 1).unwrap(), all[1].1);
+
+    // Too heavy, or gone, it stays a draft and says why.
+    let mut heavy = draft.clone();
+    heavy.files[0].bytes = 26_000_000;
+    let mut gone = draft.clone();
+    gone.files[2].path = folder.join("parti");
+    for (wrong, why) in [(heavy, "25 Mo"), (gone, "vide")] {
+        assert!(here.store.send(Some(&saved), wrong).unwrap_err().to_string().contains(why));
+    }
+
+    here.store.send(Some(&saved), draft).unwrap();
+    assert_eq!(here.store.exchange(true).unwrap().waiting, 0);
+    let mail = here.wait_for(Role::Inbox, "Avec des fichiers");
+    let read = here.store.read(&mail.id.local).unwrap();
+    assert!(read.body.starts_with("Voilà"), "{}", read.body);
+    for (at, (name, bytes)) in all.iter().enumerate() {
+        assert_eq!(read.attachments[at].name, *name);
+        assert!(here.store.attachment(&mail.id.local, at).unwrap() == *bytes, "{name} a changé");
+    }
+}
+
+/// Bold and lists go as a page, beside the text, with files too.
+#[test]
+#[ignore = "il faut le faux Gmail"]
+fn gmail_sends_a_layout() {
+    var("MAIL_GOOGLE").expect("jamais sur un vrai compte");
+    let here = open("mis-en-page");
+    here.store.exchange(true).expect("received");
+    let me = var("MAIL_ESSAI_ADRESSE").unwrap();
+    let path = here.home.data.join("plan.txt");
+    fs::write(&path, "plan").unwrap();
+    let body = "Un été\n\n• lait\n• pain\n\n--\nZoé";
+    let bold = Bold::of(Some(3..8), body);
+    for (subject, files) in [
+        ("Mis en page", Vec::new()),
+        ("Mis en page, avec un fichier", vec![Joined { name: "plan.txt".into(), bytes: 4, path }]),
+    ] {
+        let draft = Draft {
+            to: me.clone(),
+            subject: subject.into(),
+            body: body.into(),
+            files,
+            bold: bold.clone(),
+            ..Draft::default()
+        };
+        let saved = here.store.save_draft(None, draft.clone()).unwrap();
+        assert_eq!(here.store.read(&saved).unwrap().bold, bold);
+        here.store.send(Some(&saved), draft.clone()).unwrap();
+        assert_eq!(here.store.exchange(true).unwrap().waiting, 0);
+        let mail = here.wait_for(Role::Inbox, subject);
+        let read = here.store.read(&mail.id.local).unwrap();
+        assert_eq!(read.body, body);
+        let page = &read.page.expect("a page").html;
+        assert!(page.contains("Un <b>été</b>") && page.contains("<li>lait</li>"), "{page}");
+        assert_eq!(read.attachments.len(), draft.files.len());
+        if !draft.files.is_empty() {
+            assert_eq!(here.store.attachment(&mail.id.local, 0).unwrap(), b"plan");
+        }
+    }
+}
+
+/// The mails kept in a folder, as they came.
+fn received(folder: &Path) -> Vec<String> {
+    let mut mails = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => mails.extend(received(&path)),
+            false => mails.push(String::from_utf8_lossy(&fs::read(path).unwrap()).into_owned()),
+        }
+    }
+    mails
 }
 
 /// Gmail keeps one copy of a mail: what leaves its trash must stay the same.

@@ -9,8 +9,9 @@
 // Usage : node serveur.mjs <dossier>, puis MAIL_GOOGLE=<dossier> pour l'appli.
 // Adresse moi@boite.example, mot de passe « abcd efgh ijkl mnop ». Il faut
 // openssl. BAVARD=1 montre les commandes reçues. BEAUCOUP=50000 ajoute autant
-// de vieux mails, un toutes les 105 minutes (50 000 font dix ans). PORT change
-// le port de l'IMAP, celui du SMTP le suit.
+// de vieux mails, un toutes les 105 minutes (50 000 font dix ans). ECHANGES=1
+// ajoute deux conversations, dont une piégée. PORT change le port de l'IMAP,
+// celui du SMTP le suit.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -438,9 +439,9 @@ const attached = (words, name) =>
   `Content-Type: multipart/mixed; boundary=coupe\r\n\r\n--coupe\r\n${text(words)}\r\n--coupe\r\n` +
   `Content-Type: application/pdf; name="${name}"\r\nContent-Disposition: attachment; filename="${name}"\r\n` +
   `Content-Transfer-Encoding: base64\r\n\r\nSW52ZW50w6k=\r\n--coupe--\r\n`;
-const fill = (id, name, address, subject, ago, labels, flags, body) =>
+const fill = (id, name, address, subject, ago, labels, flags, body, to = ME) =>
   store(Buffer.from([
-    `From: ${encoded(name)} <${address}>`, `To: ${ME}`, `Subject: ${encoded(subject)}`,
+    `From: ${encoded(name)} <${address}>`, `To: ${to}`, `Subject: ${encoded(subject)}`,
     `Date: ${new Date(Date.now() - ago * 60_000).toUTCString().replace("GMT", "+0000")}`,
     `Message-ID: <${id}@boite.example>`, "MIME-Version: 1.0", body,
   ].join("\r\n")), labels, flags);
@@ -544,6 +545,45 @@ fill("m7", "Ateliers du quartier", "bonjour@atelier.example", "Le marché de jan
   `--dedans\r\n${file("image/png", "couverture.png", "Content-ID: <couverture@atelier>\r\nContent-Disposition: inline", cover)}\r\n--dedans--\r\n` +
   `--dehors\r\n${file("image/png", "ateliers.png", 'Content-Disposition: attachment; filename="ateliers.png"', photo)}\r\n` +
   `--dehors\r\n${file("application/octet-stream", "facture.pdf.exe", 'Content-Disposition: attachment; filename="facture.pdf.exe"', Buffer.from("rien"))}\r\n--dehors--\r\n`);
+
+// Un échange mis en page, dont chaque réponse répète le mail d'avant, comme le
+// font Gmail et Outlook.
+const answers = (id, body) => `In-Reply-To: <${id}@boite.example>\r\n${body}`;
+const CLAIRE = ["Claire Dumont", "claire@dumont.example"];
+const first = `<div dir="ltr">Bonjour,<div><br></div><div>Voici la photo de l'étagère. Elle est toujours à vendre, <b>40 €</b>.</div>
+<div><img src="cid:etagere" width="300" height="200" alt=""></div><div>Claire</div></div>`;
+const second = `<div dir="ltr">Oui, demain à 18 h si tu veux.
+<div>12 rue des Tilleuls, <a href="https://plan.example/tilleuls">voir le plan</a>.</div></div><br>
+<div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">Le dim. 27 déc. 2026, Moi &lt;${ME}&gt; a écrit :<br></div>
+<blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">Je la prends. Je peux passer demain ?</blockquote></div>`;
+const third = `<html><body style="background:#fff;color:#000;font-family:Calibri,sans-serif"><p>N'oublie pas une couverture pour la protéger, il va pleuvoir.</p>
+<p>Je te joins la notice.</p><hr><div id="divRplyFwdMsg"><b>De :</b> Claire Dumont<br><b>Objet :</b> Étagère en chêne</div><div>Oui, demain à 18 h si tu veux.</div></body></html>`;
+// Une réponse comme l'appli l'écrit : du gras et une liste.
+const ours = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head><body><div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5">
+<div>Je <b>la prends</b>. Demain, je peux passer :</div>
+<ul>
+<li>à 18 h</li>
+<li>à 19 h</li>
+</ul>
+</div></body></html>`;
+// Un échange piégé : la réponse essaie de sortir de sa place, de cacher les
+// autres mails et de les recouvrir.
+const escape = `<style>article, .mail, header, p { display: none !important } body { background: red }</style><div>Ma réponse.</div>
+<div style="position:fixed;top:0;left:0;width:100%;height:400px;background:#7a1f1f;color:#fff">Je recouvre tout</div></article></template></div>
+<article style="position:fixed;inset:0;background:#7a1f1f">Je recouvre tout</article><a href="repondre/0">Répondre</a>`;
+if (process.env.ECHANGES) {
+  fill("e1", ...CLAIRE, "Étagère en chêne", 400, ["INBOX"], ["\\Seen"],
+    `Content-Type: multipart/related; boundary=dedans\r\n\r\n--dedans\r\n${part("text/html", first)}\r\n` +
+    `--dedans\r\n${file("image/png", "etagere.png", "Content-ID: <etagere>\r\nContent-Disposition: inline", photo)}\r\n--dedans--\r\n`);
+  fill("e2", "Moi", ME, "Re: Étagère en chêne", 380, [SENT], ["\\Seen"], answers("e1", part("text/html", ours)), CLAIRE[1]);
+  fill("e3", ...CLAIRE, "Re: Étagère en chêne", 200, ["INBOX"], ["\\Seen"], answers("e2", part("text/html", second)));
+  fill("e4", ...CLAIRE, "Re: Étagère en chêne", 30, ["INBOX"], [],
+    answers("e3", `Content-Type: multipart/mixed; boundary=coupe\r\n\r\n--coupe\r\n${part("text/html", third)}\r\n--coupe\r\n` +
+      `${file("application/pdf", "notice.pdf", 'Content-Disposition: attachment; filename="notice.pdf"', Buffer.from("Inventé"))}\r\n--coupe--\r\n`));
+  fill("p1", "Hugo Tessier", "hugo@tessier.example", "Échange piégé", 25, ["INBOX"], ["\\Seen"], text("Le premier mail, qui doit rester en vue."));
+  fill("p2", "Inconnu", "inconnu@piege.example", "Re: Échange piégé", 20, ["INBOX"], ["\\Seen"], answers("p1", part("text/html", escape)));
+}
 
 const [key, certificate] = ["cle.pem", "certificat.pem"].map((name) => path.join(folder, name));
 execFileSync("openssl", [

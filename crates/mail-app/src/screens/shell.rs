@@ -1,5 +1,5 @@
 //! The window around the parts, and its keys.
-use super::{content, list, reader, request, settings, sidebar};
+use super::{closing, content, list, reader, request, settings, sidebar};
 use crate::{
     app::{App, Settings},
     toaster,
@@ -69,6 +69,7 @@ fn window(app: &App) -> View {
         .child(content::doubt(app))
         .child(content::picture(app))
         .child(list::crowd(app))
+        .child(closing::dialog(app))
         .child(toaster::host(app))
 }
 
@@ -84,6 +85,7 @@ fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bo
         || app.doubt.with_untracked(Option::is_some)
         || app.picture.with_untracked(Option::is_some)
         || app.crowd.with_untracked(Option::is_some)
+        || app.closing.with_untracked(Option::is_some)
         || app.request.with_untracked(Option::is_some)
     {
         return false;
@@ -150,6 +152,7 @@ fn letter_down(app: &App, letter: &str, repeat: bool) -> bool {
         "z" => app.undo_last(),
         "c" => app.write(),
         "r" => app.with_current(App::reply),
+        "a" => app.with_current(App::reply_all),
         "f" => app.with_current(App::forward),
         "m" => app.with_current(App::edit_draft),
         "/" => focus_search(app),

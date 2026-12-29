@@ -16,7 +16,7 @@ mod sheet;
 mod tasks;
 
 use mail_data::Page;
-use sheet::Sheet;
+use sheet::{Content, Mails, Sheet};
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -52,6 +52,23 @@ fn traps(spy: &str) -> Vec<(&'static str, String)> {
         of("lien", r#"<a href="SPY/lien">Un lien</a>"#),
         of("ailleurs", r#"<meta http-equiv="refresh" content="1;url=SPY/ailleurs">"#),
     ]
+}
+
+/// The same traps in a mail of a conversation: shut in a tree of its own.
+struct Shut(String);
+
+impl Mails for Shut {
+    fn first(&self) -> usize {
+        1
+    }
+
+    fn page(&self, _: usize) -> Option<&Arc<Page>> {
+        None
+    }
+
+    fn html(&self, _: bool, _: &dyn Fn(bool) -> String) -> String {
+        format!("<p id=\"m0\">x</p><div id=\"m1\"><template shadowrootmode=\"open\">{}</template></div>", self.0)
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -91,12 +108,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .child(sheet.view().flex_grow(1.).flex_basis(0.))
                 .child(web_view(&free).flex_grow(1.).flex_basis(0.)),
         );
-        let page = |html: String| Arc::new(Page { html, images: Vec::new(), remote: true, lying: Vec::new() });
+        let page = |html: String| Content::Mail(Arc::new(Page { html, images: Vec::new(), remote: true, lying: Vec::new() }));
         tasks.spawn(async move {
             let mut times = Vec::new();
             // The first one starts the browser; the last ones are what is felt.
             for number in 0..12 {
-                sheet.show(&page(format!("<h1>Mail {number}</h1>{}", "<p>Un paragraphe.</p>".repeat(200))), false);
+                sheet.show(page(format!("<h1>Mail {number}</h1>{}", "<p>Un paragraphe.</p>".repeat(200))), false);
                 let began = Instant::now();
                 while !sheet.is_drawn() && began.elapsed() < Duration::from_secs(30) {
                     zgx::timer::sleep(Duration::from_millis(1)).await;
@@ -115,7 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // One by one, to know which of them calls.
             let mut alone = 0;
             for (name, html) in traps(&spy) {
-                sheet.show(&page(html), false);
+                sheet.show(page(html), false);
                 zgx::timer::sleep(Duration::from_secs(3)).await;
                 let visits = take();
                 alone += visits.len();
@@ -128,17 +145,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 format!("<link rel=\"preconnect\" href=\"{spy}\">"),
                 format!("<iframe src=\"{spy}/cadre\"></iframe>"),
             ] {
-                sheet.show(&page(html), false);
+                sheet.show(page(html), false);
                 zgx::timer::sleep(Duration::from_secs(3)).await;
                 println!("connexion vide, que seul le nettoyage arrête : {:?}", take());
             }
-            sheet.show(&page(whole.clone()), false);
+            sheet.show(page(whole.clone()), false);
             zgx::timer::sleep(WAIT).await;
             let (locked, drawn) = (take(), sheet.is_drawn());
             println!("verrouillé, affiché {drawn} : {} appels {locked:?}", locked.len());
+            sheet.show(Content::Conversation(std::rc::Rc::new(Shut(whole.clone()))), false);
+            zgx::timer::sleep(WAIT).await;
+            let (shut, shut_drawn) = (take(), sheet.is_drawn());
+            println!("dans une conversation, affiché {shut_drawn} : {} appels {shut:?}", shut.len());
             // Said to be on https: this computer's own http address is not made so.
             let image = format!("{whole}<img src=\"{}/permise\">", spy.replace("http:", "https:"));
-            sheet.show(&page(image), true);
+            sheet.show(page(image), true);
             zgx::timer::sleep(WAIT).await;
             let images = take();
             println!("images permises : {} appels {images:?}", images.len());
@@ -149,7 +170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let program = |visits: &[String]| {
                 visits.iter().any(|line| ["/script", "/erreur", "/cadre"].iter().any(|one| line.contains(one)))
             };
-            let good = drawn && alone == 0 && locked.is_empty() && !images.is_empty() && !program(&images) && program(&open);
+            let good = drawn && shut_drawn && alone == 0 && locked.is_empty() && shut.is_empty() && !images.is_empty() && !program(&images) && program(&open);
             std::process::exit(i32::from(!good));
         });
     })?;

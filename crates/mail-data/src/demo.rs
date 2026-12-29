@@ -3,13 +3,18 @@
 mod mails;
 
 use crate::{
-    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, MailId, Mailbox, Message, Person,
-    Place, Query, Role, Service, Summary,
+    Attachment, Before, Blocked, Bold, Change, Draft, Error, Exchange, Folder, Found, Joined, MailId, Mailbox, Message,
+    Person, Place, Query, Role, Service, Summary,
     accounts::addressees,
     search::{Looked, searched},
     text::{fold, preview},
+    threads,
 };
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::collections::HashSet;
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
 
 const HOUR: i64 = 3_600;
 
@@ -19,6 +24,13 @@ struct Mail {
     /// Those in copy, then those in hidden copy.
     copies: [String; 2],
     attachments: Vec<Attachment>,
+    files: Vec<Joined>,
+    /// See [`Draft::instead_of`].
+    instead_of: Option<String>,
+    /// See [`Draft::answers`].
+    answers: Option<MailId>,
+    /// See [`Draft::bold`].
+    bold: Bold,
     /// See [`searched`].
     searched: String,
     /// Its text, folded.
@@ -30,7 +42,19 @@ impl Mail {
         let Summary { from, to, subject, .. } = &summary;
         let searched = searched(&format!("{} {}", from.name, from.address), [&**to].into_iter(), subject);
         let text = fold(&body);
-        Self { summary: Arc::new(summary), body, copies: Default::default(), attachments, searched, text }
+        let summary = Arc::new(summary);
+        Self {
+            summary,
+            body,
+            copies: Default::default(),
+            attachments,
+            files: Vec::new(),
+            instead_of: None,
+            answers: None,
+            bold: Bold::default(),
+            searched,
+            text,
+        }
     }
 }
 
@@ -53,6 +77,8 @@ pub const ACCOUNTS: u32 = 3;
 pub struct Demo {
     number: u32,
     state: Mutex<State>,
+    /// Whether its server is out of reach.
+    cut: AtomicBool,
     clock: fn() -> i64,
 }
 
@@ -61,12 +87,24 @@ impl Demo {
     pub fn new(number: u32, clock: fn() -> i64) -> Self {
         let mut mails = mails::all(number, clock());
         mails.sort_by_key(|mail| std::cmp::Reverse(mail.summary.date));
-        Self { number, state: Mutex::new(State { mails, made: 0 }), clock }
+        Self { number, state: Mutex::new(State { mails, made: 0 }), cut: AtomicBool::new(false), clock }
     }
 
     /// A mailbox with nothing in it yet.
     pub fn empty(number: u32, clock: fn() -> i64) -> Self {
-        Self { number, state: Mutex::new(State { mails: Vec::new(), made: 0 }), clock }
+        Self { number, state: Mutex::new(State { mails: Vec::new(), made: 0 }), cut: AtomicBool::new(false), clock }
+    }
+
+    pub fn cut(&self, cut: bool) {
+        self.cut.store(cut, Ordering::Relaxed);
+    }
+
+    /// Has an answer to the mail `answered` come to the inbox. Answers its id.
+    pub fn answer(&self, answered: &str, address: &str, date: i64) -> String {
+        let Summary { subject, thread, .. } = (*self.state().find(answered).expect("a mail").summary).clone();
+        let id = self.arrive(&subject, address, date);
+        Arc::make_mut(&mut self.state().find(&id).expect("just put").summary).thread = thread;
+        id
     }
 
     /// Has a mail come to the inbox. Answers its id.
@@ -85,6 +123,7 @@ impl Demo {
             seen: false,
             starred: false,
             attached: false,
+            thread: threads::key(&id),
         };
         let at = state.mails.partition_point(|mail| mail.summary.date > date);
         state.mails.insert(at, Mail::new(summary, String::new(), Vec::new()));
@@ -155,6 +194,17 @@ impl Mailbox for Demo {
         Ok(state.mails.iter().filter_map(|mail| Some((find(mail)?, mail.summary.clone()))).collect())
     }
 
+    fn of_threads(&self, wanted: &HashSet<u64>, _: Role) -> Result<Vec<Arc<Summary>>, Error> {
+        let state = self.state();
+        let mails = state.mails.iter().map(|mail| &mail.summary).filter(|mail| wanted.contains(&mail.thread));
+        Ok(mails.filter(|mail| !matches!(mail.folder, Role::Drafts | Role::Trash | Role::Spam)).cloned().collect())
+    }
+
+    fn thread(&self, id: &str) -> Result<Option<u64>, Error> {
+        let mail = self.state().find(id)?.summary.clone();
+        Ok((mail.folder != Role::Drafts).then_some(mail.thread))
+    }
+
     fn written_to(&self) -> Result<Vec<Person>, Error> {
         let query = Query {
             place: Place::Folder(Role::Sent),
@@ -171,6 +221,8 @@ impl Mailbox for Demo {
         let mail = state.find(id)?;
         let Summary { id, folder, from, to, subject, date, .. } = (*mail.summary).clone();
         let [cc, bcc] = mail.copies.clone();
+        let addresses = |line: &str| addressees(line).into_iter().map(|person| person.address).collect();
+        let copied_to = addresses(&cc);
         Ok(Message {
             id,
             folder,
@@ -183,6 +235,13 @@ impl Mailbox for Demo {
             body: mail.body.clone(),
             page: None,
             attachments: mail.attachments.clone(),
+            files: mail.files.clone(),
+            reply_to: mails::reply_to(&mail.summary.from.address),
+            went_to: addresses(&mail.summary.to),
+            copied_to,
+            answers: mail.answers.clone(),
+            instead_of: mail.instead_of.clone(),
+            bold: mail.bold.clone(),
         })
     }
 
@@ -230,6 +289,7 @@ impl Mailbox for Demo {
                 (format!("draft-{}", state.made), false)
             }
         };
+        let answered = draft.answers.as_ref().and_then(|id| state.find(&id.local).ok()).map(|mail| mail.summary.thread);
         let summary = Summary {
             id: self.id(&id),
             folder: Role::Drafts,
@@ -240,10 +300,21 @@ impl Mailbox for Demo {
             date: (self.clock)(),
             seen: true,
             starred,
-            attached: false,
+            attached: !draft.files.is_empty(),
+            thread: answered.unwrap_or_else(|| threads::key(&id)),
         };
         let at = state.mails.partition_point(|mail| mail.summary.date > summary.date);
-        let mail = Mail { copies: [draft.cc, draft.bcc], ..Mail::new(summary, draft.body, Vec::new()) };
+        let attachments =
+            draft.files.iter().map(|file| Attachment { name: file.name.clone(), bytes: file.bytes }).collect();
+        let (copies, instead_of, answers) = ([draft.cc, draft.bcc], draft.instead_of, draft.answers);
+        let mail = Mail {
+            copies,
+            instead_of,
+            answers,
+            files: draft.files,
+            bold: draft.bold,
+            ..Mail::new(summary, draft.body, attachments)
+        };
         state.mails.insert(at, mail);
         Ok(id)
     }
@@ -255,13 +326,18 @@ impl Mailbox for Demo {
         }
     }
 
+    fn drop_draft(&self, id: &str) -> Result<(), Error> {
+        self.state().mails.retain(|mail| mail.summary.id.local != id);
+        Ok(())
+    }
+
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
         let id = self.save_draft(id, draft)?;
         self.change(&id, Change::Move(Role::Sent)).map(drop)
     }
 
     fn exchange(&self, _: bool) -> Result<Exchange, Error> {
-        Ok(Exchange::default())
+        if self.cut.load(Ordering::Relaxed) { Err(Error::Offline) } else { Ok(Exchange::default()) }
     }
 }
 

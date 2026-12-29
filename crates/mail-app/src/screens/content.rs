@@ -2,19 +2,23 @@
 use super::reader::SIDE;
 use crate::{
     app::{App, Peek},
-    files, native, reply,
+    files, native,
+    pen::WEIGHT,
+    reply,
     sheet::Target,
     ui::{self, *},
     with,
 };
-use mail_data::{Message, Page, text::short_line};
+use mail_data::{
+    Bold, Message,
+    text::{short_line, split_quote},
+};
 use mail_store::site;
 use std::{cell::Cell, rc::Rc, sync::Arc};
 use zgx::{
     actions::{Action, KeyBinding, Keymap, Keystroke},
     compose::prelude::*,
     input::{Key, Modifiers},
-    platform::{FilePicker, PlatformService},
     style::ObjectFit,
 };
 
@@ -33,9 +37,49 @@ pub fn plain(body: &str) -> View {
     text(reply::shortened(body)).text_size(15.).line_height(25.).text_wrap(true).selectable(true)
 }
 
-/// A mail as its sender laid it out, with what to do about its images.
-pub fn page(app: &App, page: &Arc<Page>) -> View {
-    let hidden = with!([app, page] move || page.remote && !app.sheet.remote.get());
+/// A draft, with its bold parts.
+pub fn draft(body: &str, bold: &Bold) -> View {
+    let text = reply::shortened(body);
+    if bold.is_empty() {
+        return plain(body);
+    }
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for part in bold.within(0..text.len()).parts() {
+        spans.push(text_span(&text[at..part.start]));
+        spans.push(text_span(&text[part.clone()]).font_weight(WEIGHT));
+        at = part.end;
+    }
+    spans.push(text_span(&text[at..]));
+    rich_text().children(spans).text_size(15.).line_height(25.).text_wrap(true).selectable(true).into()
+}
+
+/// The same in a conversation: what it repeats of the mail above is folded.
+pub fn folded(body: &str) -> View {
+    let (said, quoted) = split_quote(body);
+    if quoted.is_empty() {
+        return plain(body);
+    }
+    let (said, quoted) = (said.trim_end().to_owned(), quoted.to_owned());
+    component(move |cx| {
+        let whole = cx.state(false);
+        let label = text_signal(with!([whole] move || {
+            if whole.get() { "Masquer le texte cité" } else { "Texte cité" }.to_owned()
+        }));
+        let more = ui::plain("Texte cité")
+            .h(28.)
+            .items_center()
+            .child(label.text_size(13.).text_color(MUTED))
+            .on_click(on_or_off(&whole));
+        let quoted = switch_or_none(move || whole.get(), move |whole, _| whole.then(|| plain(&quoted).opacity(0.7)));
+        column().w_full().gap(6.).items_start().child(plain(&said)).child(more).child(quoted.w_full())
+    })
+    .w_full()
+}
+
+/// Mails as their senders laid them out, with what to do about their images.
+pub fn page(app: &App, is_remote: bool) -> View {
+    let hidden = with!([app] move || is_remote && !app.sheet.remote.get());
     let banner = switch_or_none(hidden, with!([app] move |hidden, _| hidden.then(|| banner(&app))));
     let pointed = with!([app] move || app.sheet.pointed());
     let pointed = switch_or_none(pointed, |address, _| address.map(|target| destination(&target)));
@@ -118,6 +162,8 @@ fn destination(target: &Target) -> View {
     let (site, address) = match target {
         Target::Site(url) | Target::Lying(url) => (site(url).map(|site| end_of(&site)), url),
         Target::Mail(address) => (None, address),
+        // Nothing is said of the page's own.
+        _ => return div(),
     };
     row()
         .px(10.)
@@ -136,8 +182,6 @@ fn destination(target: &Target) -> View {
 pub fn files(app: &App, message: &Rc<Message>) -> View {
     let (app, message) = (app.clone(), message.clone());
     component(move |cx| {
-        let platform = cx.try_service::<PlatformService>();
-        let tasks = cx.tasks();
         let count = message.attachments.len();
         let most = cx.state(FILES);
         let one = with!([message] move |at: usize| {
@@ -157,24 +201,7 @@ pub fn files(app: &App, message: &Rc<Message>) -> View {
                 .child(text(weight(file.bytes)).text_size(12.).text_color(FAINT).shrink_0());
             let open = tinted(open, fade(RAISED, 0.), RAISED)
                 .on_click(with!([app, id, name] move || app.open_file(&id, at, name.clone())));
-            let save = with!([app, platform, tasks] move || {
-                let Some(platform) = platform.clone() else { return };
-                let picker = FilePicker {
-                    title: match files::kind(&name) {
-                        files::Kind::Other => "Enregistrer un fichier qui peut lancer un programme".into(),
-                        _ => "Enregistrer la pièce jointe".into(),
-                    },
-                    directory: files::downloads(),
-                    file_name: Some(name.clone()),
-                    ..Default::default()
-                };
-                let (app, id) = (app.clone(), id.clone());
-                tasks.spawn(async move {
-                    if let Ok(Some(path)) = platform.0.save_file(picker).await {
-                        app.save_file(&id, at, path);
-                    }
-                });
-            });
+            let save = with!([app] move || app.ask_where_to_save(&id, at, name.clone()));
             let save = square_button(icon(Icon::Download, 14., FAINT), 28., "Enregistrer", "Enregistrer", save);
             row().items_center().child(open).child(save)
         });

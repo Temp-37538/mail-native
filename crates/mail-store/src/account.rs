@@ -292,6 +292,7 @@ impl Account {
             _ => Ok(()),
         };
         files.into_iter().chain(journals.iter().map(String::as_str)).try_for_each(remove)?;
+        crate::whole::forget(&home.data)?;
         // An agent that was reading may hold it for a moment.
         erase_folder(&home.store())?;
         // Last: the folder is not free for another account until it is empty.

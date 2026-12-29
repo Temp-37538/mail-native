@@ -46,8 +46,9 @@ macro_rules! icons {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Icon { $($name),* }
         impl Icon {
-            fn bytes(self) -> &'static [u8] {
-                match self { $(Icon::$name => include_bytes!(concat!("../assets/icons/", $file, ".svg"))),* }
+            /// As it is written in a page.
+            pub fn drawn(self) -> &'static str {
+                match self { $(Icon::$name => include_str!(concat!("../assets/icons/", $file, ".svg"))),* }
             }
         }
     };
@@ -56,10 +57,10 @@ macro_rules! icons {
 icons! {
     Light = "sun", Dark = "moon",
     Agents = "sparkles", History = "history", Image = "image", Power = "power", Window = "app-window",
-    Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Bell = "bell", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
+    Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Bell = "bell", Bold = "bold", List = "list", Numbers = "list-ordered", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
     Done = "circle-check", Down = "chevron-down", Download = "download",
     Draft = "file-pen-line", Failed = "octagon-x", Folder = "folder", Forward = "forward", Inbox = "inbox",
-    Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Next = "chevron-right", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply",
+    Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Next = "chevron-right", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply", ReplyAll = "reply-all",
     Search = "search", Send = "send", Settings = "settings", Spam = "folder-x", Star = "star", Trash = "trash", Undo = "undo-2", More = "ellipsis", Unblock = "user-check", Write = "square-pen", X = "x",
 }
 
@@ -68,7 +69,7 @@ fn drawing(icon: Icon, filled: bool) -> Arc<SvgData> {
     DRAWINGS.with_borrow_mut(|drawings| {
         let make = || {
             // Finer than drawn, for the strokes of Geist.
-            let source = String::from_utf8_lossy(icon.bytes());
+            let source = icon.drawn();
             let mut source = source.replace("stroke-width=\"2\"", "stroke-width=\"1.75\"");
             if filled {
                 source = source.replace("fill=\"none\"", "fill=\"currentColor\"");

@@ -26,7 +26,7 @@ pub const FILE: &str = "listes.json";
 pub const PARTIAL: &str = "listes.json.partiel";
 /// To raise when `Mail::new` makes something else of the same mail, or when a
 /// line here changes: the files of before are then left aside.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// Those told by their place here, the others by their name.
 const USUAL: [Role; 6] = [Role::Inbox, Role::Drafts, Role::Sent, Role::Archive, Role::Spam, Role::Trash];
@@ -75,6 +75,8 @@ struct Line<'a>(
     /* attached */ bool,
     /* written to */ Vec<(String, String)>,
     /* searched */ #[serde(borrow)] Text<'a>,
+    /* its key */ u64,
+    /* those it answers */ Cow<'a, [u64]>,
 );
 
 /// What the file tells: the state of the store it is from, and its folders.
@@ -118,6 +120,8 @@ pub fn text(
                 summary.attached,
                 mail.to.iter().map(|one| (one.name.clone(), one.address.clone())).collect(),
                 Cow::from(&mail.searched),
+                mail.key,
+                Cow::from(&*mail.answers),
             ));
         }
         let name = if let Role::Own(name) = folder.role { name } else { "" };
@@ -154,7 +158,22 @@ pub fn open(data: &Path, account: u32, previews: &Previews) -> Option<Kept> {
     let flags: Vec<_> = flags.map(Arc::new).collect();
     let previews = previews.known();
     let mail = |line: Line, folder: Role, collection: &str| {
-        let Line(seq, link, place, object, from, address, to, subject, date, attached, written_to, searched) = line;
+        let Line(
+            seq,
+            link,
+            place,
+            object,
+            from,
+            address,
+            to,
+            subject,
+            date,
+            attached,
+            written_to,
+            searched,
+            key,
+            answers,
+        ) = line;
         let flags = flags.get(place)?.clone();
         let preview = object.as_ref().and_then(|object| previews.get(&**object)).map(|words| words.to_string());
         let person = |(name, address)| Person { name, address };
@@ -169,6 +188,7 @@ pub fn open(data: &Path, account: u32, previews: &Previews) -> Option<Kept> {
             seen: flags.contains(SEEN),
             starred: flags.contains(STARRED),
             attached,
+            thread: key,
         };
         Some(Mail {
             seq,
@@ -179,6 +199,8 @@ pub fn open(data: &Path, account: u32, previews: &Previews) -> Option<Kept> {
             object: object.map(|object| PimdirHash(object.into_owned())),
             to: written_to.into_iter().map(person).collect(),
             searched: searched.into_owned(),
+            key,
+            answers: answers.into(),
         })
     };
     let folder = |list: List| {

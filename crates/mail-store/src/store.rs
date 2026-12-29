@@ -3,11 +3,12 @@ use crate::{
     Home, KIND, Right, Rights, Sending,
     account::{Account, NAME},
     agents, asks, body_text,
-    drafts::{self, Drafts, Entry, is_draft},
+    drafts::{self, Drafts, Entry, File, is_draft},
     ear::Ear,
     flags, google,
     index::Held,
     kept::{self, Kept},
+    laid,
     moves::{self, Move, Moves},
     parts::{self, Parts},
     period::{Look, Period, Reached, floor},
@@ -31,15 +32,18 @@ use io_pimdir::{
 };
 use jiff::Timestamp;
 use mail_data::{
-    Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, MailId, Mailbox, Message, Person, Query, Request,
-    Role, Search, Service, Summary,
+    Attachment, Before, Blocked, Change, Draft, Error, Exchange, Folder, Found, Joined, MOST_JOINED, MailId, Mailbox,
+    Message, Person, Query, Request, Role, Search, Service, Summary,
+    rich::{self, Bold},
     search::{Looked, searched},
     text::{address_of, fold, is_address, is_of_outlook, passage, people, short_line},
+    threads,
 };
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
+    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -70,6 +74,8 @@ const LONGEST_NAME: usize = 200;
 const LONGEST_SUBJECT: usize = 1_000;
 /// How many of those a mail goes to are searched here: the index has them all.
 const MOST_SEARCHED: usize = 50;
+/// A mail answers one other, a few at most: its sender writes what they want.
+const MOST_ANSWERED: usize = 4;
 /// Neverest did what it could: what is left waits for the next run.
 const INCOMPLETE: i32 = 4;
 /// How many mails one command moves: Windows cuts a longer one.
@@ -97,6 +103,10 @@ pub(crate) struct Mail {
     pub to: Vec<Person>,
     /// See [`searched`].
     pub searched: String,
+    /// Its number among the conversations, and those of the mails it says it
+    /// answers.
+    pub key: u64,
+    pub answers: Box<[u64]>,
 }
 
 pub(crate) struct Mails {
@@ -282,7 +292,22 @@ fn read_all(reader: &PimdirReader, home: &Home, previews: &Previews) -> Result<V
         }
         folders.push(Mails { role, collection: collection.id, mails });
     }
+    join(&mut folders);
     Ok(folders)
+}
+
+/// Tells each mail its conversation. The trash counts too: a mail deleted still
+/// joins those around it.
+fn join(folders: &mut [Mails]) {
+    let mut joined = threads::Joined::default();
+    let mails = || folders.iter().flat_map(|folder| &folder.mails);
+    mails().for_each(|mail| joined.join(mail.key, &mail.answers));
+    for mail in folders.iter_mut().flat_map(|folder| &mut folder.mails) {
+        let thread = joined.thread(mail.key);
+        if mail.summary.thread != thread {
+            mail.summary = Arc::new(Summary { thread, ..(*mail.summary).clone() });
+        }
+    }
 }
 
 /// The mails of a folder, the latest first. Each page is made into mails at
@@ -361,6 +386,9 @@ impl Mail {
         let author = format!("{} {}", from.name, from.address);
         let searched = searched(&author, others.iter().map(String::as_str), &subject);
         let preview = object.as_ref().and_then(|object| previews.known().get(object.as_str()).map(|p| p.to_string()));
+        let key = threads::key(mail.as_ref().and_then(|mail| mail.message_id.as_deref()).unwrap_or(link.as_str()));
+        let answers = mail.as_ref().map(|mail| &*mail.in_reply_to).unwrap_or_default();
+        let answers = answers.iter().take(MOST_ANSWERED).map(|id| threads::key(id)).collect();
         let summary = Summary {
             id: MailId { account, local: id(seq, collection) },
             folder,
@@ -372,9 +400,10 @@ impl Mail {
             seen: flags.contains(SEEN),
             starred: flags.contains(STARRED),
             attached: mail.and_then(|mail| mail.attachment).unwrap_or_default(),
+            thread: key,
         };
         let flags = Arc::new(flags);
-        Self { seq, link, still: None, summary: Arc::new(summary), flags, object, to: known, searched }
+        Self { seq, link, still: None, summary: Arc::new(summary), flags, object, to: known, searched, key, answers }
     }
 }
 
@@ -447,6 +476,7 @@ impl State {
         for (goal, mail) in returning {
             keep_shown(&mut self.folders, &goal, mail);
         }
+        join(&mut self.folders);
         self.stamp = Some(stamp);
         Ok(())
     }
@@ -603,8 +633,9 @@ impl State {
     }
 
     /// Those a mail is copied to, then those it is copied to unseen by the
-    /// others: their names, and their addresses for a draft, to be sent.
-    fn copies(&self, id: &str) -> Result<[String; 2], Error> {
+    /// others: their names, and their addresses for a draft, to be sent. Then
+    /// the addresses it went to, and was copied to.
+    fn copies(&self, id: &str) -> Result<([String; 2], [Vec<String>; 2]), Error> {
         let (folder, mail) = self.find(id)?;
         let Some(reader) = &self.reader else { return Ok(Default::default()) };
         let place = mail.still.as_deref().unwrap_or(&folder.collection);
@@ -613,7 +644,9 @@ impl State {
         let is_draft = folder.role == Role::Drafts;
         let told =
             |one: &PimdirAddress| if is_draft { one.address.clone() } else { short_line(name(one), LONGEST_NAME) };
-        Ok([&summary.cc, &summary.bcc].map(|all| all.iter().map(told).collect::<Vec<_>>().join(", ")))
+        let copies = [&summary.cc, &summary.bcc].map(|all| all.iter().map(told).collect::<Vec<_>>().join(", "));
+        let addresses = |all: &Vec<PimdirAddress>| all.iter().map(|one| one.address.clone()).collect();
+        Ok((copies, [&summary.to, &summary.cc].map(addresses)))
     }
 
     /// The number Gmail gave a mail in this folder.
@@ -758,6 +791,16 @@ impl Store {
         })
     }
 
+    /// The name of the file of drafts that could not be understood, now aside.
+    pub fn drafts_aside(&self) -> Option<String> {
+        lock(&self.state).drafts.aside.clone()
+    }
+
+    /// Where the files are that go with its drafts.
+    pub fn joined(&self) -> Vec<PathBuf> {
+        lock(&self.state).drafts.files().map(|file| file.path.clone()).collect()
+    }
+
     pub(crate) fn home(&self) -> &Home {
         &self.home
     }
@@ -808,7 +851,12 @@ impl Store {
 
     /// Puts what an agent wrote among the drafts.
     pub(crate) fn save_of_agent(&self, draft: Draft) -> Result<String, Error> {
-        self.own()?.drafts.save_of_agent(draft, Timestamp::now().as_second())
+        let answers = draft.answers.clone();
+        let id = self.own()?.drafts.save_of_agent(draft, Timestamp::now().as_second())?;
+        if let Some(answers) = answers {
+            let _ = self.follow(&id, &answers);
+        }
+        Ok(id)
     }
 
     /// Has the person see what an agent wants to send, before it leaves.
@@ -1185,7 +1233,7 @@ impl Store {
     }
 
     /// The mail as it leaves, built by Himalaya.
-    fn compose(&self, draft: &Draft, source: Option<Vec<u8>>) -> Result<Vec<u8>, Error> {
+    fn compose(&self, draft: &Draft, thread: Option<String>) -> Result<Vec<u8>, Error> {
         // One of its own: an agent may send at the same time.
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
@@ -1202,6 +1250,7 @@ impl Store {
         let subject = draft.subject.split_whitespace().collect::<Vec<_>>().join(" ");
         options.push(format!("--subject={subject}"));
         options.push(format!("--body-file={}", text.to_string_lossy()));
+        options.extend(draft.files.iter().map(|file| format!("--attach={}", file.path.to_string_lossy())));
         let arguments: Vec<&str> =
             ["message", "compose"].into_iter().chain(options.iter().map(String::as_str)).collect();
         let output = tools::command(&self.home.tools.himalaya, &self.home.himalaya_config(), &arguments).output();
@@ -1211,20 +1260,26 @@ impl Store {
             self.home.log("envoi", &String::from_utf8_lossy(&output.stderr));
             return Err(Error::Storage("Le mail n'a pas pu être préparé.".into()));
         }
-        let mut message = source.map(|source| thread_fields(&source)).unwrap_or_default();
+        let mut message = thread.unwrap_or_default();
         message += &String::from_utf8_lossy(&output.stdout);
-        Ok(message.replace("\r\n", "\n").replace('\n', "\r\n").into_bytes())
+        let message = message.replace("\r\n", "\n");
+        let message = match rich::html(&draft.body, &draft.bold) {
+            Some(page) => laid::with_page(&message, &page)
+                .ok_or_else(|| Error::Storage("Le mail n'a pas pu être mis en page.".into()))?,
+            None => message,
+        };
+        Ok(message.replace('\n', "\r\n").into_bytes())
     }
 
-    fn enqueue_mail(&self, draft: Draft, recipients: Vec<String>) -> Result<PimdirActionHandle, Error> {
-        let (sent, source) = {
+    fn enqueue_mail(&self, saved: &str, draft: Draft, recipients: Vec<String>) -> Result<PimdirActionHandle, Error> {
+        let (sent, thread) = {
             let state = self.state()?;
             let sent = state.folder(Role::Sent).or(state.folder(Role::Inbox)).map(|folder| folder.collection.clone());
             let sent =
                 sent.ok_or_else(|| Error::Refused("Attends la fin de la première réception, puis renvoie-le.".into()))?;
-            (sent, draft.answers.as_ref().and_then(|id| self.body(&state, &id.local).ok()))
+            (sent, state.drafts.get(saved)?.thread.clone())
         };
-        let message = self.compose(&draft, source)?;
+        let message = self.compose(&draft, thread)?;
         let mut queue = self.queue()?;
         let submit = PimdirSubmit {
             source: queue.performer(&sent, "mail.submit", None).map_err(told)?,
@@ -1498,6 +1553,19 @@ impl Store {
         Ok(exchange)
     }
 
+    /// Keeps with a draft what makes it follow the mail it answers, unless it
+    /// is there: that mail may move, or leave this computer, before it does.
+    fn follow(&self, draft: &str, answers: &MailId) -> Result<(), Error> {
+        // Every few seconds as it is written: the folders are not read for it.
+        if self.own()?.drafts.get(draft)?.thread.is_some() {
+            return Ok(());
+        }
+        let mut state = self.state()?;
+        // Without it, the answer leaves all the same, alone.
+        let Ok(source) = self.body(&state, &answers.local) else { return Ok(()) };
+        state.drafts.set_thread(draft, thread_fields(&source))
+    }
+
     fn body(&self, state: &State, id: &str) -> Result<Vec<u8>, Error> {
         let (_, mail) = state.find(id)?;
         let reader = state.reader.as_ref().ok_or(Error::Missing)?;
@@ -1509,18 +1577,42 @@ impl Store {
     }
 }
 
+/// The fields a mail begins with, one on each line.
+fn headers(source: &[u8]) -> String {
+    let headers = String::from_utf8_lossy(&source[..source.len().min(64 * 1024)]).replace("\r\n", "\n");
+    headers.split("\n\n").next().unwrap_or_default().replace("\n ", " ").replace("\n\t", " ")
+}
+
+/// The first field of this name.
+fn field<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    let mut fields = headers.lines().filter_map(|line| line.split_once(':'));
+    fields.find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim())
+}
+
+/// Where the mail asks its answers to go, when that is not to `sender` alone.
+/// Whoever wrote it chose these: a single one that is not a plain address, or
+/// more of them than can be shown, and the answer goes to the sender.
+fn reply_to(source: &[u8], sender: &str) -> Vec<String> {
+    /// How many, and how long the field.
+    const MOST: (usize, usize) = (10, 4_000);
+    let headers = headers(source);
+    let Some(asked) = field(&headers, "Reply-To").filter(|asked| asked.len() <= MOST.1) else { return Vec::new() };
+    let mut known = HashSet::new();
+    let mut all: Vec<String> = mail::addresses(asked).into_iter().map(|one| one.address).collect();
+    all.retain(|address| known.insert(address.to_lowercase()));
+    let is_plain = all.len() <= MOST.0 && all.iter().all(|address| is_address(address));
+    let is_elsewhere = all.iter().any(|address| !address.eq_ignore_ascii_case(sender));
+    if is_plain && is_elsewhere { all } else { Vec::new() }
+}
+
 /// What makes the answer to `source` follow it in a conversation.
 fn thread_fields(source: &[u8]) -> String {
-    let headers = String::from_utf8_lossy(&source[..source.len().min(64 * 1024)]).replace("\r\n", "\n");
-    let headers = headers.split("\n\n").next().unwrap_or_default().replace("\n ", " ").replace("\n\t", " ");
-    let field = |name: &str| {
-        let mut fields = headers.lines().filter_map(|line| line.split_once(':'));
-        fields.find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim().to_owned())
-    };
+    let headers = headers(source);
+    let field = |name: &str| field(&headers, name);
     // Whoever wrote the mail chose them: only plain ones go in the answer.
     let plain = |id: &String| id.len() <= 900 && id.chars().all(|c| c.is_ascii_graphic() && !"<>".contains(c));
-    let Some(id) = field("Message-ID").and_then(|id| mail::message_id(&id)).filter(plain) else { return String::new() };
-    let mut thread = mail::message_ids(&field("References").or_else(|| field("In-Reply-To")).unwrap_or_default());
+    let Some(id) = field("Message-ID").and_then(mail::message_id).filter(plain) else { return String::new() };
+    let mut thread = mail::message_ids(field("References").or_else(|| field("In-Reply-To")).unwrap_or_default());
     thread.retain(|known| *known != id && plain(known));
     // The first of the conversation, then its latest.
     if thread.len() > 20 {
@@ -1535,6 +1627,18 @@ fn thread_fields(source: &[u8]) -> String {
 fn addresses(line: &str) -> Result<Vec<String>, Error> {
     let refusal = |one: &str| Error::Refused(format!("Cette adresse n'est pas complète : {one}"));
     people(line).map(|one| address_of(one).ok_or_else(|| refusal(one))).collect()
+}
+
+/// Whether the files of a mail are still there, and may leave together.
+fn check_files(files: &[Joined]) -> Result<(), Error> {
+    if let Some(gone) = files.iter().find(|file| !file.path.is_file()) {
+        let about = format!("La pièce jointe « {} » n'est plus là. Retire-la, puis joins-la de nouveau.", gone.name);
+        return Err(Error::Refused(about));
+    }
+    match files.iter().map(|file| file.bytes).sum::<u64>() > MOST_JOINED {
+        true => Err(Error::Refused("Les pièces jointes dépassent 25 Mo : le mail serait refusé.".into())),
+        false => Ok(()),
+    }
 }
 
 /// All those a mail goes to, each one once.
@@ -1649,6 +1753,29 @@ impl Mailbox for Store {
         Ok(list)
     }
 
+    fn of_threads(&self, wanted: &HashSet<u64>, first: Role) -> Result<Vec<Arc<Summary>>, Error> {
+        let state = self.state()?;
+        let is_shown = |role: Role| !matches!(role, Role::Drafts | Role::Trash | Role::Spam);
+        let mut order: Vec<&Mails> = state.folders.iter().filter(|folder| is_shown(folder.role)).collect();
+        order.sort_by_key(|folder| match folder.role {
+            role if role == first => 0,
+            Role::Inbox => 1,
+            Role::Own(_) => 3,
+            _ => 2,
+        });
+        let mut once = HashSet::new();
+        let mails = order.iter().flat_map(|folder| &folder.mails).filter(|mail| wanted.contains(&mail.summary.thread));
+        Ok(mails.filter(|mail| once.insert(mail.seq)).map(|mail| mail.summary.clone()).collect())
+    }
+
+    fn thread(&self, id: &str) -> Result<Option<u64>, Error> {
+        if is_draft(id) {
+            return Ok(None);
+        }
+        let mail = self.state()?.find(id)?.1.summary.clone();
+        Ok((mail.folder != Role::Drafts).then_some(mail.thread))
+    }
+
     fn written_to(&self) -> Result<Vec<Person>, Error> {
         let state = self.state()?;
         let sent = state.folders.iter().filter(|folder| folder.role == Role::Sent);
@@ -1659,6 +1786,7 @@ impl Mailbox for Store {
         let state = self.state()?;
         if is_draft(id) {
             let entry = state.drafts.get(id)?.clone();
+            let bold = Bold::of(entry.bold, &entry.body);
             return Ok(Message {
                 id: self.id(id),
                 folder: Role::Drafts,
@@ -1670,7 +1798,18 @@ impl Mailbox for Store {
                 date: entry.date,
                 body: entry.body,
                 page: None,
-                attachments: Vec::new(),
+                attachments: entry
+                    .files
+                    .iter()
+                    .map(|File { name, bytes, .. }| Attachment { name: name.clone(), bytes: *bytes })
+                    .collect(),
+                files: entry.files.into_iter().map(|File { name, bytes, path }| Joined { name, bytes, path }).collect(),
+                reply_to: Vec::new(),
+                went_to: Vec::new(),
+                copied_to: Vec::new(),
+                answers: entry.answers.map(|local| self.id(&local)),
+                instead_of: entry.instead_of,
+                bold,
             });
         }
         let body = self.body(&state, id)?;
@@ -1680,11 +1819,31 @@ impl Mailbox for Store {
             // It can be sent from here: to these, not to what they call themselves.
             to = mail.to.iter().map(|one| &*one.address).collect::<Vec<_>>().join(", ");
         }
-        let [cc, bcc] = state.copies(&id.local)?;
+        let ([cc, bcc], [went_to, copied_to]) = state.copies(&id.local)?;
         // The rest is work on this mail alone.
         drop(state);
         let Parts { page, attachments } = Parts::of(&body);
-        Ok(Message { id, folder, from, to, cc, bcc, subject, date, body: body_text(&body), page, attachments })
+        let (reply_to, body) = (reply_to(&body, &from.address), body_text(&body));
+        Ok(Message {
+            id,
+            folder,
+            from,
+            to,
+            cc,
+            bcc,
+            subject,
+            date,
+            body,
+            page,
+            attachments,
+            files: Vec::new(),
+            reply_to,
+            went_to,
+            copied_to,
+            answers: None,
+            instead_of: None,
+            bold: Bold::default(),
+        })
     }
 
     fn passage(&self, id: &str, words: &[String]) -> Result<Option<String>, Error> {
@@ -1701,6 +1860,10 @@ impl Mailbox for Store {
     fn attachment(&self, id: &str, at: usize) -> Result<Vec<u8>, Error> {
         let body = {
             let state = self.state()?;
+            if is_draft(id) {
+                let file = state.drafts.get(id)?.files.get(at).ok_or(Error::Missing)?;
+                return Ok(fs::read(&file.path)?);
+            }
             self.body(&state, id)?
         };
         parts::attachment(&body, at).ok_or(Error::Missing)
@@ -1807,18 +1970,35 @@ impl Mailbox for Store {
     }
 
     fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error> {
-        self.own()?.drafts.save(id, draft, Timestamp::now().as_second())
+        let answers = draft.answers.clone();
+        let id = self.own()?.drafts.save(id, draft, Timestamp::now().as_second())?;
+        if let Some(answers) = answers {
+            // Saved all the same.
+            let _ = self.follow(&id, &answers);
+        }
+        Ok(id)
+    }
+
+    fn drop_draft(&self, id: &str) -> Result<(), Error> {
+        let mut state = self.own()?;
+        // Once sent, it is what is left to tell what became of it.
+        if state.drafts.get(id).is_ok_and(|entry| entry.leaving.is_some()) {
+            return Err(Error::Missing);
+        }
+        state.drafts.remove(id)
     }
 
     fn check(&self, draft: &Draft) -> Result<(), Error> {
-        all_recipients(draft).map(drop)
+        all_recipients(draft)?;
+        check_files(&draft.files)
     }
 
     fn send(&self, id: Option<&str>, draft: Draft) -> Result<(), Error> {
         let recipients = all_recipients(&draft)?;
+        check_files(&draft.files)?;
         // A draft first: nothing that follows can lose it.
         let saved = self.save_draft(id, draft.clone())?;
-        let outcome = self.enqueue_mail(draft, recipients);
+        let outcome = self.enqueue_mail(&saved, draft, recipients);
         let mut state = self.own()?;
         match outcome {
             Ok(row) => {
@@ -2105,6 +2285,24 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_goes_where_the_mail_asks() {
+        let asked = |field: &str| reply_to(format!("From: a@b.example\r\n{field}\r\n\r\nx").as_bytes(), "A@b.example");
+        assert_eq!(asked("Reply-To: \"Martin, Zoé\" <zoe@c.example>"), ["zoe@c.example"]);
+        assert_eq!(asked("reply-to: a@b.example,\r\n <l@c.example>, L@c.example"), ["a@b.example", "l@c.example"]);
+        // Nothing asked, the sender, no address, one that hides another, too many.
+        let hidden = format!("Reply-To: <zoe@c.example{}l@c.example>", " ".repeat(300));
+        let many = format!("Reply-To: {}", (0..11).map(|at| format!("p{at}@c.example,")).collect::<String>());
+        let long = format!("Reply-To: {}", "zoe@c.example,".repeat(400));
+        let refused =
+            ["X: y", "Reply-To: A@B.example", "Reply-To:", "Reply-To: zoe, l@c.example", &hidden, &many, &long];
+        for field in refused {
+            assert!(asked(field).is_empty(), "{field}");
+        }
+        // What the text says is not asked by the mail.
+        assert!(reply_to(b"Subject: x\r\n\r\nReply-To: zoe@c.example", "a@b.example").is_empty());
+    }
+
+    #[test]
     fn an_answer_follows_its_conversation() {
         let source = b"Message-ID: <c@x>\r\nReferences: <a@x>\r\n <b@x>\r\nSubject: x\r\n\r\nMessage-ID: <no@x>";
         assert_eq!(thread_fields(source), "In-Reply-To: <c@x>\nReferences: <a@x>\n <b@x>\n <c@x>\n");
@@ -2375,6 +2573,8 @@ mod tests {
             to: vec![address("Léa  F", "lea@boite.example")],
             cc: vec![address("Max", "max@boite.example")],
             date: Some("2026-01-01T10:00:00Z".into()),
+            message_id: Some("a@x".into()),
+            in_reply_to: vec!["b@x".into()],
             ..Default::default()
         };
         trial.put_with("Envoyés", 1, &[SEEN], summary);
@@ -2384,10 +2584,50 @@ mod tests {
         let expected = concat!(
             r#""mails":[[1,"mid:1",0,null,"Zoé","zoe@boite.example","Léa F","Été 2026",1767261600,false,"#,
             r#"[["Léa F","lea@boite.example"]],"zoe zoe@boite.example\nlea f lea@boite.example, "#,
-            r#"max max@boite.example\nete 2026"]]}]}"#,
+            r#"max max@boite.example\nete 2026",16621852846708502484,[47622155325163269]]]}]}"#,
         );
         assert_eq!(mails, expected);
-        assert!(text.starts_with("{\"format\":1,"));
+        assert!(text.starts_with("{\"format\":2,"));
+    }
+
+    #[test]
+    fn a_conversation_follows_what_comes_and_goes() {
+        let mut trial = Trial::new("conversation");
+        for (name, role) in [("INBOX", Some("inbox")), ("Envoyés", Some("sent")), ("Corbeille", Some("trash"))] {
+            trial.folder(name, role);
+        }
+        let put = |trial: &mut Trial, folder: &str, number: u32, answered: Option<u32>| {
+            let summary = mail::PimdirMailSummary {
+                subject: format!("Mail {number}"),
+                message_id: Some(format!("{number}@x")),
+                in_reply_to: answered.map(|answered| format!("{answered}@x")).into_iter().collect(),
+                ..Default::default()
+            };
+            trial.put_with(folder, number, &[], summary);
+        };
+        let thread = |trial: &Trial, number: u32| {
+            let mut mails = trial.state.folders.iter().flat_map(|folder| &folder.mails);
+            mails.find(|mail| mail.summary.subject == format!("Mail {number}")).unwrap().summary.thread
+        };
+        put(&mut trial, "INBOX", 1, None);
+        put(&mut trial, "INBOX", 3, Some(2));
+        put(&mut trial, "INBOX", 28, None);
+        trial.update();
+        assert!(thread(&trial, 1) != thread(&trial, 3));
+        // The one between them comes last.
+        put(&mut trial, "Envoyés", 2, Some(1));
+        assert!(trial.update(), "the others were left alone");
+        assert!(thread(&trial, 1) == thread(&trial, 3) && thread(&trial, 1) == thread(&trial, 2));
+        assert!(thread(&trial, 28) != thread(&trial, 1));
+        let text = trial.state.lists_to_keep();
+        trial.drop_mail("Envoyés", 2);
+        put(&mut trial, "Corbeille", 2, Some(1));
+        assert!(trial.update());
+        assert_eq!(thread(&trial, 1), thread(&trial, 3));
+        // The same after a start, from the lists kept.
+        kept::keep(&trial.home.data, &text.unwrap_or_else(|| trial.state.lists_to_keep().unwrap())).unwrap();
+        assert!(trial.start_again());
+        assert_eq!(thread(&trial, 1), thread(&trial, 3));
     }
 
     #[test]

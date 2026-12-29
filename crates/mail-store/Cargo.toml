@@ -25,6 +25,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Reads the address of a link as a browser does.
 url = "2"
+# Reads a whole page as a browser does, to put it whole beside others.
+scraper = { version = "0.29", default-features = false }
+ego-tree = "0.11"
 
 # Tells Windows that a file comes from the internet.
 [target.'cfg(windows)'.dependencies]

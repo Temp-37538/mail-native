@@ -39,6 +39,21 @@
 - Son inspection du 25/12/2026 : les réponses donnent l'heure de la dernière relève au lieu de « up to date », disent quand la recherche est incomplète, et `relever` va chercher les nouveaux mails. Depuis le 26 décembre, le serveur prévient l'appli (IDLE, par Carillon).
 - Un envoi mis en file par un autre programme que la fenêtre devient un brouillon.
 
+## Écrire et répondre
+
+- 27 décembre 2026 : fermer juste après « Envoyer » ne retarde plus le mail, répondre à son propre envoi s'adresse aux bonnes personnes, une réponse reprise des brouillons reste dans sa conversation, un fichier de brouillons abîmé ne bloque plus le compte. Essayé et validé par le propriétaire (exe 0.1.184). Voir `crates/mail-app/README.md`, « Les réglages ».
+- 27 décembre 2026 : joindre des fichiers à un mail, et garder ceux d'un mail transféré. Essayé et validé par le propriétaire (exe 0.1.184).
+- 27 décembre 2026 : « Répondre à tous », bouton et touche A. Essayé et validé par le propriétaire (exe 0.1.184).
+- 27 décembre 2026 : gras, listes et une signature par adresse. Essayé sur le faux Gmail et dans la fenêtre sous Linux. Essayé et validé par le propriétaire (exe 0.1.184). L'italique n'a pas été demandé.
+- 28 décembre 2026 : un mail venu d'une autre de ses adresses était pris pour un mail envoyé : « Répondre » s'adressait à tous ses destinataires, soi compris, et « Répondre à tous » manquait. Corrigé. Essayé et validé par le propriétaire (exe 0.1.184).
+- 28 décembre 2026 : une signature réglée pendant l'écriture d'un mail n'y était pas ajoutée. Corrigé. Essayé et validé par le propriétaire (exe 0.1.184).
+
+## Conversations
+
+- 27 décembre 2026 : les mails d'un même échange tiennent sur une ligne et se lisent à la suite. Essayé sous Linux sur un faux Gmail. Essayé et validé par le propriétaire (exe 0.1.184). Voir `crates/mail-app/README.md`, « Les conversations ».
+- 28 décembre 2026 : après son essai, « Répondre » en bouton blanc au bas d'une conversation et d'un mail, et la même police dans tous les mails : une conversation avec un mail mis en page passait en Segoe UI et en Arial. Essayé et validé par le propriétaire (exe 0.1.184).
+- 29 décembre 2026 : le texte reste désagréable à lire pour le propriétaire, même en zoomant. Une autre police est à l'étude, rien n'est choisi.
+
 ## Sécurité
 
 - 25 décembre 2026 : destinataires, mails démesurés et téléchargements des agents revus, puis liens, brouillons, envoi, pièces jointes et retrait d'un compte. À essayer par le propriétaire. Voir `crates/mail-app/README.md`.
@@ -46,6 +61,12 @@
 ## Notifications
 
 - 27 décembre 2026 : Windows annonce les nouveaux mails quand la fenêtre n'est pas devant. Essayé et validé par le propriétaire (exe 0.1.151, puis l'adresse qui reçoit retirée à sa demande). Voir `crates/mail-app/README.md`, « Les réglages ».
+- 27 décembre 2026 : un bouton de la notification copie le code de connexion reçu par mail. Essayé et validé par le propriétaire (exe 0.1.184).
+- 28 décembre 2026 : la notification montre autant de texte que celle de Spark (tout le début gardé du mail, Windows coupe). Essayé et validé par le propriétaire (exe 0.1.184).
+
+## Ouverture
+
+- 28 décembre 2026 : fermée agrandie, la fenêtre ne semble plus s'écraser au lancement, comme dans `iptv-native`. Essayé et validé par le propriétaire (exe 0.1.184). Voir `crates/mail-app/README.md`, « À savoir ».
 
 ## Vitesse
 

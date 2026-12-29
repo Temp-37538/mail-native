@@ -1,28 +1,32 @@
 //! What the screens share: the mailbox, what is listed, the mail open.
 use crate::{
-    arrivals::{self, Arrivals},
-    clock, files,
+    arrivals::{self, Arrivals, Notice},
+    clock,
+    conversation::{self, Opened},
+    files,
     layout::Layout,
+    pen::Pen,
     preferences::Preferences,
     reply,
     sheet::{Sheet, Target},
+    signing,
     tasks::Tasks,
     toaster::{Kind, Toast, Toasts},
     ui::thousands,
 };
 use mail_data::{
-    Accounts, Before, Change, Draft, Error, Exchange, Folder, Found, MailId, Message, Person, Place, Query, Request,
-    Role, Search, Service, Summary, accounts::Look,
+    Accounts, Before, Bold, Change, Draft, Error, Exchange, Folder, Found, Joined, MailId, Message, Person, Place,
+    Query, Request, Role, Search, Service, Summary, Thread, accounts::Look,
 };
-use mail_store::Period;
+use mail_store::{Period, Signature};
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Deref,
     path::PathBuf,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -32,7 +36,7 @@ use zgx::{
     compose::{NodeHandle, RowAlign},
     image::ImageData,
     input::Modifiers,
-    platform::PlatformService,
+    platform::{FilePicker, PlatformService},
     reactive::{Runtime, Signal},
 };
 
@@ -61,6 +65,10 @@ const REST_MOST: Duration = Duration::from_secs(100);
 /// Why Microsoft takes no mail from here, for a recent account mostly.
 const BLOCKED: &str =
     "Microsoft n'autorise pas cette boîte à envoyer depuis une autre appli que la sienne. Envoie depuis outlook.com.";
+/// How often what is being written is saved.
+const KEEP_EVERY: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(5) };
+/// How often an app that is to close looks whether its mails have left.
+const CLOSE_EVERY: Duration = Duration::from_millis(100);
 /// How often what arrives is shown, the first time.
 const SHOW_EVERY: Duration = Duration::from_secs(3);
 /// A place, for all the accounts or for one.
@@ -78,13 +86,25 @@ const MANY: usize = 50;
 
 /// The title over an answer.
 const ANSWER: &str = "Répondre";
+const ANSWER_ALL: &str = "Répondre à tous";
 
 /// A mail being written.
 pub struct Writing {
     pub title: &'static str,
-    /// The draft it is saved over.
+    /// The draft that was opened.
     id: Option<MailId>,
     start: Draft,
+    /// Where it is kept, for the worker thread alone: what is asked there is
+    /// done in order, and each finds what the one before left.
+    kept: Arc<Mutex<Kept>>,
+    /// What it was when last saved, and in which account.
+    saved: RefCell<(Option<u32>, Draft)>,
+    /// Whether it was saved by itself since it is open.
+    is_kept: Cell<bool>,
+    /// Being saved by itself: the next time waits for it.
+    saving: Cell<bool>,
+    /// Whether `problem` is that it could not be.
+    is_unsaved: Cell<bool>,
     /// The account it leaves from.
     pub from: Signal<u32>,
     pub to: Signal<String>,
@@ -93,6 +113,14 @@ pub struct Writing {
     pub bcc: Signal<String>,
     pub subject: Signal<String>,
     pub body: Signal<String>,
+    /// The parts of the text in bold.
+    pub bold: Signal<Bold>,
+    /// What it was signed with, and for which address.
+    signed: RefCell<(u32, Signature)>,
+    /// The files that go with it.
+    pub files: Signal<Vec<Joined>>,
+    /// How many times some are being copied, to go with it.
+    pub joining: Signal<usize>,
     /// Why it could not be sent.
     pub problem: Signal<Option<String>>,
     /// Being handed over: a second press sends nothing more.
@@ -208,29 +236,123 @@ pub enum Link {
     Failed(String),
 }
 
+/// The draft of a mail being written.
+struct Kept {
+    /// The one that was opened, as it was.
+    opened: Option<(MailId, Draft)>,
+    /// The one it is saved over.
+    id: Option<MailId>,
+    /// Whether the one opened was written over.
+    is_changed: bool,
+    /// The app is closing: what was still asked comes too late.
+    is_over: bool,
+}
+
+impl Kept {
+    fn opened(&self) -> Option<&MailId> {
+        self.opened.as_ref().map(|(id, _)| id)
+    }
+
+    /// The draft to save over in this account.
+    fn place(&self, from: u32) -> Option<MailId> {
+        [self.id.as_ref(), self.opened()].into_iter().flatten().find(|id| id.account == from).cloned()
+    }
+
+    /// It is now in the draft `id`: the one made before, if another, goes.
+    fn settle(&mut self, accounts: &Accounts, id: Option<MailId>) {
+        self.is_changed |= id.is_some() && id.as_ref() == self.opened();
+        let before = std::mem::replace(&mut self.id, id);
+        if let Some(before) = before.filter(|before| self.id.as_ref() != Some(before) && self.opened() != Some(before))
+        {
+            // One draft too many loses nothing.
+            let _ = accounts.drop_draft(&before);
+        }
+    }
+
+    /// The person is done with it: the one opened does not stay behind in
+    /// another account.
+    fn leave(&self, accounts: &Accounts, from: u32) {
+        if let Some(id) = self.opened().filter(|id| id.account != from) {
+            let _ = accounts.change(id, Change::Move(Role::Trash));
+        }
+    }
+
+    fn save(&mut self, accounts: &Accounts, from: u32, draft: Draft) -> Result<MailId, Error> {
+        let id = accounts.save_draft(self.place(from).as_ref(), from, draft)?;
+        self.settle(accounts, Some(id.clone()));
+        Ok(id)
+    }
+
+    /// Puts all back as it was before the mail was opened.
+    fn forget(&mut self, accounts: &Accounts) -> Result<(), Error> {
+        self.settle(accounts, self.opened().cloned());
+        if let Some((id, draft)) = self.opened.as_ref().filter(|_| std::mem::take(&mut self.is_changed)) {
+            accounts.save_draft(Some(id), id.account, draft.clone())?;
+        }
+        Ok(())
+    }
+}
+
+/// A panic while it was held left it as it was.
+fn hold(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
+    kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl Writing {
     fn draft(&self) -> Draft {
         let [to, cc, bcc] = [&self.to, &self.cc, &self.bcc].map(Peek::get_untracked);
         let [subject, body] = [&self.subject, &self.body].map(Peek::get_untracked);
-        Draft { to, cc, bcc, subject, body, answers: self.start.answers.clone() }
+        let Draft { answers, instead_of, .. } = self.start.clone();
+        let (files, bold) = (self.files.get_untracked(), self.bold.get_untracked());
+        Draft { to, cc, bcc, subject, body, answers, instead_of, files, bold }
+    }
+
+    /// Whether nothing was written but the signature.
+    fn is_blank(&self, draft: &Draft) -> bool {
+        let signature = &self.signed.borrow().1.text;
+        let is_bare = !signature.is_empty() && draft.body.trim() == signature.trim();
+        draft.is_empty() || (is_bare && Draft { body: String::new(), ..draft.clone() }.is_empty())
+    }
+
+    /// The mail leaves from another address, which has its own signature, or that
+    /// of its address was changed.
+    pub fn sign_again(&self, pen: &Pen, from: u32, signature: Signature) {
+        let (before, old) = self.signed.borrow().clone();
+        if before != from || old != signature {
+            pen.change(|page| signing::resigned(page, &old, &signature));
+            self.signed.replace((from, signature));
+        }
+    }
+
+    /// What is not saved yet, to do so while it is written.
+    fn unsaved(&self) -> Option<(u32, Draft)> {
+        let (from, draft) = (self.from.get_untracked(), self.draft());
+        let (account, saved) = &*self.saved.borrow();
+        let moved = account.is_some_and(|account| account != from);
+        (!self.leaving.get() && !self.is_blank(&draft) && (moved || draft != *saved)).then_some((from, draft))
     }
 
     /// What is to be kept of it, if anything was typed.
     fn changed(&self) -> Option<Draft> {
         let draft = self.draft();
         let moved = self.id.as_ref().is_some_and(|id| id.account != self.from.get_untracked());
-        ((moved || draft != self.start) && !draft.is_empty()).then_some(draft)
+        ((moved || draft != self.start) && !self.is_blank(&draft)).then_some(draft)
     }
 
     /// Where typing starts in the text: above the mail answered, after the
     /// draft continued.
     pub fn caret(&self) -> usize {
-        if self.id.is_some() { reply::typed(&self.start.body) } else { 0 }
+        if self.id.is_some() { signing::caret(&self.start.body, &self.signed.borrow().1) } else { 0 }
     }
 
     /// An answer leaves from the address that has the mail.
     pub fn is_answer(&self) -> bool {
         self.start.answers.is_some()
+    }
+
+    /// Who wrote the mail answered, when they ask that the answer go elsewhere.
+    pub fn instead_of(&self) -> Option<&str> {
+        self.start.instead_of.as_deref()
     }
 
     /// Whether the recipient is known, and the text is what is to be typed.
@@ -247,6 +369,15 @@ impl PartialEq for Shown {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
+}
+
+/// The app was asked to close, and mails are still to leave.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Closing {
+    /// It closes once they have left.
+    Sending,
+    /// They could not: the person says what to do.
+    Stuck,
 }
 
 pub struct Shared {
@@ -270,6 +401,8 @@ pub struct Shared {
     pub query: Signal<String>,
     pub unread_only: Signal<bool>,
     pub items: Signal<Vec<Arc<Summary>>>,
+    /// The conversations among them, see [`Look::threads`].
+    pub threads: Signal<HashMap<MailId, Arc<Thread>>>,
     /// Where each section of a search begins among them.
     pub sections: Signal<Vec<(usize, Found)>>,
     /// The search they answer: the one typed may be further on.
@@ -292,8 +425,13 @@ pub struct Shared {
     pub crowd: Signal<Option<Moving>>,
     /// The last one pressed: those up to another are taken from it.
     anchor: RefCell<Option<MailId>>,
-    pub message: Signal<Option<Rc<Message>>>,
-    /// Where the message shows, when it has a page.
+    /// What is read of it, with the rest of its conversation.
+    pub opened: Signal<Option<Rc<Opened>>>,
+    /// How many mails came in it since.
+    pub fresh: Signal<usize>,
+    /// An earlier reading is dropped.
+    reading: Cell<u64>,
+    /// Where they show, when one has a page.
     pub sheet: Sheet,
     /// Where a link leads that says something else, until it is told whether
     /// to go there.
@@ -321,6 +459,11 @@ pub struct Shared {
     changes: Cell<u64>,
     /// Those about to leave, the latest last.
     sending: RefCell<Vec<Held>>,
+    /// How many are being given to the accounts, to leave.
+    handing: Cell<usize>,
+    pub closing: Signal<Option<Closing>>,
+    /// Closes the app for good.
+    end: RefCell<Option<Rc<dyn Fn()>>>,
 
     pub list: RefCell<Option<NodeHandle>>,
     /// The first mail of each part of the list: a title is above it.
@@ -390,6 +533,7 @@ impl App {
             query: r.signal(String::new()),
             unread_only: r.signal(false),
             items: r.signal(Vec::new()),
+            threads: r.signal(HashMap::new()),
             sections: r.signal(Vec::new()),
             sought: RefCell::default(),
             passages: RefCell::default(),
@@ -403,7 +547,9 @@ impl App {
             anchor: RefCell::default(),
             left: Rc::default(),
             trail: Rc::default(),
-            message: r.signal(None),
+            opened: r.signal(None),
+            fresh: r.signal(0),
+            reading: Cell::new(0),
             sheet: Sheet::new(r, tasks),
             doubt: r.signal(None),
             picture: r.signal(None),
@@ -418,6 +564,9 @@ impl App {
             undos: RefCell::default(),
             changes: Cell::new(0),
             sending: RefCell::default(),
+            handing: Cell::new(0),
+            closing: r.signal(None),
+            end: RefCell::default(),
             list: RefCell::default(),
             titles: RefCell::default(),
             search: RefCell::default(),
@@ -433,6 +582,7 @@ impl App {
         });
         app.refresh();
         app.keep_up_to_date();
+        app.keep_what_is_written();
         Ok(app)
     }
 
@@ -490,6 +640,21 @@ impl App {
     /// Says that an account is not whole here.
     pub fn missing(&self, why: String) {
         self.toast(Kind::Failed, "Un compte a un problème", Some(why), None);
+    }
+
+    /// Says that the drafts of an address could not be read, and are aside.
+    pub fn lost_drafts(&self, address: &str, name: &str) {
+        let about = format!(
+            "Le fichier des brouillons de {address} était abîmé. Il est gardé à part, sous le nom {name}, et la liste \
+             repart de zéro."
+        );
+        self.toast_for(
+            Duration::from_secs(30),
+            Kind::Failed,
+            "Tes brouillons n'ont pas pu être lus",
+            Some(about),
+            None,
+        );
     }
 
     fn toast(&self, kind: Kind, title: &str, about: Option<String>, undo: Option<Rc<dyn Fn()>>) {
@@ -581,11 +746,11 @@ impl App {
                 arrivals.look(accounts, number, clock::now());
                 let exchange = accounts.of(number)?.exchange(whole)?;
                 let arrived = if whole { arrivals.take(accounts, number, clock::now()) } else { Vec::new() };
-                Ok((exchange, arrived))
+                Ok((exchange, arrivals::notices(accounts, &arrived)))
             },
             move |app, answer| {
-                let answer = answer.map(|(exchange, arrived)| {
-                    app.tell_of(&arrived);
+                let answer = answer.map(|(exchange, notices)| {
+                    app.tell_of(notices);
                     exchange
                 });
                 line.exchanging.set(false);
@@ -605,10 +770,10 @@ impl App {
     }
 
     /// Has Windows tell of the mails that arrived.
-    fn tell_of(&self, arrived: &[Arc<Summary>]) {
+    fn tell_of(&self, notices: Vec<Notice>) {
         let notify = self.preferences.notify.borrow().clone();
-        if let Some(notify) = notify.filter(|_| !arrived.is_empty() && self.preferences.notices.get_untracked()) {
-            notify(arrivals::notifications(arrived));
+        if let Some(notify) = notify.filter(|_| !notices.is_empty() && self.preferences.notices.get_untracked()) {
+            notify(notices);
         }
     }
 
@@ -634,6 +799,11 @@ impl App {
 
     pub fn line(&self, number: u32) -> Option<&Rc<Line>> {
         self.lines.iter().find(|line| line.number == number)
+    }
+
+    /// The address of the mailbox that has this mail.
+    pub fn address_of(&self, mail: &MailId) -> &str {
+        self.line(mail.account).map_or("", |line| &line.owner.address)
     }
 
     /// Whether the account of a mail has to be told.
@@ -699,8 +869,16 @@ impl App {
             let about = format!("{BLOCKED} Recevoir, lire et ranger marchent.");
             self.toast(Kind::Failed, "Tu ne peux pas encore envoyer d'ici", told(about), None);
         }
+        if !refused.is_empty() {
+            // Closing would hide it.
+            self.stay();
+        }
         for subject in refused {
-            let why = if blocked { BLOCKED } else { "Vérifie l'adresse." };
+            let why = if blocked {
+                BLOCKED
+            } else {
+                "Vérifie l'adresse, et les pièces jointes : Gmail refuse les programmes."
+            };
             let about = format!("{why} « {subject} » est de nouveau dans les brouillons.");
             self.toast(Kind::Failed, "Un mail n'est pas parti", told(about), None);
         }
@@ -806,12 +984,14 @@ impl App {
             move |accounts| Ok((latest.load(Ordering::Relaxed) == turn).then(|| accounts.look(only, query))),
             move |app, look| {
                 let look = look.filter(|_| app.turn.load(Ordering::Relaxed) == turn);
-                if let Some(Look { folders, items, sections, problem }) = look {
+                if let Some(Look { folders, items, threads, sections, problem }) = look {
                     app.sought.replace(sought);
                     app.runtime.batch(|| {
                         app.folders.set(folders);
                         app.sections.set(sections);
+                        app.threads.set(threads);
                         app.items.set(items);
+                        app.follow_open();
                         app.unmark_missing();
                         app.loaded.set(true);
                     });
@@ -983,7 +1163,32 @@ impl App {
     }
 
     fn position_of(&self, id: &MailId) -> Option<usize> {
-        self.items.with_untracked(|items| items.iter().position(|item| item.id == *id))
+        let line = |id: &MailId| self.items.with_untracked(|items| items.iter().position(|item| item.id == *id));
+        // Or the line of its conversation.
+        line(id).or_else(|| {
+            let is_in = |thread: &Thread| thread.here.iter().any(|mail| mail.id == *id);
+            line(&self.threads.with_untracked(|all| all.iter().find(|(_, one)| is_in(one)).map(|(id, _)| id.clone()))?)
+        })
+    }
+
+    /// How many mails the list has, those of its conversations too.
+    pub fn count_listed(&self) -> usize {
+        let lines = self.items.with(Vec::len);
+        lines + self.threads.with(|threads| threads.values().map(|thread| thread.here.len() - 1).sum::<usize>())
+    }
+
+    pub fn thread_of(&self, id: &MailId) -> Option<Arc<Thread>> {
+        self.threads.with_untracked(|threads| threads.get(id).cloned())
+    }
+
+    /// The mails that lines of the list stand for: of a conversation, all those
+    /// of the folder.
+    pub fn whole(&self, lines: &[Arc<Summary>]) -> Vec<Arc<Summary>> {
+        self.threads.with_untracked(|threads| {
+            let of =
+                |line: &Arc<Summary>| threads.get(&line.id).map_or_else(|| vec![line.clone()], |one| one.here.clone());
+            lines.iter().flat_map(of).collect()
+        })
     }
 
     fn is_open(&self, id: &MailId) -> bool {
@@ -997,43 +1202,113 @@ impl App {
     }
 
     fn close(&self) {
+        self.reading.update(|turn| turn + 1);
         self.selected.set(None);
-        self.message.set(None);
+        self.opened.set(None);
+        self.fresh.set(0);
+    }
+
+    /// The list changed: the line of the mail open may be another one, and its
+    /// conversation have more mails.
+    fn follow_open(&self) {
+        let Some(at) = self.position() else { return };
+        let Some(id) = self.items.with_untracked(|items| items.get(at).map(|line| line.id.clone())) else { return };
+        self.selected.set(Some(id.clone()));
+        let (Some(opened), Some(thread)) = (self.opened.get_untracked(), self.thread_of(&id)) else { return };
+        // Another one is on its way to the screen.
+        if !thread.all.iter().any(|mail| opened.has(&mail.id)) {
+            return;
+        }
+        let more = thread.all.len().saturating_sub(opened.count());
+        let is_answered = thread
+            .all
+            .last()
+            .is_some_and(|mail| reply::is_sent(mail.folder, &mail.from.address, self.address_of(&mail.id)));
+        // One the person just sent takes its place. Another would push away
+        // what is being read: it is told.
+        if more > 0 && is_answered {
+            self.read(conversation::MOST, None);
+        } else {
+            self.fresh.set(more);
+        }
     }
 
     pub fn open(&self, id: &MailId) {
         self.unmark();
+        // A mail of a conversation opens it.
+        let line =
+            self.position_of(id).and_then(|at| self.items.with_untracked(|items| Some(items.get(at)?.id.clone())));
+        let id = line.unwrap_or_else(|| id.clone());
         *self.anchor.borrow_mut() = Some(id.clone());
-        if !self.selected.set(Some(id.clone())) {
-            return;
+        if self.selected.set(Some(id)) {
+            self.read(conversation::MOST, None);
         }
-        self.read(id);
-        let (app, id) = (self.clone(), id.clone());
-        self.tasks.spawn(async move {
-            zgx::timer::sleep(READ_AFTER).await;
-            let unread = app.runtime.untracked(|| app.current()).is_some_and(|mail| mail.id == id && !mail.seen);
-            if unread {
-                app.ask(
-                    move |accounts| accounts.change(&id, Change::Seen(true)),
-                    |app, before| {
-                        app.refresh();
-                        app.tell_server(before.id.account);
-                    },
-                );
-            }
-        });
     }
 
-    fn read(&self, id: &MailId) {
-        let id = id.clone();
+    /// Reads the mail open and those of its conversation, no more than the
+    /// `most` latest, and begins with `from`. They count as read once they were
+    /// shown for a while.
+    fn read(&self, most: usize, from: Option<MailId>) {
+        let Some(id) = self.selected.get_untracked() else { return };
+        self.reading.update(|turn| turn + 1);
+        let turn = self.reading.get();
+        let folder = match self.runtime.untracked(|| self.listed()) {
+            place @ Place::Folder(folder) if place.has_threads() => Some(folder),
+            _ => None,
+        };
+        let own = self.address_of(&id).to_owned();
         self.ask(
-            move |accounts| accounts.read(&id),
-            |app, message| {
-                if app.selected.with_untracked(|now| now.as_ref() == Some(&message.id)) {
-                    app.message.set(Some(Rc::new(message)));
+            move |accounts| conversation::read(accounts, &id, folder, most),
+            move |app, read| {
+                if app.reading.get() != turn {
+                    return;
                 }
+                let opened = Opened::new(read, from.as_ref(), &own);
+                app.runtime.batch(|| {
+                    app.fresh.set(0);
+                    app.opened.set(Some(Rc::new(opened)));
+                });
+                let app = app.clone();
+                app.tasks.clone().spawn(async move {
+                    zgx::timer::sleep(READ_AFTER).await;
+                    if app.reading.get() == turn {
+                        app.mark_open_read();
+                    }
+                });
             },
         );
+    }
+
+    fn mark_open_read(&self) {
+        let Some(line) = self.runtime.untracked(|| self.current()) else { return };
+        let mails = self.thread_of(&line.id).map_or_else(|| vec![line], |thread| thread.all.clone());
+        // Not those that came since.
+        let shown = self.opened.get_untracked();
+        let is_shown = |id: &MailId| shown.as_ref().is_some_and(|opened| opened.has(id));
+        let ids: Vec<_> =
+            mails.iter().filter(|mail| !mail.seen && is_shown(&mail.id)).map(|mail| mail.id.clone()).collect();
+        if !ids.is_empty() {
+            self.ask(
+                move |accounts| Ok(accounts.change_all(&ids, Change::Seen(true))),
+                |app, outcomes| {
+                    app.refresh();
+                    let done: Vec<_> = outcomes.into_iter().flatten().map(|before| before.id).collect();
+                    app.tell_servers(&done);
+                },
+            );
+        }
+    }
+
+    /// Shows the mails that came in the conversation open.
+    pub fn show_fresh(&self) {
+        self.read(conversation::MOST, None);
+    }
+
+    /// Reads all the mails of the conversation open.
+    pub fn show_earlier(&self) {
+        // Where they were read from, those before are above.
+        let from = self.opened.with_untracked(|opened| opened.as_ref().map(|opened| opened.messages[0].id.clone()));
+        self.read(usize::MAX, from);
     }
 
     /// Opens the mail `by` lines further, the first one when none is open.
@@ -1193,7 +1468,7 @@ impl App {
                 }
                 // Gmail may give it back to the inbox, not to the label listed.
                 let labelled = matches!(app.place.get_untracked(), Place::Folder(Role::Own(_)));
-                if let ([id], true) = (&*ids, was_open && !labelled) {
+                if let ([id, ..], true) = (&*ids, was_open && !labelled) {
                     app.open(id);
                 }
             },
@@ -1225,8 +1500,10 @@ impl App {
     /// Marks them all as read, or as not read when they all are.
     pub fn toggle_seen(&self, mails: &[Arc<Summary>]) {
         // A draft has nothing to be read.
-        let mails: Vec<_> = mails.iter().filter(|mail| mail.folder != Role::Drafts).collect();
+        let mails: Vec<_> = mails.iter().filter(|mail| mail.folder != Role::Drafts).cloned().collect();
         let seen = mails.iter().any(|mail| !mail.seen);
+        // Of a conversation, the latest alone is to be read again.
+        let mails = if seen { self.whole(&mails) } else { mails };
         let ids = mails.iter().filter(|mail| mail.seen != seen).map(|mail| mail.id.clone()).collect();
         self.change(ids, Change::Seen(seen), if seen { "marqués comme lus" } else { "marqués comme non lus" });
     }
@@ -1234,6 +1511,8 @@ impl App {
     /// Follows them all, or no longer when they all are.
     pub fn toggle_star(&self, mails: &[Arc<Summary>]) {
         let starred = mails.iter().any(|mail| !mail.starred);
+        // A conversation is followed by its latest mail.
+        let mails = if starred { mails.to_vec() } else { self.whole(mails) };
         let ids = mails.iter().filter(|mail| mail.starred != starred).map(|mail| mail.id.clone()).collect();
         self.change(ids, Change::Starred(starred), if starred { "suivis" } else { "ne sont plus suivis" });
     }
@@ -1295,7 +1574,8 @@ impl App {
 
     /// Archives mails, or brings them back to the inbox when they are already
     /// put away.
-    pub fn archive(&self, mails: &[Arc<Summary>]) {
+    pub fn archive(&self, lines: &[Arc<Summary>]) {
+        let mails = &*self.whole(lines);
         let of =
             |wanted: fn(Role) -> bool| -> Vec<_> { mails.iter().filter(|mail| wanted(mail.folder)).cloned().collect() };
         let received = of(|role| role == Role::Inbox);
@@ -1317,7 +1597,8 @@ impl App {
         });
     }
 
-    pub fn delete(&self, mails: &[Arc<Summary>]) {
+    pub fn delete(&self, lines: &[Arc<Summary>]) {
+        let mails = &*self.whole(lines);
         let kept: Vec<_> = mails.iter().filter(|mail| mail.folder != Role::Trash).cloned().collect();
         match (kept.is_empty(), mails.len()) {
             (false, _) => self.take(&kept, Role::Trash, ["Mail mis à la corbeille", "mis à la corbeille"]),
@@ -1352,7 +1633,9 @@ impl App {
             mails.iter().for_each(|mail| self.keep_from_leaving(&mail.id));
         }
         let ids: Vec<_> = mails.iter().map(|mail| mail.id.clone()).collect();
-        let is_alone = !self.is_marking() && ids.len() == 1;
+        // A mail, or the conversation of a line.
+        let whole = self.thread_of(&ids[0]).map_or(1, |thread| thread.here.len());
+        let is_alone = !self.is_marking() && ids.len() == whole;
         let was_open = is_alone && self.is_open(&ids[0]);
         let leaves = to == Role::Trash || matches!(self.runtime.untracked(|| self.listed()), Place::Folder(_));
         if leaves {
@@ -1368,6 +1651,7 @@ impl App {
                         }
                     });
                 });
+                self.threads.update(|threads| threads.retain(|line, _| !gone.contains(line)));
                 self.items.update(|items| items.retain(|mail| !gone.contains(&mail.id)));
                 self.unmark_missing();
                 match at {
@@ -1452,7 +1736,36 @@ impl App {
                 self.doubt.set(Some(address));
             }
             Target::Mail(to) => self.write_with(Draft { to, ..Default::default() }),
+            Target::Earlier => self.show_earlier(),
+            Target::Answer(at) => {
+                if let Some(message) = self.shown(at) {
+                    self.answer_to(&message);
+                }
+            }
+            Target::AnswerAll(at) => {
+                if let Some(message) = self.shown(at) {
+                    self.answer_all_to(&message);
+                }
+            }
+            Target::Forward(at) => {
+                if let Some(message) = self.shown(at) {
+                    self.forward_on(&message);
+                }
+            }
+            Target::File { mail, file, save } => {
+                let Some(message) = self.shown(mail) else { return };
+                let Some(name) = message.attachments.get(file).map(|file| files::safe_name(&file.name)) else { return };
+                match save {
+                    true => self.ask_where_to_save(&message.id, file, name),
+                    false => self.open_file(&message.id, file, name),
+                }
+            }
         }
+    }
+
+    /// The mail at this place of the conversation open.
+    fn shown(&self, at: usize) -> Option<Rc<Message>> {
+        self.opened.with_untracked(|opened| opened.as_ref()?.messages.get(at).cloned())
     }
 
     /// Opens a site in the person's own browser.
@@ -1505,7 +1818,27 @@ impl App {
         }
     }
 
-    pub fn save_file(&self, id: &MailId, at: usize, path: PathBuf) {
+    /// Has the person say where an attachment goes, and puts it there.
+    pub fn ask_where_to_save(&self, id: &MailId, at: usize, name: String) {
+        let Some(platform) = self.clipboard.borrow().clone() else { return };
+        let picker = FilePicker {
+            title: match files::kind(&name) {
+                files::Kind::Other => "Enregistrer un fichier qui peut lancer un programme".into(),
+                _ => "Enregistrer la pièce jointe".into(),
+            },
+            directory: files::downloads(),
+            file_name: Some(name),
+            ..Default::default()
+        };
+        let (app, id) = (self.clone(), id.clone());
+        self.tasks.spawn(async move {
+            if let Ok(Some(path)) = platform.0.save_file(picker).await {
+                app.save_file(&id, at, path);
+            }
+        });
+    }
+
+    fn save_file(&self, id: &MailId, at: usize, path: PathBuf) {
         let id = id.clone();
         let is_risky = path.file_name().is_none_or(|name| files::kind(&name.to_string_lossy()) == files::Kind::Other);
         self.ask(
@@ -1533,6 +1866,7 @@ impl App {
         // Not from a mailbox that its service keeps from sending.
         let able = || self.lines.iter().find(|line| !line.blocked.get()).or(self.lines.first());
         if let Some(from) = listed.or_else(|| able().map(|line| line.number)) {
+            let start = signing::signed(start, &self.signature(from), false);
             self.start_writing("Nouveau mail", None, from, start);
         }
     }
@@ -1545,49 +1879,155 @@ impl App {
 
     /// Answers a mail, or goes on with it when it is a draft.
     pub fn reply(&self, mail: &Arc<Summary>) {
-        self.answer(mail, ANSWER, reply::reply);
+        self.answer(&self.latest(mail), ANSWER, |app, message| reply::reply(message, app.address_of(&message.id)));
+    }
+
+    /// Answers one mail of a conversation, not its latest.
+    pub fn answer_to(&self, message: &Message) {
+        self.answer(&message.id, ANSWER, |app, message| reply::reply(message, app.address_of(&message.id)));
+    }
+
+    /// Answers everyone the mail went to. With no one else, it is a reply.
+    pub fn reply_all(&self, mail: &Arc<Summary>) {
+        self.answer(&self.latest(mail), ANSWER_ALL, |app, message| {
+            reply::reply_all(message, app.address_of(&message.id))
+        });
+    }
+
+    /// What the mails of an account end with.
+    pub fn signature(&self, account: u32) -> Signature {
+        self.line(account).map(|line| self.preferences.signature(&line.owner.address)).unwrap_or_default()
+    }
+
+    pub fn answer_all_to(&self, message: &Message) {
+        self.answer(&message.id, ANSWER_ALL, |app, message| reply::reply_all(message, app.address_of(&message.id)));
+    }
+
+    pub fn forward_on(&self, message: &Message) {
+        self.answer(&message.id, "Transférer", |_, message| reply::forward(message));
     }
 
     pub fn forward(&self, mail: &Arc<Summary>) {
-        self.answer(mail, "Transférer", reply::forward);
+        self.answer(&self.latest(mail), "Transférer", |_, message| reply::forward(message));
     }
 
-    fn answer(&self, mail: &Summary, title: &'static str, draft: fn(&Message) -> Draft) {
+    /// Of the conversation of a line, the mail that is answered.
+    fn latest(&self, mail: &Arc<Summary>) -> MailId {
+        let thread = self.thread_of(&mail.id);
+        thread.and_then(|thread| thread.all.last().map(|mail| mail.id.clone())).unwrap_or_else(|| mail.id.clone())
+    }
+
+    fn answer(&self, mail: &MailId, title: &'static str, draft: fn(&App, &Message) -> Draft) {
         self.stop_writing();
+        let is_answer = [ANSWER, ANSWER_ALL].contains(&title);
         self.with_message(mail, move |app, message| {
             if message.folder == Role::Drafts {
                 return app.edit(message);
             }
-            let answers = (title == ANSWER).then(|| message.id.clone());
-            app.start_writing(title, None, message.id.account, Draft { answers, ..draft(message) });
+            let answers = is_answer.then(|| message.id.clone());
+            let draft = Draft { answers, ..draft(app, message) };
+            let draft = signing::signed(draft, &app.signature(message.id.account), true);
+            match is_answer {
+                true => app.start_writing(title, None, message.id.account, draft),
+                false => app.start_with_files(title, None, message, draft),
+            }
         });
+    }
+
+    /// Begins a mail with the files of another. Those of a draft of here are
+    /// already its own.
+    fn start_with_files(&self, title: &'static str, id: Option<MailId>, message: &Message, start: Draft) {
+        let from = message.id.account;
+        if message.attachments.is_empty() || !start.files.is_empty() {
+            return self.start_writing(title, id, from, start);
+        }
+        let (data, source) = (self.preferences.data.clone(), message.id.clone());
+        let names: Vec<String> = message.attachments.iter().map(|file| file.name.clone()).collect();
+        let without = (id.clone(), start.clone());
+        // Another mail may have been begun meanwhile.
+        let is_free = |app: &App| app.writing.with_untracked(Option::is_none);
+        self.ask_or(
+            move |accounts| {
+                let mut files = Vec::new();
+                for (at, name) in names.iter().enumerate() {
+                    files.push(files::join_bytes(data.as_deref(), name, &accounts.attachment(&source, at)?)?);
+                }
+                Ok(files)
+            },
+            move |app, files| {
+                if is_free(app) {
+                    app.start_writing(title, id, from, Draft { files, ..start });
+                }
+            },
+            move |app, error| {
+                if is_free(app) {
+                    app.start_writing(title, without.0, from, without.1);
+                    app.tell_writing(format!("Les pièces jointes n'ont pas pu être reprises. {error}"));
+                }
+            },
+        );
+    }
+
+    fn tell_writing(&self, problem: String) {
+        if let Some(Shown(writing)) = self.writing.get_untracked() {
+            writing.problem.set(Some(problem));
+        }
+    }
+
+    /// Has files of this computer go with the mail being written.
+    pub fn join(&self, chosen: Vec<PathBuf>) {
+        let Some(shown) = self.writing.get_untracked().filter(|shown| !shown.0.leaving.get()) else { return };
+        if chosen.is_empty() {
+            return;
+        }
+        let data = self.preferences.data.clone();
+        shown.0.problem.set(None);
+        shown.0.joining.update(|count| *count += 1);
+        let before = shown.0.files.with_untracked(|files| files.iter().map(|file| file.bytes).sum());
+        let failed = shown.clone();
+        self.ask_or(
+            move |_| files::join(data.as_deref(), before, &chosen),
+            move |_, files| {
+                shown.0.joining.update(|count| *count -= 1);
+                shown.0.files.update(|all| all.extend(files));
+            },
+            move |_, error| {
+                failed.0.joining.update(|count| *count -= 1);
+                failed.0.problem.set(Some(error.to_string()));
+            },
+        );
+    }
+
+    /// Takes a file off the mail being written. Its copy stays until the app
+    /// starts again: the draft may be put back as it was.
+    pub fn unjoin(&self, file: &Joined) {
+        if let Some(Shown(writing)) = self.writing.get_untracked() {
+            writing.files.update(|files| files.retain(|one| one.path != file.path));
+        }
     }
 
     /// Goes on with a draft.
     pub fn edit_draft(&self, mail: &Arc<Summary>) {
         if mail.folder == Role::Drafts {
             self.stop_writing();
-            self.with_message(mail, |app, message| app.edit(message));
+            self.with_message(&mail.id, |app, message| app.edit(message));
         }
     }
 
     fn edit(&self, message: &Message) {
-        let Message { id, to, cc, bcc, subject, body, .. } = message.clone();
+        let Message { id, to, cc, bcc, subject, body, answers, instead_of, files, bold, .. } = message.clone();
         self.keep_from_leaving(&id);
-        self.start_writing(
-            "Brouillon",
-            Some(id.clone()),
-            id.account,
-            Draft { to, cc, bcc, subject, body, answers: None },
-        );
+        let draft = Draft { to, cc, bcc, subject, body, answers, instead_of, files, bold };
+        self.start_with_files("Brouillon", Some(id.clone()), message, draft);
     }
 
     /// Does something with the whole of a mail, read first unless it is open.
-    fn with_message(&self, mail: &Summary, act: impl FnOnce(&Self, &Message) + 'static) {
-        match self.message.get_untracked() {
-            Some(message) if message.id == mail.id => act(self, &message),
+    fn with_message(&self, id: &MailId, act: impl FnOnce(&Self, &Message) + 'static) {
+        let opened = self.opened.get_untracked();
+        match opened.as_ref().and_then(|opened| opened.messages.iter().find(|message| message.id == *id)) {
+            Some(message) => act(self, message),
             _ => {
-                let id = mail.id.clone();
+                let id = id.clone();
                 self.ask(
                     move |accounts| accounts.read(&id),
                     // Another mail may have been begun meanwhile.
@@ -1608,9 +2048,15 @@ impl App {
 
     fn show_writing(&self, title: &'static str, id: Option<MailId>, from: u32, start: Draft) {
         let r = &self.runtime;
-        let Draft { to, cc, bcc, subject, body, .. } = start.clone();
+        let Draft { to, cc, bcc, subject, body, files, bold, .. } = start.clone();
+        let opened = id.clone().map(|id| (id, start.clone()));
         let writing = Writing {
             title,
+            kept: Arc::new(Mutex::new(Kept { opened, id: id.clone(), is_changed: false, is_over: false })),
+            saved: RefCell::new((id.as_ref().map(|id| id.account), start.clone())),
+            is_kept: Cell::new(false),
+            saving: Cell::new(false),
+            is_unsaved: Cell::new(false),
             id,
             start,
             from: r.signal(from),
@@ -1619,6 +2065,10 @@ impl App {
             bcc: r.signal(bcc),
             subject: r.signal(subject),
             body: r.signal(body),
+            bold: r.signal(bold),
+            signed: RefCell::new((from, self.signature(from))),
+            files: r.signal(files),
+            joining: r.signal(0),
             problem: r.signal(None),
             leaving: Cell::new(false),
         };
@@ -1647,8 +2097,66 @@ impl App {
         if writing.leaving.get() {
             return;
         }
-        if let Some(draft) = writing.changed() {
-            self.save(&writing, draft, |app| app.tell("Brouillon enregistré"));
+        match writing.changed() {
+            Some(draft) => self.save(&writing, draft, |app| app.tell("Brouillon enregistré")),
+            None => self.forget(&writing),
+        }
+    }
+
+    /// Saves the mail being written now and then, so that neither a crash nor a
+    /// power cut loses it.
+    fn keep_what_is_written(&self) {
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            while !app.closed.get() {
+                zgx::timer::sleep(KEEP_EVERY).await;
+                if let Some(shown) = app.writing.get_untracked() {
+                    app.keep(shown);
+                }
+            }
+        });
+    }
+
+    fn keep(&self, shown: Shown) {
+        let writing = &shown.0;
+        let Some((from, draft)) = writing.unsaved().filter(|_| !writing.saving.replace(true)) else { return };
+        let is_new = !writing.is_kept.replace(true);
+        let (kept, as_saved) = (writing.kept.clone(), draft.clone());
+        let failed = shown.clone();
+        self.ask_or(
+            move |accounts| {
+                let mut kept = hold(&kept);
+                if kept.is_over { Ok(()) } else { kept.save(accounts, from, draft).map(drop) }
+            },
+            move |app, ()| {
+                let writing = &shown.0;
+                writing.saving.set(false);
+                // Unless it was abandoned meanwhile.
+                if writing.is_kept.get() {
+                    writing.saved.replace((Some(from), as_saved));
+                }
+                if writing.is_unsaved.take() {
+                    writing.problem.set(None);
+                }
+                if is_new {
+                    app.refresh();
+                }
+            },
+            move |_, error| {
+                let writing = &failed.0;
+                writing.saving.set(false);
+                writing.is_unsaved.set(true);
+                writing.problem.set(Some(format!("Le brouillon ne s'enregistre pas. {error}")));
+            },
+        );
+    }
+
+    /// Undoes what was saved by itself of a mail that is not to be kept.
+    fn forget(&self, writing: &Writing) {
+        if !writing.leaving.get() && writing.is_kept.take() {
+            writing.saved.replace((writing.id.as_ref().map(|id| id.account), writing.start.clone()));
+            let kept = writing.kept.clone();
+            self.ask(move |accounts| hold(&kept).forget(accounts), |app, ()| app.refresh());
         }
     }
 
@@ -1656,26 +2164,39 @@ impl App {
     pub fn send(&self) {
         let Some(shown) = self.writing.get_untracked() else { return };
         let writing = &shown.0;
+        if writing.joining.get_untracked() > 0 {
+            writing.problem.set(Some("Les fichiers se joignent encore. Réessaie dans un instant.".into()));
+            return;
+        }
         if writing.leaving.replace(true) {
             return;
         }
         writing.problem.set(None);
-        let (id, from, draft) = (writing.id.clone(), writing.from.get_untracked(), writing.draft());
+        writing.is_unsaved.set(false);
+        self.handing.update(|count| count + 1);
+        let (kept, from, draft) = (writing.kept.clone(), writing.from.get_untracked(), writing.draft());
         let still = shown.clone();
         let delay = Duration::from_secs(self.preferences.send_delay.get_untracked().into());
         if !delay.is_zero() {
             let held = Held {
                 number: self.count(),
                 title: writing.title,
-                id: id.clone(),
+                id: None,
                 from,
                 draft: draft.clone(),
                 toast: Cell::new(0),
             };
             // A draft until it leaves: nothing can lose it.
             return self.ask_or(
-                move |accounts| accounts.hold(id.as_ref(), from, draft),
+                move |accounts| {
+                    let mut kept = hold(&kept);
+                    let id = accounts.hold(kept.place(from).as_ref(), from, draft)?;
+                    kept.settle(accounts, Some(id.clone()));
+                    kept.leave(accounts, from);
+                    Ok(id)
+                },
                 move |app, saved| {
+                    app.handing.update(|count| count - 1);
                     if app.writing.with_untracked(|now| now.as_ref() == Some(&shown)) {
                         app.leave_writing();
                     }
@@ -1686,8 +2207,16 @@ impl App {
             );
         }
         self.ask_or(
-            move |accounts| accounts.send(id.as_ref(), from, draft),
+            move |accounts| {
+                let mut kept = hold(&kept);
+                let id = kept.place(from);
+                accounts.send(id.as_ref(), from, draft)?;
+                kept.settle(accounts, id);
+                kept.leave(accounts, from);
+                Ok(())
+            },
             move |app, ()| {
+                app.handing.update(|count| count - 1);
                 // Closed meanwhile, another may be open.
                 if app.writing.with_untracked(|now| now.as_ref() == Some(&shown)) {
                     app.leave_writing();
@@ -1700,6 +2229,8 @@ impl App {
 
     /// Shows the mail again, with why it does not leave.
     fn not_sent(&self, shown: Shown, error: Error) {
+        self.handing.update(|count| count - 1);
+        self.stay();
         shown.0.leaving.set(false);
         shown.0.problem.set(Some(error.to_string()));
         if self.writing.with_untracked(|now| now.as_ref() != Some(&shown)) {
@@ -1713,14 +2244,21 @@ impl App {
         let Some(request) = self.request.get_untracked() else { return };
         self.request.set(None);
         let from = request.id.account;
-        self.ask(
+        self.handing.update(|count| count + 1);
+        self.ask_or(
             move |accounts| accounts.of(from)?.answer(&request, send),
             move |app, ()| {
+                app.handing.update(|count| count - 1);
                 app.requests.set(app.accounts.requests());
                 match send {
                     true => app.handed_over(from),
                     false => app.tell("Refusé, le mail ne partira pas"),
                 }
+            },
+            |app, error| {
+                app.handing.update(|count| count - 1);
+                app.stay();
+                app.fail(error);
             },
         );
     }
@@ -1739,6 +2277,9 @@ impl App {
     }
 
     fn hold(&self, held: Held, delay: Duration) {
+        if self.closing.with_untracked(Option::is_some) {
+            return self.hand_over(held);
+        }
         let number = held.number;
         self.sending.borrow_mut().push(held);
         let back = {
@@ -1753,19 +2294,83 @@ impl App {
         let app = self.clone();
         self.tasks.spawn(async move {
             zgx::timer::sleep(delay).await;
-            let Some(Held { title, id, from, draft, .. }) = app.held(number) else { return };
-            let again = (id.clone(), draft.clone());
-            app.ask_or(
-                move |accounts| accounts.send(id.as_ref(), from, draft),
-                move |app, ()| app.handed_over(from),
-                move |app, error| {
-                    app.stop_writing();
-                    app.show_writing(title, again.0, from, again.1);
-                    app.writing
-                        .with_untracked(|now| now.as_ref().map(|now| now.0.problem.set(Some(error.to_string()))));
-                },
-            );
+            if let Some(held) = app.held(number) {
+                app.hand_over(held);
+            }
         });
+    }
+
+    /// Has a mail leave whose delay is over.
+    fn hand_over(&self, held: Held) {
+        let Held { title, id, from, draft, .. } = held;
+        let again = (id.clone(), draft.clone());
+        self.handing.update(|count| count + 1);
+        self.ask_or(
+            move |accounts| accounts.send(id.as_ref(), from, draft),
+            move |app, ()| {
+                app.handing.update(|count| count - 1);
+                app.handed_over(from);
+            },
+            move |app, error| {
+                app.handing.update(|count| count - 1);
+                app.stay();
+                app.stop_writing();
+                app.show_writing(title, again.0, from, again.1);
+                app.writing.with_untracked(|now| now.as_ref().map(|now| now.0.problem.set(Some(error.to_string()))));
+            },
+        );
+    }
+
+    fn is_sending(&self) -> bool {
+        self.handing.get() > 0
+            || !self.sending.borrow().is_empty()
+            || self.lines.iter().any(|line| line.waiting.get_untracked() > 0)
+    }
+
+    /// Whether the app may close at once. With mails still to leave, they do so
+    /// now, and `end` closes it after. Asked again meanwhile, it closes: they
+    /// leave as it opens again.
+    pub fn may_close(&self, end: Rc<dyn Fn()>) -> bool {
+        if self.closing.with_untracked(Option::is_some) || !self.is_sending() {
+            return true;
+        }
+        self.end.replace(Some(end));
+        self.closing.set(Some(Closing::Sending));
+        for held in self.sending.take() {
+            self.toasts.leave(held.toast.get());
+            self.hand_over(held);
+        }
+        for line in self.lines.iter().filter(|line| line.waiting.get_untracked() > 0) {
+            self.exchange_of(line, false);
+        }
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            while app.closing.with_untracked(Option::is_some) && !app.closed.get() {
+                if !app.is_sending() {
+                    return app.close_now();
+                }
+                // The server was asked, and one is still there.
+                let is_idle = |line: &Rc<Line>| !line.exchanging.get_untracked();
+                let stuck = app.handing.get() == 0
+                    && app.lines.iter().filter(|line| line.waiting.get_untracked() > 0).all(is_idle);
+                app.closing.set(Some(if stuck { Closing::Stuck } else { Closing::Sending }));
+                zgx::timer::sleep(CLOSE_EVERY).await;
+            }
+        });
+        false
+    }
+
+    /// Closes, whatever is still to leave.
+    pub fn close_now(&self) {
+        let end = self.end.borrow().clone();
+        if let Some(end) = end {
+            end();
+        }
+    }
+
+    /// Does not close after all.
+    pub fn stay(&self) {
+        self.closing.set(None);
     }
 
     fn held(&self, number: u64) -> Option<Held> {
@@ -1799,8 +2404,17 @@ impl App {
     pub fn let_go(&self) {
         if let Some(Shown(writing)) = self.writing.get_untracked() {
             self.writing.set(None);
-            if let Some(draft) = writing.changed().filter(|_| !writing.leaving.get()) {
-                let _ = self.accounts.save_draft(writing.id.as_ref(), writing.from.get_untracked(), draft);
+            // Being sent, it is in the hands of the worker thread.
+            if !writing.leaving.get() {
+                let (from, mut kept) = (writing.from.get_untracked(), hold(&writing.kept));
+                kept.is_over = true;
+                if let Some(draft) = writing.changed() {
+                    if kept.save(&self.accounts, from, draft).is_ok() {
+                        kept.leave(&self.accounts, from);
+                    }
+                } else if writing.is_kept.get() {
+                    let _ = kept.forget(&self.accounts);
+                }
             }
         }
         for Held { id, from, draft, .. } in self.sending.take() {
@@ -1810,13 +2424,18 @@ impl App {
     }
 
     fn save(&self, writing: &Writing, draft: Draft, then: impl FnOnce(&App) + 'static) {
-        let (id, from) = (writing.id.clone(), writing.from.get_untracked());
+        let (kept, from) = (writing.kept.clone(), writing.from.get_untracked());
         self.ask(
-            move |accounts| accounts.save_draft(id.as_ref(), from, draft),
+            move |accounts| {
+                let mut kept = hold(&kept);
+                let id = kept.save(accounts, from, draft)?;
+                kept.leave(accounts, from);
+                Ok(id)
+            },
             move |app, id| {
                 app.refresh();
                 if app.selected.with_untracked(|now| now.as_ref() == Some(&id)) {
-                    app.read(&id);
+                    app.read(conversation::MOST, None);
                 }
                 then(app);
             },
@@ -1827,6 +2446,7 @@ impl App {
     pub fn drop_writing(&self) {
         let Some(writing) = self.writing.get_untracked() else { return };
         self.leave_writing();
+        self.forget(&writing.0);
         if writing.0.draft() != writing.0.start {
             let app = self.clone();
             let back = move || {
@@ -1853,6 +2473,7 @@ impl<T: Clone + 'static> Peek<T> for Signal<T> {
 mod tests {
     use super::*;
     use crate::trial::Trial;
+    use mail_data::{Mailbox, demo::Demo};
 
     #[test]
     fn no_two_accounts_have_the_same_letter() {
@@ -1996,11 +2617,399 @@ mod tests {
         assert_eq!((here.found(Role::Drafts, "Pas fini").len(), here.found(Role::Drafts, "").len()), (1, 0));
     }
 
+    /// Begins a mail and types in it, until it is saved by itself.
+    fn being_written(here: &Trial, start: Draft, body: &str) -> Rc<Writing> {
+        here.app.write_with(start);
+        let Shown(writing) = here.app.writing.get_untracked().unwrap();
+        type_in(here, &writing, body);
+        writing
+    }
+
+    fn type_in(here: &Trial, writing: &Writing, body: &str) {
+        writing.body.set(body.into());
+        here.until("il s'enregistre", || writing.unsaved().is_none());
+    }
+
+    fn previews(here: &Trial, subject: &str) -> Vec<String> {
+        here.found(Role::Drafts, subject).iter().map(|mail| mail.preview.clone()).collect()
+    }
+
+    /// The other work asked for is done.
+    fn settle(here: &Trial) {
+        here.go_on(Duration::from_millis(250));
+    }
+
+    #[test]
+    fn what_is_written_is_saved_on_the_way_in_one_draft() {
+        let here = Trial::new();
+        let writing = being_written(&here, draft("Long"), "Un");
+        type_in(&here, &writing, "Un deux");
+        assert_eq!(previews(&here, "Long"), ["Un deux"]);
+        writing.body.set("Un deux trois".into());
+        here.app.stop_writing();
+        settle(&here);
+        assert_eq!(previews(&here, "Long"), ["Un deux trois"]);
+        // Nothing typed, nothing saved.
+        here.app.write_with(draft("Rien"));
+        settle(&here);
+        assert!(previews(&here, "Rien").is_empty());
+    }
+
+    #[test]
+    fn a_mail_begins_with_the_signature_of_its_address() {
+        let here = Trial::new();
+        let app = &here.app;
+        let address = app.lines[0].owner.address.clone();
+        let signature = Signature { text: "Zoe\nAtelier".into(), bold: Bold::of(Some(0..3), "Zoe") };
+        app.preferences.sign(&address, signature).unwrap();
+        app.write_with(Draft { body: String::new(), ..draft("Signé") });
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        assert_eq!((writing.body.get_untracked().as_str(), writing.caret()), ("\n\nZoe\nAtelier", 0));
+        // Nothing typed, nothing saved.
+        app.stop_writing();
+        settle(&here);
+        assert!(previews(&here, "Signé").is_empty());
+
+        app.write_with(Draft { body: String::new(), ..draft("Signé") });
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        type_in(&here, &writing, "Oui\n\nZoe\nAtelier");
+        writing.bold.set(Bold::of(Some(0..8), "Oui\n\nZoe"));
+        app.stop_writing();
+        settle(&here);
+        app.edit_draft(&here.found(Role::Drafts, "Signé")[0]);
+        here.until("il s'ouvre", || app.writing.get_untracked().is_some());
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        // Signed once, and typed above.
+        assert_eq!((writing.body.get_untracked().as_str(), writing.caret()), ("Oui\n\nZoe\nAtelier", 3));
+        assert_eq!(writing.bold.get_untracked(), Bold::of(Some(0..8), "Oui\n\nZoe"));
+        app.stop_writing();
+
+        here.until("la liste", || app.loaded.get_untracked());
+        let mail = here
+            .demo
+            .list(&Query {
+                place: Place::Folder(Role::Inbox),
+                search: None,
+                unread_only: false,
+                keep: None,
+                blocked: Arc::default(),
+            })
+            .unwrap()[0]
+            .clone();
+        app.reply(&mail);
+        here.until("il s'ouvre", || app.writing.get_untracked().is_some());
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        let body = writing.body.get_untracked();
+        assert!(body.starts_with("\n\nZoe\nAtelier\n\nLe "), "{body}");
+        assert_eq!(writing.bold.get_untracked(), Bold::of(Some(2..5), &body));
+    }
+
+    #[test]
+    fn a_mail_abandoned_leaves_no_draft_and_can_come_back() {
+        let here = Trial::new();
+        let writing = being_written(&here, draft("Laissé"), "Un");
+        here.app.drop_writing();
+        settle(&here);
+        assert!(previews(&here, "Laissé").is_empty() && here.found(Role::Trash, "Laissé").is_empty());
+        here.app.writing.set(Some(Shown(writing.clone())));
+        type_in(&here, &writing, "Deux");
+        assert_eq!(previews(&here, "Laissé"), ["Deux"]);
+        // Emptied, or as it began: there is nothing to keep.
+        writing.body.set("Bonjour".into());
+        here.app.stop_writing();
+        settle(&here);
+        assert!(previews(&here, "Laissé").is_empty());
+    }
+
+    #[test]
+    fn a_draft_abandoned_is_as_it_was() {
+        let here = Trial::new();
+        being_written(&here, draft("Repris"), "Avant");
+        here.app.stop_writing();
+        settle(&here);
+        here.app.edit_draft(&here.found(Role::Drafts, "Repris")[0]);
+        here.until("il s'ouvre", || here.app.writing.get_untracked().is_some());
+        let Shown(writing) = here.app.writing.get_untracked().unwrap();
+        type_in(&here, &writing, "Après");
+        assert_eq!(previews(&here, "Repris"), ["Après"]);
+        here.app.drop_writing();
+        settle(&here);
+        assert_eq!(previews(&here, "Repris"), ["Avant"]);
+    }
+
+    #[test]
+    fn a_mail_saved_on_the_way_leaves_once() {
+        for delay in [0, 1] {
+            let here = Trial::new();
+            here.app.preferences.send_delay.set(delay);
+            being_written(&here, draft("Parti"), "Un");
+            here.app.send();
+            here.until("il part", || here.found(Role::Sent, "Parti").len() == 1);
+            settle(&here);
+            assert!(previews(&here, "Parti").is_empty());
+        }
+    }
+
+    #[test]
+    fn closing_the_app_adds_no_second_draft() {
+        let here = Trial::new();
+        let writing = being_written(&here, draft("Fermé"), "Un");
+        writing.body.set("Deux".into());
+        here.app.let_go();
+        assert_eq!(previews(&here, "Fermé"), ["Deux"]);
+    }
+
+    #[test]
+    fn a_draft_changes_account_whole() {
+        let boxes: Vec<Arc<Demo>> = (1..=2).map(|number| Arc::new(Demo::empty(number, || 0))).collect();
+        let all = boxes.iter().map(|one| one.clone() as Arc<dyn Mailbox>).collect();
+        let accounts = Accounts::new(all, None).unwrap();
+        let count = |at: usize, role| {
+            let folders = boxes[at].folders(&Default::default()).unwrap();
+            folders.iter().find(|folder| folder.role == role).unwrap().total
+        };
+        let drafts = || [count(0, Role::Drafts), count(1, Role::Drafts)];
+        let start = draft("x");
+        let id = accounts.save_draft(None, 1, start.clone()).unwrap();
+        let opened = Some((id.clone(), start.clone()));
+        let mut kept = Kept { opened, id: Some(id), is_changed: false, is_over: false };
+        // The one opened stays until the person is done.
+        kept.save(&accounts, 2, start.clone()).unwrap();
+        kept.save(&accounts, 2, start.clone()).unwrap();
+        assert_eq!(drafts(), [1, 1]);
+        kept.save(&accounts, 1, start.clone()).unwrap();
+        assert_eq!(drafts(), [1, 0]);
+        kept.save(&accounts, 2, start).unwrap();
+        kept.forget(&accounts).unwrap();
+        assert_eq!(drafts(), [1, 0]);
+        kept.save(&accounts, 2, draft("y")).unwrap();
+        kept.leave(&accounts, 2);
+        assert_eq!((drafts(), count(0, Role::Trash)), ([0, 1], 1));
+    }
+
+    #[test]
+    fn a_mail_forwarded_keeps_its_files_and_takes_others() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        let mail = here.found(Role::Inbox, "Plans du salon, version 3")[0].clone();
+        app.forward(&mail);
+        here.until("il s'ouvre", || app.writing.get_untracked().is_some());
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        let names = |files: &[Joined]| files.iter().map(|file| file.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&writing.draft().files), ["plans-salon-v3.pdf", "vue-3d.png"]);
+
+        app.unjoin(&writing.draft().files[0]);
+        app.join(vec![writing.draft().files[0].path.clone()]);
+        // Not without the one that is being copied.
+        app.send();
+        assert!(writing.problem.get_untracked().is_some());
+        here.until("le fichier est joint", || writing.files.get_untracked().len() == 2);
+        app.join(vec![std::env::temp_dir()]);
+        here.until("un dossier est refusé", || {
+            writing.problem.get_untracked().is_some_and(|why| why.contains("dossier"))
+        });
+        assert_eq!(names(&writing.draft().files), ["vue-3d.png"; 2]);
+
+        app.stop_writing();
+        let subject = &writing.draft().subject;
+        here.until("il est gardé", || !here.found(Role::Drafts, subject).is_empty());
+        app.edit_draft(&here.found(Role::Drafts, subject)[0]);
+        here.until("il s'ouvre encore", || app.writing.get_untracked().is_some());
+        let Shown(again) = app.writing.get_untracked().unwrap();
+        assert_eq!(again.draft().files, writing.draft().files);
+        again.to.set("lea@atelier.example".into());
+        app.preferences.send_delay.set(0);
+        app.send();
+        here.until("il part", || !here.found(Role::Sent, subject).is_empty());
+        assert!(here.found(Role::Sent, subject)[0].attached);
+    }
+
+    #[test]
+    fn everyone_is_answered() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        app.preferences.send_delay.set(0);
+        app.write_with(Draft { cc: "max@boite.example, zoe@boite.example".into(), ..draft("Pour trois") });
+        app.send();
+        here.until("il part", || !here.found(Role::Sent, "Pour trois").is_empty());
+        app.reply_all(&here.found(Role::Sent, "Pour trois")[0]);
+        here.until("la réponse s'ouvre", || app.writing.get_untracked().is_some_and(|shown| shown.0.is_answer()));
+        let answer = app.writing.get_untracked().unwrap().0.draft();
+        assert_eq!((answer.to, &*answer.cc), (draft("").to, "max@boite.example, zoe@boite.example"));
+    }
+
+    #[test]
+    fn a_reply_taken_up_again_still_follows_its_conversation() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        let mail = app.items.get_untracked()[0].clone();
+        app.reply(&mail);
+        here.until("elle s'ouvre", || app.writing.get_untracked().is_some());
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        writing.subject.set("Plus tard".into());
+        app.stop_writing();
+        here.until("elle est gardée", || !here.found(Role::Drafts, "Plus tard").is_empty());
+        app.edit_draft(&here.found(Role::Drafts, "Plus tard")[0]);
+        here.until("elle s'ouvre encore", || app.writing.get_untracked().is_some());
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        assert_eq!(writing.draft().answers.as_ref(), Some(&mail.id));
+        assert!(writing.is_answer());
+    }
+
+    #[test]
+    fn the_app_closes_once_its_mails_have_left() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        let ended = Rc::new(Cell::new(false));
+        let end: Rc<dyn Fn()> = Rc::new({
+            let ended = ended.clone();
+            move || ended.set(true)
+        });
+        assert!(app.may_close(end.clone()), "rien n'attend");
+        about_to_leave(&here, "Vite");
+        app.preferences.send_delay.set(60);
+        app.write_with(draft("Plus vite"));
+        // Not even saved yet.
+        app.send();
+        assert!(!app.may_close(end.clone()));
+        here.until("elle se ferme", || ended.get());
+        assert_eq!(["Vite", "Plus vite"].map(|subject| here.found(Role::Sent, subject).len()), [1, 1]);
+    }
+
+    #[test]
+    fn the_app_that_cannot_send_says_so_before_it_closes() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        here.demo.cut(true);
+        let ended = Rc::new(Cell::new(false));
+        let end: Rc<dyn Fn()> = Rc::new({
+            let ended = ended.clone();
+            move || ended.set(true)
+        });
+        about_to_leave(&here, "Hors ligne");
+        assert!(!app.may_close(end.clone()));
+        let stuck = || app.closing.get_untracked() == Some(Closing::Stuck);
+        here.until("c'est dit", stuck);
+        here.go_on(Duration::from_millis(300));
+        assert!(stuck() && !ended.get());
+        app.stay();
+        here.go_on(Duration::from_millis(300));
+        assert!(!ended.get());
+        // Asked again, then insisted on.
+        assert!(!app.may_close(end.clone()) && app.may_close(end.clone()));
+        // Back online, it closes by itself.
+        here.demo.cut(false);
+        app.exchange(false);
+        here.until("elle se ferme", || ended.get());
+    }
+
     #[test]
     fn closing_the_app_sends_what_was_to_leave() {
         let here = Trial::new();
         about_to_leave(&here, "À l'heure");
         here.app.let_go();
         assert_eq!([Role::Sent, Role::Drafts].map(|role| here.found(role, "À l'heure").len()), [1, 0]);
+    }
+
+    /// Has the conversation with Paul opened. Answers its mails, the oldest
+    /// first, and its line.
+    fn exchange_open(here: &Trial) -> (Vec<MailId>, usize) {
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        let about = |mail: &Arc<Summary>| mail.subject.ends_with("Week-end à la montagne");
+        let lines: Vec<_> =
+            app.items.with_untracked(|items| (0..items.len()).filter(|at| about(&items[*at])).collect());
+        let [at] = *lines else { panic!("une ligne : {lines:?}") };
+        let line = app.items.with_untracked(|items| items[at].clone());
+        app.open(&line.id);
+        here.until("elle s'ouvre", || app.opened.get_untracked().is_some_and(|opened| opened.is_conversation()));
+        (app.opened.get_untracked().unwrap().messages.iter().map(|mail| mail.id.clone()).collect(), at)
+    }
+
+    fn unread(app: &App, at: usize) -> bool {
+        app.items.with_untracked(|items| items.get(at).is_some_and(|mail| !mail.seen))
+    }
+
+    #[test]
+    fn a_conversation_opens_whole_and_is_read() {
+        let here = Trial::new();
+        let app = &here.app;
+        let (ids, at) = exchange_open(&here);
+        let opened = app.opened.get_untracked().unwrap();
+        assert_eq!((ids.len(), opened.first, opened.people(0).0.as_str()), (4, 3, "Moi"));
+        assert!(unread(app, at));
+        here.until("elle est lue", || !unread(app, at));
+        // Not read again: its latest mail alone.
+        app.with_chosen(App::toggle_seen);
+        here.until("à relire", || unread(app, at));
+        let left: Vec<_> = app.whole(&[app.current().unwrap()]).iter().map(|mail| mail.seen).collect();
+        assert_eq!(left, [false, true]);
+    }
+
+    #[test]
+    fn a_conversation_leaves_and_comes_back_whole() {
+        let here = Trial::new();
+        let app = &here.app;
+        let (ids, at) = exchange_open(&here);
+        let total = app.count_listed();
+        app.with_chosen(App::delete);
+        assert_eq!((app.count_listed(), app.position_of(&ids[3])), (total - 2, None));
+        let deleted = || here.found(Role::Trash, "Re: Week-end à la montagne").len();
+        here.until("ses mails reçus partent", || deleted() == 2 && !app.undos.borrow().is_empty());
+        // What the person wrote stays among the mails sent.
+        assert_eq!(here.found(Role::Sent, "Week-end à la montagne").len(), 1);
+        app.undo_last();
+        here.until("elle revient", || app.position_of(&ids[3]) == Some(at) && app.is_open(&ids[3]));
+        here.until("entière", || app.opened.get_untracked().is_some_and(|opened| opened.messages.len() == 4));
+        assert_eq!((deleted(), app.count_listed()), (0, total));
+    }
+
+    #[test]
+    fn what_comes_in_the_conversation_open_is_told_and_what_is_sent_shows() {
+        let here = Trial::new();
+        let app = &here.app;
+        let (ids, _) = exchange_open(&here);
+        let count = || app.opened.get_untracked().map_or(0, |opened| opened.messages.len());
+        let new = here.demo.answer(&ids[3].local, "paul@mercier.example", clock::now());
+        app.refresh();
+        here.until("il est annoncé", || app.fresh.get_untracked() == 1);
+        // Its line is another one, still open. It is not read.
+        assert_eq!((count(), app.current().unwrap().id.local.clone()), (4, new));
+        here.go_on(READ_AFTER + Duration::from_millis(300));
+        assert!(!app.current().unwrap().seen);
+        app.show_fresh();
+        here.until("il se montre", || count() == 5 && app.fresh.get_untracked() == 0);
+        assert_eq!(app.opened.get_untracked().unwrap().first, 4);
+        here.until("il est lu", || app.current().unwrap().seen);
+
+        // The answer is to the latest one, whichever folder it is in.
+        app.preferences.send_delay.set(0);
+        app.with_current(App::reply);
+        here.until("la réponse", || app.writing.get_untracked().is_some());
+        let Shown(writing) = app.writing.get_untracked().unwrap();
+        writing.body.set("À vendredi".into());
+        app.send();
+        here.until("elle se montre", || count() == 6);
+        let opened = app.opened.get_untracked().unwrap();
+        assert_eq!((opened.people(5).0.as_str(), opened.latest().folder), ("Moi", Role::Sent));
+    }
+
+    #[test]
+    fn the_mails_of_a_search_open_alone() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        app.query.set("chaînes".into());
+        app.relist();
+        here.until("les résultats", || app.items.with_untracked(|items| (1..10).contains(&items.len())));
+        let id = app.items.with_untracked(|items| items[0].id.clone());
+        app.open(&id);
+        here.until("il s'ouvre", || app.opened.get_untracked().is_some());
+        assert!(!app.opened.get_untracked().unwrap().is_conversation());
     }
 }

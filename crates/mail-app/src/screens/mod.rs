@@ -1,5 +1,6 @@
 //! The parts of the window.
 mod agents;
+pub mod closing;
 pub mod connect;
 pub mod content;
 pub mod erased;

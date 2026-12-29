@@ -2,11 +2,11 @@
 //! to the account that has the mail.
 use crate::{
     Before, Blocked, Change, Draft, Error, Folder, Found, MailId, Mailbox, Message, Person, Place, Query, Request,
-    Role, Search, Service, Summary,
+    Role, Search, Service, Summary, Thread,
     text::{fold, is_address},
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
@@ -24,8 +24,11 @@ pub struct Look {
     /// The folders of each account, by its number.
     pub folders: Vec<(u32, Vec<Folder>)>,
     /// The latest first. Of a search, those of each section, one after the
-    /// other.
+    /// other. A conversation is there once: as its latest mail, unread, starred
+    /// or with a file as soon as one of its mails here is.
     pub items: Vec<Arc<Summary>>,
+    /// The conversations among them, by the mail they are there as.
+    pub threads: HashMap<MailId, Arc<Thread>>,
     /// Where each section of a search begins.
     pub sections: Vec<(usize, Found)>,
     /// Why an account is missing from it.
@@ -108,7 +111,13 @@ impl Accounts {
     /// does not hide the others. The blocked addresses are filled in here.
     pub fn look(&self, only: Option<u32>, mut query: Query) -> Look {
         query.blocked = self.blocked().clone();
-        let mut look = Look { folders: Vec::new(), items: Vec::new(), sections: Vec::new(), problem: None };
+        let mut look = Look {
+            folders: Vec::new(),
+            items: Vec::new(),
+            threads: HashMap::new(),
+            sections: Vec::new(),
+            problem: None,
+        };
         let mut found = Vec::new();
         for one in &self.boxes {
             let listed = only.is_none_or(|only| only == one.number());
@@ -137,7 +146,69 @@ impl Accounts {
             }
             look.items.push(mail);
         }
+        if query.search.is_none()
+            && let Place::Folder(folder) = query.place
+            && query.place.has_threads()
+        {
+            self.gather(&mut look, folder, &query.blocked);
+        }
         look
+    }
+
+    /// Makes one line of the mails of a same conversation.
+    fn gather(&self, look: &mut Look, folder: Role, blocked: &Blocked) {
+        let mut wanted: HashMap<u32, HashSet<u64>> = HashMap::new();
+        for mail in &look.items {
+            wanted.entry(mail.id.account).or_default().insert(mail.thread);
+        }
+        let mut threads: HashMap<(u32, u64), Vec<Arc<Summary>>> = HashMap::new();
+        for (account, wanted) in wanted {
+            // Else its mails are listed one by one.
+            let Ok(mails) = self.of(account).and_then(|mailbox| mailbox.of_threads(&wanted, folder)) else { continue };
+            for mail in mails.into_iter().filter(|mail| !mail.is_blocked(blocked)) {
+                threads.entry((account, mail.thread)).or_default().push(mail);
+            }
+        }
+        threads.retain(|_, mails| mails.len() > 1);
+        let mut shown = HashSet::new();
+        for mail in std::mem::take(&mut look.items) {
+            let key = (mail.id.account, mail.thread);
+            if !shown.insert(key) && threads.contains_key(&key) {
+                continue;
+            }
+            let Some(mut all) = threads.get(&key).cloned() else {
+                look.items.push(mail);
+                continue;
+            };
+            all.sort_by_key(|mail| mail.date);
+            // The read ones too when only the others are listed.
+            let is_here = |mail: &&Arc<Summary>| mail.is_in(Place::Folder(folder), blocked);
+            let here: Vec<_> = all.iter().rev().filter(is_here).cloned().collect();
+            let Some(latest) = here.first() else {
+                look.items.push(mail);
+                continue;
+            };
+            let line = Summary {
+                seen: here.iter().all(|mail| mail.seen),
+                starred: here.iter().any(|mail| mail.starred),
+                attached: here.iter().any(|mail| mail.attached),
+                ..(**latest).clone()
+            };
+            look.threads.insert(line.id.clone(), Arc::new(Thread { here, all }));
+            look.items.push(Arc::new(line));
+        }
+    }
+
+    /// The mails of the conversation this one is in, the oldest first: itself
+    /// alone when it is in none.
+    pub fn conversation(&self, id: &MailId, folder: Role) -> Result<Vec<Arc<Summary>>, Error> {
+        let mailbox = self.of(id.account)?;
+        let Some(thread) = mailbox.thread(&id.local)? else { return Ok(Vec::new()) };
+        let blocked = self.blocked().clone();
+        let mut mails = mailbox.of_threads(&HashSet::from([thread]), folder)?;
+        mails.retain(|mail| mail.id == *id || !mail.is_blocked(&blocked));
+        mails.sort_by_key(|mail| mail.date);
+        Ok(mails)
     }
 
     /// The mails that the inbox of an account got since then, in epoch seconds,
@@ -205,6 +276,10 @@ impl Accounts {
         let local = self.of(from)?.save_draft(here.map(|id| &*id.local), draft)?;
         self.drop_moved(id, from)?;
         Ok(MailId { account: from, local })
+    }
+
+    pub fn drop_draft(&self, id: &MailId) -> Result<(), Error> {
+        self.of(id.account)?.drop_draft(&id.local)
     }
 
     /// Keeps a mail about to be sent among the drafts, if it can be.
@@ -341,6 +416,56 @@ mod tests {
         assert_eq!(all.items.len(), one.items.len() + two.items.len());
         // The counts are those of every account all the same.
         assert_eq!(two.folders.len(), 2);
+    }
+
+    #[test]
+    fn a_conversation_is_one_line_in_a_folder() {
+        let demo = Arc::new(Demo::new(1, || 1_798_100_000));
+        let accounts = Accounts::new(vec![demo.clone() as Arc<dyn Mailbox>], None).unwrap();
+        let inbox = Place::Folder(Role::Inbox);
+        let of = |look: &Look, subject: &str| {
+            let mut found = look.items.iter().filter(|mail| mail.subject.contains(subject));
+            let line = found.next().cloned();
+            assert!(found.next().is_none(), "{subject}");
+            line.map(|line| (line.clone(), look.threads.get(&line.id).cloned()))
+        };
+        let look_at = |place, unread_only| {
+            accounts.look(None, Query { place, search: None, unread_only, keep: None, blocked: Arc::default() })
+        };
+        let ids = |mails: &[Arc<Summary>]| mails.iter().map(|mail| mail.id.local.clone()).collect::<Vec<_>>();
+        let all = ["exchange-0-0", "exchange-0-1", "exchange-0-2", "exchange-0-3"];
+        for unread_only in [false, true] {
+            let look = look_at(inbox, unread_only);
+            let (line, thread) = of(&look, "montagne").unwrap();
+            let thread = thread.unwrap();
+            assert_eq!(
+                (ids(&thread.here), ids(&thread.all)),
+                (vec![all[3].into(), all[1].into()], all.map(String::from).into())
+            );
+            assert!(line.id == thread.here[0].id && !line.seen);
+            assert_eq!(of(&look, "rentrée").is_some(), !unread_only);
+            assert!(look.items.iter().all(|mail| look.threads.get(&mail.id).is_none_or(|thread| thread.all.len() > 1)));
+        }
+        // Where mails are looked for one by one, they are.
+        let query = Query {
+            place: Place::Everywhere,
+            search: Some(Search::new("objet:montagne")),
+            unread_only: false,
+            keep: None,
+            blocked: Arc::default(),
+        };
+        let look = accounts.look(None, query);
+        assert_eq!((look.items.len(), look.threads.len()), (4, 0));
+        // From the folder of its answers, the same conversation.
+        assert_eq!(of(&look_at(Place::Folder(Role::Sent), false), "montagne").unwrap().1.unwrap().here.len(), 2);
+
+        // One put in the trash, or from someone blocked, is no longer in it.
+        let id = |local: &str| MailId { account: 1, local: local.into() };
+        accounts.change(&id(all[1]), Change::Move(Role::Trash)).unwrap();
+        assert_eq!(ids(&of(&look_at(inbox, false), "montagne").unwrap().1.unwrap().all), [all[0], all[2], all[3]]);
+        accounts.block("samir@ouali.example", true).unwrap();
+        assert_eq!(of(&look_at(inbox, false), "rentrée").unwrap().1.unwrap().all.len(), 2);
+        assert_eq!(ids(&accounts.conversation(&id(all[2]), Role::Inbox).unwrap()), [all[0], all[2], all[3]]);
     }
 
     #[test]

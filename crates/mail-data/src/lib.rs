@@ -2,16 +2,22 @@
 //! mails. `mail_store::Store` y répond avec une vraie boîte, `demo::Demo` avec de
 //! faux mails.
 pub mod accounts;
+pub mod code;
 pub mod demo;
+pub mod rich;
 pub mod search;
 pub mod text;
+pub mod threads;
 
 pub use accounts::Accounts;
+pub use rich::Bold;
 pub use search::{Found, Search};
+pub use threads::Thread;
 
 use std::{
     collections::{BTreeSet, HashSet},
     fmt,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -91,6 +97,8 @@ pub struct Summary {
     pub seen: bool,
     pub starred: bool,
     pub attached: bool,
+    /// The number of its conversation in its account, see [`threads`].
+    pub thread: u64,
 }
 
 impl Summary {
@@ -126,6 +134,20 @@ pub struct Message {
     pub body: String,
     pub page: Option<Arc<Page>>,
     pub attachments: Vec<Attachment>,
+    /// Known of a draft alone, see [`Draft::files`].
+    pub files: Vec<Joined>,
+    /// Where the sender asks the answers to go. Empty when that is to them.
+    pub reply_to: Vec<String>,
+    /// The addresses it went to: `to` says their names.
+    pub went_to: Vec<String>,
+    /// The addresses it was copied to, for all to see: `cc` says their names.
+    pub copied_to: Vec<String>,
+    /// Known of a draft alone, see [`Draft::answers`].
+    pub answers: Option<MailId>,
+    /// The same, see [`Draft::instead_of`].
+    pub instead_of: Option<String>,
+    /// The same, see [`Draft::bold`].
+    pub bold: Bold,
 }
 
 /// A mail laid out by its sender, made harmless: see `mail_store::page`.
@@ -157,6 +179,19 @@ pub struct Attachment {
     pub bytes: u64,
 }
 
+/// A file that goes with a draft: a copy the app made of it, so that the draft
+/// keeps it whatever becomes of the first one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joined {
+    pub name: String,
+    pub bytes: u64,
+    pub path: PathBuf,
+}
+
+/// What the files of a mail may weigh together: neither Gmail nor Outlook
+/// takes more.
+pub const MOST_JOINED: u64 = 25_000_000;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Draft {
     pub to: String,
@@ -167,11 +202,17 @@ pub struct Draft {
     pub body: String,
     /// The mail it answers.
     pub answers: Option<MailId>,
+    /// Who wrote that mail, when they ask that the answer go elsewhere.
+    pub instead_of: Option<String>,
+    pub files: Vec<Joined>,
+    /// The parts of the text in bold.
+    pub bold: Bold,
 }
 
 impl Draft {
     pub fn is_empty(&self) -> bool {
-        [&self.to, &self.cc, &self.bcc, &self.subject, &self.body].iter().all(|field| field.trim().is_empty())
+        self.files.is_empty()
+            && [&self.to, &self.cc, &self.bcc, &self.subject, &self.body].iter().all(|field| field.trim().is_empty())
     }
 }
 
@@ -195,6 +236,14 @@ pub enum Place {
     Starred,
     /// Every folder.
     Everywhere,
+}
+
+impl Place {
+    /// Whether a conversation there is one line. Elsewhere each mail is looked
+    /// for alone: found, starred, or put out of the way.
+    pub fn has_threads(self) -> bool {
+        matches!(self, Self::Folder(Role::Inbox | Role::Sent | Role::Archive | Role::Own(_)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,6 +352,12 @@ pub trait Mailbox: Send + Sync {
         list.sort_by_key(|mail| std::cmp::Reverse(mail.date));
         Ok(list)
     }
+    /// The mails of these conversations, in any order, but for the drafts, the
+    /// trash and the spam. One in several folders comes once, as it is in
+    /// `first` if it is there.
+    fn of_threads(&self, threads: &HashSet<u64>, first: Role) -> Result<Vec<Arc<Summary>>, Error>;
+    /// The conversation a mail is in. None for a draft.
+    fn thread(&self, id: &str) -> Result<Option<u64>, Error>;
     /// Those its sent mails went to, once for each mail.
     fn written_to(&self) -> Result<Vec<Person>, Error>;
     fn read(&self, id: &str) -> Result<Message, Error>;
@@ -320,6 +375,8 @@ pub trait Mailbox: Send + Sync {
     }
     /// Saves over the draft `id`, or a new one. Answers its id.
     fn save_draft(&self, id: Option<&str>, draft: Draft) -> Result<String, Error>;
+    /// Forgets a draft for good, which only this app keeps.
+    fn drop_draft(&self, id: &str) -> Result<(), Error>;
     /// Whether a mail could be sent as it is, for one that waits before.
     fn check(&self, draft: &Draft) -> Result<(), Error>;
     /// Takes the mail to send, which was the draft `id`. It leaves at the

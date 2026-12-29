@@ -1,11 +1,8 @@
 //! What the person chose in the settings, kept from one start to the next.
-use crate::native;
-use mail_store::{Period, Right, Rights, Sending, commands};
+use crate::{arrivals::Notice, native};
+use mail_store::{Period, Right, Rights, Sending, Signature, Signatures, commands};
 use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc};
-use zgx::{
-    platform::Notification,
-    reactive::{Runtime, Signal},
-};
+use zgx::reactive::{Runtime, Signal};
 
 /// How long a mail waits before it leaves, in seconds.
 pub const DELAYS: [u32; 5] = [0, 5, 10, 20, 30];
@@ -57,11 +54,11 @@ impl Saved {
     }
 }
 
-pub type Notify = Rc<dyn Fn(Vec<Notification>)>;
+pub type Notify = Rc<dyn Fn(Vec<Notice>)>;
 
 pub struct Preferences {
     /// None for the fake mailboxes, which change nothing on this computer.
-    data: Option<PathBuf>,
+    pub data: Option<PathBuf>,
     /// Whether the pictures of a mail are fetched without asking.
     pub always_images: Signal<bool>,
     pub send_delay: Signal<u32>,
@@ -76,6 +73,10 @@ pub struct Preferences {
     /// What agents may do.
     pub rights: RefCell<Rights>,
     pub rights_changed: Signal<u32>,
+    /// What the mails of each address end with.
+    signatures: RefCell<Signatures>,
+    /// Counts their changes, for the mail being written.
+    pub signatures_changed: Signal<u32>,
     /// Whether Claude Code was taught to read the mails.
     pub skill: Signal<bool>,
     /// Has Windows show these, unless the window is in front.
@@ -94,8 +95,11 @@ impl Preferences {
         let rights = Rights::open(data.as_deref().unwrap_or(&env::temp_dir().join("mail-native-demo")));
         let period = data.as_deref().map(Period::of).unwrap_or_default();
         let skill = data.is_some() && commands::has_skill();
+        let signatures = RefCell::new(Signatures::open(data.as_deref()));
         Rc::new(Self {
             data,
+            signatures,
+            signatures_changed: r.signal(0),
             skill: r.signal(skill),
             rights: RefCell::new(rights),
             rights_changed: r.signal(0),
@@ -149,6 +153,17 @@ impl Preferences {
     pub fn tell_of_mails(&self, on: bool) -> Result<(), String> {
         self.notices.set(on);
         self.keep()
+    }
+
+    pub fn signature(&self, address: &str) -> Signature {
+        self.signatures.borrow().of(address)
+    }
+
+    pub fn sign(&self, address: &str, signature: Signature) -> Result<(), String> {
+        // Changed here even when the file cannot be written.
+        let kept = self.signatures.borrow_mut().set(address, signature);
+        self.signatures_changed.update(|count| *count += 1);
+        kept.map_err(|error| error.to_string())
     }
 
     pub fn allow(&self, addresses: &[String], right: Right, on: bool) -> Result<(), String> {

@@ -1,8 +1,9 @@
 //! The drafts, kept on this computer: not every server keeps those it is
 //! given. A mail being sent stays among them, hidden, until it has left.
-use mail_data::{Before, Draft, Error, MailId, Person, Role, Summary, text::preview};
+use crate::whole;
+use mail_data::{Before, Draft, Error, Joined, MailId, Person, Role, Summary, text::preview};
 use serde::{Deserialize, Serialize};
-use std::{fs, io::ErrorKind, path::PathBuf, sync::Arc};
+use std::{ops::Range, path::PathBuf, sync::Arc};
 
 pub const FILE: &str = "brouillons.json";
 const PREFIX: &str = "brouillon-";
@@ -19,6 +20,19 @@ pub struct Entry {
     pub body: String,
     #[serde(default)]
     pub answers: Option<String>,
+    /// What makes it follow that mail in a conversation, which may no longer
+    /// be here, or be in another folder, as this one leaves.
+    #[serde(default)]
+    pub thread: Option<String>,
+    /// See [`Draft::instead_of`].
+    #[serde(default)]
+    pub instead_of: Option<String>,
+    /// See [`Draft::files`].
+    #[serde(default)]
+    pub files: Vec<File>,
+    /// See [`Draft::bold`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bold: Vec<Range<usize>>,
     pub date: i64,
     #[serde(default)]
     starred: bool,
@@ -40,6 +54,13 @@ pub struct Entry {
     pub request: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub name: String,
+    pub bytes: u64,
+    pub path: PathBuf,
+}
+
 impl Entry {
     pub fn id(&self) -> String {
         format!("{PREFIX}{}", self.number)
@@ -55,6 +76,8 @@ pub struct Drafts {
     entries: Vec<Entry>,
     /// The number of the account.
     account: u32,
+    /// The name of the file that could not be understood, put aside.
+    pub aside: Option<String>,
 }
 
 pub fn is_draft(id: &str) -> bool {
@@ -63,7 +86,7 @@ pub fn is_draft(id: &str) -> bool {
 
 impl Drafts {
     pub fn open(file: PathBuf, account: u32) -> Result<Self, Error> {
-        let mut drafts = Self { file, entries: Vec::new(), account };
+        let mut drafts = Self { file, entries: Vec::new(), account, aside: None };
         drafts.read_again()?;
         drafts.entries.retain(|entry| !entry.trashed);
         Ok(drafts)
@@ -71,13 +94,9 @@ impl Drafts {
 
     /// Takes what another program may have written since.
     pub fn read_again(&mut self) -> Result<(), Error> {
-        self.entries = match fs::read(&self.file) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|_| Error::Storage(format!("Brouillons illisibles : {}", self.file.display())))?,
-            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-            // Held for a moment: taken as empty, the next save would erase it.
-            Err(error) => return Err(error.into()),
-        };
+        let (entries, aside) = whole::read(&self.file)?;
+        self.entries = entries;
+        self.aside = aside.or(self.aside.take());
         Ok(())
     }
 
@@ -85,12 +104,9 @@ impl Drafts {
         MailId { account: self.account, local: local.to_owned() }
     }
 
-    /// Whole or not at all: a cut leaves the previous file.
     fn write(&self) -> Result<(), Error> {
         let bytes = serde_json::to_vec_pretty(&self.entries).map_err(|error| Error::Storage(error.to_string()))?;
-        let partial = self.file.with_extension("partiel");
-        fs::write(&partial, bytes)?;
-        Ok(fs::rename(&partial, &self.file)?)
+        whole::write(&self.file, &bytes)
     }
 
     fn find(&mut self, id: &str) -> Result<&mut Entry, Error> {
@@ -112,14 +128,18 @@ impl Drafts {
             date: entry.date,
             seen: true,
             starred: entry.starred,
-            attached: false,
+            attached: !entry.files.is_empty(),
+            // It is in none until it leaves.
+            thread: 0,
         };
         self.entries.iter().filter(|entry| entry.is_listed()).map(|entry| Arc::new(summary(entry))).collect()
     }
 
     /// Saves over the draft `id`, or a new one.
     pub fn save(&mut self, id: Option<&str>, draft: Draft, date: i64) -> Result<String, Error> {
-        let Draft { to, cc, bcc, subject, body, answers } = draft;
+        let Draft { to, cc, bcc, subject, body, answers, instead_of, files, bold } = draft;
+        let bold = bold.parts().to_vec();
+        let files: Vec<_> = files.into_iter().map(|Joined { name, bytes, path }| File { name, bytes, path }).collect();
         let answers = answers.map(|id| id.local);
         let known = id.filter(|id| is_draft(id));
         let id = match known {
@@ -127,16 +147,34 @@ impl Drafts {
                 let entry = self.find(id)?;
                 // What the person touched is theirs. An agent may have deleted
                 // it while they were writing: it is back.
-                let same = (&entry.to, &entry.cc, &entry.bcc, &entry.subject, &entry.body)
-                    == (&to, &cc, &bcc, &subject, &body);
+                let same = (&entry.to, &entry.cc, &entry.bcc, &entry.subject, &entry.body, &entry.files, &entry.bold)
+                    == (&to, &cc, &bcc, &subject, &body, &files, &bold);
                 (entry.by_agent, entry.trashed, entry.unseen) = (entry.by_agent && same, false, false);
                 (entry.to, entry.cc, entry.bcc) = (to, cc, bcc);
+                if entry.answers != answers {
+                    entry.thread = None;
+                }
                 (entry.subject, entry.body, entry.answers, entry.date) = (subject, body, answers, date);
+                (entry.instead_of, entry.files, entry.bold) = (instead_of, files, bold);
                 id.to_owned()
             }
             None => {
                 let number = self.entries.iter().map(|entry| entry.number).max().unwrap_or(0) + 1;
-                self.entries.push(Entry { number, to, cc, bcc, subject, body, answers, date, ..Entry::default() });
+                let entry = Entry {
+                    number,
+                    to,
+                    cc,
+                    bcc,
+                    subject,
+                    body,
+                    answers,
+                    instead_of,
+                    files,
+                    bold,
+                    date,
+                    ..Entry::default()
+                };
+                self.entries.push(entry);
                 format!("{PREFIX}{number}")
             }
         };
@@ -180,6 +218,12 @@ impl Drafts {
         Ok(before)
     }
 
+    /// See [`Entry::thread`].
+    pub fn set_thread(&mut self, id: &str, thread: String) -> Result<(), Error> {
+        self.find(id)?.thread = Some(thread);
+        self.write()
+    }
+
     pub fn set_leaving(&mut self, id: &str, row: Option<String>) -> Result<(), Error> {
         let before = std::mem::replace(&mut self.find(id)?.leaving, row);
         let written = self.write();
@@ -192,6 +236,11 @@ impl Drafts {
     pub fn set_unseen(&mut self, id: &str) -> Result<(), Error> {
         self.find(id)?.unseen = true;
         self.write()
+    }
+
+    /// The files of every draft, those deleted or leaving too.
+    pub fn files(&self) -> impl Iterator<Item = &File> {
+        self.entries.iter().flat_map(|entry| &entry.files)
     }
 
     pub fn leaving(&self) -> Vec<Entry> {
@@ -207,6 +256,7 @@ impl Drafts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn drafts_that_cannot_be_read_are_not_taken_as_none() {
@@ -215,6 +265,18 @@ mod tests {
         assert!(Drafts::open(folder.join("absent.json"), 1).is_ok());
         assert!(Drafts::open(folder.clone(), 1).is_err());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_answer_that_goes_elsewhere_is_still_known_as_such() {
+        let file = std::env::temp_dir().join(format!("mail-brouillons-ailleurs-{}.json", std::process::id()));
+        let draft = Draft { instead_of: Some("lea@a.example".into()), ..Draft::default() };
+        let id = Drafts::open(file.clone(), 1).unwrap().save(None, draft, 1).unwrap();
+        let mut drafts = Drafts::open(file.clone(), 1).unwrap();
+        assert_eq!(drafts.get(&id).unwrap().instead_of.as_deref(), Some("lea@a.example"));
+        drafts.save(Some(&id), Draft::default(), 2).unwrap();
+        assert_eq!(drafts.get(&id).unwrap().instead_of, None);
+        fs::remove_file(file).unwrap();
     }
 
     #[test]

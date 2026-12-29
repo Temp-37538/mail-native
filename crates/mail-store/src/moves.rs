@@ -5,9 +5,10 @@
 //! folders: deleting it from the trash or from the spam deletes it for good,
 //! wherever it was added before. So Neverest may neither add nor delete there,
 //! and what is asked here waits in a file until Gmail moves the mail, whole.
+use crate::whole;
 use mail_data::Error;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io::ErrorKind, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 pub const FILE: &str = "deplacements.json";
 
@@ -64,13 +65,8 @@ impl Moves {
 
     /// Takes what another program may have written since.
     pub fn read_again(&mut self) -> Result<(), Error> {
-        let moves = match fs::read(&self.file) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|_| Error::Storage(format!("Déplacements illisibles : {}", self.file.display())))?,
-            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-            // Held for a moment: taken as empty, the next save would erase it.
-            Err(error) => return Err(error.into()),
-        };
+        // Those lost, the mails are where Gmail has them.
+        let (moves, _) = whole::read(&self.file)?;
         if moves != self.moves {
             (self.moves, self.version) = (moves, self.version + 1);
         }
