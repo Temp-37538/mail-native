@@ -1,7 +1,7 @@
 //! Where a mail shows as its sender laid it out: one page of WebView2, used
 //! again for each mail. Whoever wrote the mail is unknown, so the page is
 //! locked: `lock` says what it may do, and it is served from here alone.
-use crate::{tasks::Tasks, ui::BACKGROUND, with};
+use crate::{tasks::Tasks, with};
 use mail_data::{Page, text};
 use std::{
     borrow::Cow,
@@ -14,6 +14,7 @@ use zgx::{
     compose::prelude::*,
     image::ImageData,
     reactive::{Runtime, Signal},
+    scene::Color,
     style::ObjectFit,
     web_view::{
         NavigationKind, NavigationRequest, SchemeHandler, SchemeRequest, SchemeResponse, SnapshotArea, WebProfile,
@@ -21,6 +22,8 @@ use zgx::{
     },
 };
 
+/// Behind the mails, and behind the whole window.
+pub const BACKGROUND: Color = Color(24, 24, 24, 255);
 /// Its own scheme: a page has no address on the internet nor on the disk.
 const SCHEME: &str = "courrier";
 /// The letters of the app, by their weight: a page has the same ones.
@@ -579,7 +582,7 @@ mod tests {
             String::from_utf8(answer.body).unwrap()
         };
         // The page has the background of the window around it.
-        assert_eq!(BACKGROUND, zgx::scene::Color(0x18, 0x18, 0x18, 255));
+        assert_eq!(BACKGROUND, Color(0x18, 0x18, 0x18, 255));
         assert!(body(false).contains("background: #181818;") && body(false).contains("color:#e8e8e8"));
         assert!(body(true).contains("background: #fff;") && body(true).contains("color:#000"));
     }

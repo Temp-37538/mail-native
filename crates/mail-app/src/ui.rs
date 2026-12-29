@@ -17,7 +17,7 @@ const fn gray(level: u8) -> Color {
     Color(level, level, level, 255)
 }
 
-pub const BACKGROUND: Color = gray(24);
+pub const BACKGROUND: Color = crate::sheet::BACKGROUND;
 pub const CARD: Color = gray(34);
 pub const RAISED: Color = gray(44);
 pub const RAISED_MORE: Color = gray(58);
