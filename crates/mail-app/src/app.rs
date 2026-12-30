@@ -1487,11 +1487,9 @@ impl App {
         }
     }
 
-    /// Does something with the mail open, if there is one and it shows.
+    /// Does something with the mail open, if there is one, whatever others are
+    /// chosen.
     pub fn with_current(&self, act: impl FnOnce(&Self, &Arc<Summary>)) {
-        if self.is_marking() {
-            return;
-        }
         if let Some(mail) = self.runtime.untracked(|| self.current()) {
             act(self, &mail);
         }
@@ -2572,6 +2570,36 @@ mod tests {
         app.press(&id(4), ctrl);
         app.with_chosen(App::archive);
         assert_eq!(app.sections.get_untracked()[1].0, 2);
+    }
+
+    #[test]
+    fn the_mail_open_stays_while_others_are_chosen() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        let id = |at: usize| app.items.with_untracked(|items| items[at].id.clone());
+        let (first, second, third) = (id(1), id(2), id(3));
+        let ctrl = Modifiers { control: true, ..Default::default() };
+        app.press(&first, Modifiers::default());
+        here.until("il s'ouvre", || app.opened.get_untracked().is_some());
+        let shows = || app.is_open(&first) && app.opened.get_untracked().is_some_and(|opened| opened.has(&first));
+        app.mark_all();
+        assert!(shows() && app.is_marking());
+        app.unmark();
+        // Without the one open, which leaves nothing when they go.
+        app.press(&second, ctrl);
+        app.press(&first, ctrl);
+        app.press(&third, ctrl);
+        app.with_chosen(App::delete);
+        assert!(shows() && !app.is_marking());
+        assert!(app.position_of(&second).is_none() && app.position_of(&third).is_none());
+        // What is over the mail is for it alone, and leaves the others chosen.
+        let (next, after) = (id(2), id(3));
+        app.press(&next, ctrl);
+        app.press(&after, ctrl);
+        app.with_current(|app, mail| app.archive(std::slice::from_ref(mail)));
+        assert!(app.position_of(&first).is_none() && app.opened.get_untracked().is_none());
+        assert_eq!(app.chosen().iter().map(|mail| mail.id.clone()).collect::<Vec<_>>(), [next, after]);
     }
 
     #[test]

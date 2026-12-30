@@ -52,7 +52,8 @@
 
 - 27 décembre 2026 : les mails d'un même échange tiennent sur une ligne et se lisent à la suite. Essayé sous Linux sur un faux Gmail. Essayé et validé par le propriétaire (exe 0.1.184). Voir `crates/mail-app/README.md`, « Les conversations ».
 - 28 décembre 2026 : après son essai, « Répondre » en bouton blanc au bas d'une conversation et d'un mail, et la même police dans tous les mails : une conversation avec un mail mis en page passait en Segoe UI et en Arial. Essayé et validé par le propriétaire (exe 0.1.184).
-- 29 décembre 2026 : le texte reste désagréable à lire pour le propriétaire, même en zoomant. Inter sur gris très foncé (24) remplace Geist sur noir, choisi par lui parmi quatre images dessinées sous Windows : lettres moins serrées, contraste moins fort. À confirmer par lui dans l'exe d'essai.
+- 29 décembre 2026 : le texte reste désagréable à lire pour le propriétaire, même en zoomant. Inter sur gris très foncé (24) remplace Geist sur noir, choisi par lui parmi quatre images dessinées sous Windows : lettres moins serrées, contraste moins fort. Fusionné par le propriétaire le 30 décembre (exe 0.1.188).
+- 30 décembre 2026 : choisir plusieurs mails ne cache plus le mail ouvert, à sa demande ; leur nombre et les actions sont au-dessus de la liste. À essayer par le propriétaire.
 
 ## Sécurité
 

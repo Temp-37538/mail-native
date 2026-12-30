@@ -1,7 +1,7 @@
 //! The mail open, and what can be done with it.
 use super::{
     content,
-    list::{Offer, Offered, for_mail, subject},
+    list::{for_mail, subject},
     shell::title_strip,
     sidebar::{account_mark, place_icon},
     write,
@@ -15,8 +15,8 @@ use crate::{
     ui::*,
     with,
 };
-use mail_data::{Message, Place, Role, text::short_line};
-use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
+use mail_data::{Message, Place, Role, Summary, text::short_line};
+use std::{cell::RefCell, rc::Rc, slice, sync::Arc, time::Duration};
 use zgx::{
     compose::{NodeHandle, RowAlign, ScrollIntoView, prelude::*},
     platform::PlatformService,
@@ -34,65 +34,14 @@ const PLACED: Duration = Duration::from_millis(30);
 
 pub fn reader(app: &App) -> View {
     let pane = switch(
-        with!([app] move || (app.writing.get(), app.marked.with(|marked| !marked.is_empty()))),
-        with!([app] move |(writing, marking), cx| match writing {
+        with!([app] move || app.writing.get()),
+        with!([app] move |writing, cx| match writing {
             Some(Shown(writing)) => write::pane(&app, &writing, cx),
-            None if marking => together(&app),
             None => reading(&app),
         }),
     );
     let pane = pane.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.);
     filling(column().h_full().items_stretch().child(title_strip()).child(pane))
-}
-
-/// What can be done with the mails chosen together.
-fn together(app: &App) -> View {
-    let count = with!([app] move || match app.whole(&app.chosen()).len().max(app.marked.with(HashSet::len)) {
-        1 => "1 mail sélectionné".to_owned(),
-        count => format!("{} mails sélectionnés", thousands(count)),
-    });
-    let offered = switch(
-        with!([app] move || Offered::of(&app, &app.chosen())),
-        with!([app] move |offered, _| {
-            let line = |(symbol, label, hint, act): Offer| {
-                plain(label)
-                    .w_full()
-                    .h(38.)
-                    .px(12.)
-                    .gap(12.)
-                    .rounded(8.)
-                    .items_center()
-                    .hover(|s| s.bg(RAISED))
-                    .child(icon(symbol, 16., MUTED))
-                    .child(filling(text(label).text_size(13.5)))
-                    .child(keys(hint))
-                    .on_click(with!([app] move || app.with_chosen(act)))
-            };
-            column().w_full().items_stretch().children(offered.offers().into_iter().map(line).collect::<Vec<_>>())
-        }),
-    );
-    let none = plain("Tout désélectionner")
-        .w_full()
-        .h(38.)
-        .px(12.)
-        .gap(12.)
-        .rounded(8.)
-        .items_center()
-        .hover(|s| s.bg(RAISED))
-        .child(icon(Icon::X, 16., MUTED))
-        .child(filling(text("Tout désélectionner").text_size(13.5).text_color(MUTED)))
-        .child(keys("Échap"))
-        .on_click(with!([app] move || app.unmark()));
-    column().flex_grow(1.).flex_basis(0.).min_h(0.).px(24.).items_center().justify_center().child(
-        column()
-            .w_full()
-            .max_w(320.)
-            .items_stretch()
-            .child(text_signal(count).text_size(20.).font_weight(600).letter_spacing(-0.4).pl(12.).mb(14.))
-            .child(offered)
-            .child(div().h(1.).mx(12.).my(6.).bg(BORDER))
-            .child(none),
-    )
 }
 
 fn reading(app: &App) -> View {
@@ -339,7 +288,16 @@ fn mails(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
         .child(column().w_full().items_start().child(readable(app, mails)))
 }
 
+/// What can be done with the mail shown, and only with it: the list has the same
+/// for those chosen together, and the keys then are for them.
 fn toolbar(app: &App, is_draft: bool, has_others: bool) -> View {
+    let on_it = with!([app] move |symbol: View, label: &str, key: &str, act: fn(&App, &[Arc<Summary>])| {
+        let hint = match app.is_marking() {
+            true => label.to_owned(),
+            false => format!("{label} ({key})"),
+        };
+        icon_button(symbol, label, &hint, with!([app] move || app.with_current(|app, mail| act(app, slice::from_ref(mail)))))
+    });
     let put_away = with!([app] move || {
         app.current().is_some_and(|mail| matches!(mail.folder, Role::Archive | Role::Trash | Role::Spam))
     });
@@ -348,44 +306,43 @@ fn toolbar(app: &App, is_draft: bool, has_others: bool) -> View {
         let is_filed = app.current().is_some_and(|mail| matches!(mail.folder, Role::Own(_)));
         !is_filed && app.has(Role::Archive, account())
     });
+    let marking = with!([app] move || app.marked.with(|marked| !marked.is_empty()));
     let archive = switch_or_none(
-        move || (put_away(), can_archive()),
-        with!([app] move |(away, can_archive): (bool, bool), _| {
+        with!([marking] move || (put_away(), can_archive(), marking())),
+        with!([on_it] move |(away, can_archive, _): (bool, bool, bool), _| {
             if !away && !can_archive {
                 return None;
             }
-            let (symbol, label, hint) = match away {
-                true => (Icon::Back, "Remettre en réception", "Remettre en réception (E)"),
-                false => (Icon::Archive, "Archiver", "Archiver (E)"),
+            let (symbol, label) = match away {
+                true => (Icon::Back, "Remettre en réception"),
+                false => (Icon::Archive, "Archiver"),
             };
-            Some(icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.with_chosen(App::archive))))
+            Some(on_it(icon(symbol, 17., MUTED), label, "E", App::archive))
         }),
     );
-    let delete = icon_button(
-        icon(Icon::Trash, 17., MUTED),
-        "Supprimer",
-        "Supprimer (Suppr)",
-        with!([app] move || app.with_chosen(App::delete)),
+    let delete = switch(
+        marking.clone(),
+        with!([on_it] move |_, _| on_it(icon(Icon::Trash, 17., MUTED), "Supprimer", "Suppr", App::delete)),
     );
     let seen = switch(
-        with!([app] move || app.current().is_none_or(|mail| mail.seen)),
-        with!([app] move |seen, _| {
-            let (symbol, label, hint) = match seen {
-                true => (Icon::Mail, "Marquer comme non lu", "Marquer comme non lu (U)"),
-                false => (Icon::MailOpen, "Marquer comme lu", "Marquer comme lu (U)"),
+        with!([app, marking] move || (app.current().is_none_or(|mail| mail.seen), marking())),
+        with!([on_it] move |(seen, _), _| {
+            let (symbol, label) = match seen {
+                true => (Icon::Mail, "Marquer comme non lu"),
+                false => (Icon::MailOpen, "Marquer comme lu"),
             };
-            icon_button(icon(symbol, 17., MUTED), label, hint, with!([app] move || app.with_chosen(App::toggle_seen)))
+            on_it(icon(symbol, 17., MUTED), label, "U", App::toggle_seen)
         }),
     );
     let star = switch(
-        with!([app] move || app.current().is_some_and(|mail| mail.starred)),
-        with!([app] move |starred, _| {
-            let (symbol, label, hint) = match starred {
-                true => (icon_filled(Icon::Star, 17., TEXT), "Ne plus suivre", "Ne plus suivre (S)"),
-                false => (icon(Icon::Star, 17., MUTED), "Suivre", "Suivre (S)"),
+        with!([app] move || (app.current().is_some_and(|mail| mail.starred), marking())),
+        move |(starred, _), _| {
+            let (symbol, label) = match starred {
+                true => (icon_filled(Icon::Star, 17., TEXT), "Ne plus suivre"),
+                false => (icon(Icon::Star, 17., MUTED), "Suivre"),
             };
-            icon_button(symbol, label, hint, with!([app] move || app.with_chosen(App::toggle_star)))
-        }),
+            on_it(symbol, label, "S", App::toggle_star)
+        },
     );
     let block = switch_or_none(
         with!([app] move || {

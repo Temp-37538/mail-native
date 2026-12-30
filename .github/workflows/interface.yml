@@ -196,6 +196,12 @@ jobs:
           Click-At $app 440 200 3
           Click-At $app 920 53 3
           Test-Page "Rouvert" { $args[0] -gt 180 }
+          # Choisir tous les mails ne cache pas celui qui est ouvert.
+          Press "^a" 2
+          Save-Screen 32-selection
+          Test-Page "Garde pendant la selection" { $args[0] -gt 180 }
+          Press "{ESC}" 1
+          Test-Page "Garde apres la selection" { $args[0] -gt 180 }
           $point = [int[]](680, 560)
           [Win.Mouse]::ClientToScreen($window, $point) | Out-Null
           [Win.Mouse]::SetCursorPos($point[0] - 3, $point[1]) | Out-Null
