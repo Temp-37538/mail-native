@@ -595,6 +595,44 @@ jobs:
           Test-Alive $app
           Send-Mail "Au demarrage"
           Wait-Notices "Notification sans fenetre" 1
+          # L'icone pres de l'horloge : un clic ouvre la fenetre, un clic droit
+          # permet de quitter. Windows la range d'abord sous la fleche : on la
+          # sort, comme le ferait une personne.
+          Add-Type -Namespace Win -Name Tray -MemberDefinition @'
+          [StructLayout(LayoutKind.Sequential)] public struct Icon { public int Size; public IntPtr Window; public int Number; public Guid Id; }
+          [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref Icon icon, int[] place);
+          [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string kind, IntPtr name);
+          public static int[] Find(IntPtr window) {
+            var icon = new Icon { Size = Marshal.SizeOf(typeof(Icon)), Window = window, Number = 1 };
+            var place = new int[4];
+            return Shell_NotifyIconGetRect(ref icon, place) == 0 ? place : null;
+          }
+          '@
+          $tray = [Win.Tray]::FindWindow("MailNativeTray", [IntPtr]::Zero)
+          Test-That "Icone presente, fenetre cachee" ([Win.Tray]::Find($tray))
+          Get-ChildItem "HKCU:/Control Panel/NotifyIconSettings" -ErrorAction SilentlyContinue |
+            Where-Object { $_.GetValue("ExecutablePath") -like "*Mail-$env:VERSION.exe" } |
+            ForEach-Object { "Sortie de la fleche"; Set-ItemProperty $_.PSPath IsPromoted 1 -Type DWord }
+          Start-Sleep -Seconds 6
+          Save-Screen 60-icone
+          $place = [Win.Tray]::Find($tray)
+          "Icone : $place"
+          $x, $y = [int](($place[0] + $place[2]) / 2), [int](($place[1] + $place[3]) / 2)
+          Click-Screen $x $y
+          Start-Sleep -Seconds 3
+          Save-Screen 61-icone-cliquee
+          $app.Refresh()
+          $script:window = $app.MainWindowHandle
+          Test-That "Fenetre ouverte par l'icone" ((Test-Shown) -and (Get-Front))
+          [Win.Mouse]::SetCursorPos($x, $y) | Out-Null
+          Start-Sleep -Milliseconds 500
+          [Win.Mouse]::mouse_event(8, 0, 0, 0, [IntPtr]::Zero)
+          [Win.Mouse]::mouse_event(16, 0, 0, 0, [IntPtr]::Zero)
+          Start-Sleep -Seconds 2
+          Save-Screen 62-icone-menu
+          Press "{UP}{ENTER}" 0
+          Test-That "Quittee par l'icone" ($app.WaitForExit(5000))
+          Test-That "Icone partie" (-not [Win.Tray]::Find($tray))
           Get-ChildItem "$env:LOCALAPPDATA/mail-native" -Filter journal-*.txt | ForEach-Object { $_.Name; Get-Content $_ }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -696,7 +734,7 @@ jobs:
   publier:
     needs: [exe, verifier, lire, rouvrir, prevenir, notifier, montrer]
     # L'exe du proprietaire vient de main ; l'essai, publie a part, ne le remplace jamais.
-    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-yabhjp"]'), github.ref_name)
+    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-4zk2z8"]'), github.ref_name)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

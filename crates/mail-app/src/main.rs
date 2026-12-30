@@ -34,6 +34,7 @@ use mail_data::{
     demo::{ACCOUNTS, Demo},
 };
 use mail_store::{Homes, commands};
+use native::{Asked, Tray};
 use notices::{Desk, Notices};
 use preferences::{Preferences, Saved};
 use session::{Session, Stage};
@@ -193,7 +194,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Err(error) => (stopped(&error), Rc::new(|| None) as Mails),
             };
             let notices = Notices::default();
-            let let_go = with!([app, notices] move || {
+            let tray: Rc<RefCell<Option<Tray>>> = Rc::default();
+            let let_go = with!([app, notices, tray] move || {
+                tray.take();
                 if let Some(app) = app() {
                     app.let_go();
                 }
@@ -207,12 +210,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }));
             // Not before the mails to send have left, or the person was told.
             let may_close = with!([app, end] move || app().is_none_or(|app| app.may_close(end.clone())));
-            preferences.quit.replace(Some(Rc::new(with!([may_close] move || {
+            preferences.quit.replace(Some(Rc::new(with!([may_close, end] move || {
                 if may_close() {
                     end();
                 }
             }))));
             let window = cx.window.clone();
+            tray.replace(Tray::new(with!([window, may_close, end, tasks] move |asked| {
+                // Later: Windows is waiting for the end of its message.
+                tasks.spawn(with!([window, may_close, end] async move {
+                    match asked {
+                        Asked::Quit if may_close() => end(),
+                        // Asked to quit too: the window says what it waits for.
+                        Asked::Open | Asked::Quit => notices::bring_back(&window),
+                    }
+                }));
+            })));
             let active = cx.ui.observe_window_active();
             let settled = runtime.effect(with!([active, opening, tasks] move || {
                 if active.get() {

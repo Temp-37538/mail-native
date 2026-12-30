@@ -22,7 +22,7 @@ zgx-gpu = { workspace = true }
 
 # La page des mails : WebView2, celui de Windows.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_System_Com", "Win32_UI_Shell"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 zgx-desktop = { workspace = true, features = ["webview2"] }
 
 # Pour essayer sous Linux : WebKitGTK, s'il est là.
