@@ -17,29 +17,30 @@ const fn gray(level: u8) -> Color {
     Color(level, level, level, 255)
 }
 
-pub const BACKGROUND: Color = gray(0);
-pub const CARD: Color = gray(15);
-pub const RAISED: Color = gray(28);
-pub const RAISED_MORE: Color = gray(42);
-const SWITCH_OFF: Color = gray(82);
+pub const BACKGROUND: Color = crate::sheet::BACKGROUND;
+pub const CARD: Color = gray(34);
+pub const RAISED: Color = gray(44);
+pub const RAISED_MORE: Color = gray(58);
+const SWITCH_OFF: Color = gray(94);
 /// Between the lines of a form.
-pub const LINE: Color = gray(24);
+pub const LINE: Color = gray(42);
 /// Between the parts of the window.
-pub const BORDER: Color = gray(34);
+pub const BORDER: Color = gray(50);
 /// Between two mails of the list, and between two days.
-pub const BETWEEN: Color = gray(62);
+pub const BETWEEN: Color = gray(70);
 /// Around what can be pressed or typed in, and what lies over the rest.
-pub const EDGE: Color = gray(54);
+pub const EDGE: Color = gray(70);
 pub const TEXT: Color = gray(237);
-pub const MUTED: Color = gray(161);
-pub const FAINT: Color = gray(125);
+pub const MUTED: Color = gray(166);
+pub const FAINT: Color = gray(138);
 pub const PRIMARY: Color = gray(255);
 pub const PRIMARY_HOVER: Color = gray(208);
 pub const ON_PRIMARY: Color = gray(0);
 pub const DANGER: Color = Color(248, 113, 113, 255);
 pub const SHADOW: Color = Color(0, 0, 0, 255);
 
-pub const SANS: &str = "Geist";
+/// By its own name: an Inter of this PC would come before ours.
+pub const SANS: &str = "Inter Mail";
 
 macro_rules! icons {
     ($($name:ident = $file:literal),* $(,)?) => {
@@ -68,7 +69,7 @@ fn drawing(icon: Icon, filled: bool) -> Arc<SvgData> {
     thread_local!(static DRAWINGS: RefCell<HashMap<(Icon, bool), Arc<SvgData>>> = RefCell::default());
     DRAWINGS.with_borrow_mut(|drawings| {
         let make = || {
-            // Finer than drawn, for the strokes of Geist.
+            // Finer than drawn, for the strokes of Inter.
             let source = icon.drawn();
             let mut source = source.replace("stroke-width=\"2\"", "stroke-width=\"1.75\"");
             if filled {

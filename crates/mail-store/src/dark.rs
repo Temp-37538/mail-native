@@ -1,4 +1,4 @@
-//! The page of a mail on black, as the app. Each colour is changed alone, for
+//! The page of a mail on the dark grey of the app. Each colour is changed alone, for
 //! what it paints: a background becomes dark, a text light, a rule faint.
 //! Whatever text is on whatever background, it can then be read, and a green
 //! button stays green. Only colours change: what `page.rs` took out is not
@@ -9,6 +9,9 @@ use cssparser::{
 };
 use lol_html::{RewriteStrSettings, element, html_content::ContentType, rewrite_str, text};
 use std::cell::RefCell;
+
+/// The background of the app, that of its pages too (`sheet.rs`).
+const PAGE: [u8; 3] = [24; 3];
 
 /// The page, or none when it cannot be read for sure.
 pub fn dark(html: &str) -> Option<String> {
@@ -247,10 +250,10 @@ impl Color {
         let [before, a, b] = lab(self.rgb);
         let light = match paint {
             // White is the page, and what is nearly white is told from it.
-            Paint::Back if before >= 0.99 => 0.,
-            Paint::Back if before > 0.56 => 0.16 + (1. - before) * (0.4 / 0.44),
+            Paint::Back if before >= 0.99 => return Self { rgb: PAGE, ..self },
+            Paint::Back if before > 0.56 => 0.25 + (1. - before) * (0.31 / 0.44),
             Paint::Text if before < 0.75 => 0.93 - before * 0.24,
-            Paint::Rule => 0.28 + (1. - before) * 0.6,
+            Paint::Rule => 0.32 + (1. - before) * 0.56,
             _ => return self,
         };
         // The hue is kept, and as much of its strength as there is: less for a
@@ -333,14 +336,14 @@ mod tests {
     }
 
     #[test]
-    fn a_white_page_turns_black_and_its_text_light() {
+    fn a_white_page_turns_dark_and_its_text_light() {
         assert_eq!(
             repaint("background-color:#FFF;color:rgb(0,0,0);margin:0"),
-            "background-color:#000000;color:#e8e8e8;margin:0"
+            "background-color:#181818;color:#e8e8e8;margin:0"
         );
         assert_eq!(
             repaint("background: white url(\"a#fff\") no-repeat"),
-            "background: #000000 url(\"a#fff\") no-repeat"
+            "background: #181818 url(\"a#fff\") no-repeat"
         );
     }
 
@@ -361,7 +364,7 @@ mod tests {
                 assert!(contrast(seen, on) >= 1.8, "{text:?} on {back:?}: {seen:?} on {on:?}");
             }
             assert!(contrast([232; 3], made(back, Paint::Back)) >= 3.4, "{back:?}");
-            assert!(contrast(made(back, Paint::Text), [0; 3]) >= 7., "{back:?}");
+            assert!(contrast(made(back, Paint::Text), PAGE) >= 7., "{back:?}");
         }
     }
 
@@ -385,7 +388,7 @@ mod tests {
             "font-family:&quot;Segoe UI&quot;;color:#e8e8e8"
         );
         assert_eq!(repaint("background:linear-gradient(90deg, #fff, rgba(255,255,255,.5))"), {
-            "background:linear-gradient(90deg, #000000, #00000080)"
+            "background:linear-gradient(90deg, #181818, #18181880)"
         });
     }
 
@@ -403,8 +406,8 @@ mod tests {
         };
         assert_eq!(hsl("0, 100%, 50%"), [255, 0, 0]);
         assert_eq!(hsl("210deg 50% 40% / 0.5"), [51, 102, 153]);
-        assert_eq!(written("FFFFFF", Paint::Back).as_deref(), Some("#000000"));
-        assert_eq!(written("White", Paint::Back).as_deref(), Some("#000000"));
+        assert_eq!(written("FFFFFF", Paint::Back).as_deref(), Some("#181818"));
+        assert_eq!(written("White", Paint::Back).as_deref(), Some("#181818"));
         assert_eq!(written("ma couleur", Paint::Back), None);
     }
 
@@ -413,6 +416,6 @@ mod tests {
         let html = "<style>td { color: #000 }</style><table bgcolor=\"#ffffff\"><td style=\"color:#000\"><font color=black>a</font>";
         let page = dark(html).unwrap();
         assert_eq!(page.matches("#e8e8e8").count(), 3, "{page}");
-        assert!(page.contains("bgcolor=\"#000000\""), "{page}");
+        assert!(page.contains("bgcolor=\"#181818\""), "{page}");
     }
 }

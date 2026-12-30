@@ -49,8 +49,8 @@ const EMPTY: [&str; 6] = ["area", "br", "col", "hr", "img", "wbr"];
 const STRICT: [&str; 10] = ["table", "thead", "tbody", "tfoot", "tr", "colgroup", "ul", "ol", "dl", "p"];
 
 /// Before and after the mail that an answer repeats.
-const FOLD: &str = "<details style=\"margin:12px 0 0\"><summary style=\"cursor:pointer;list-style:none;font:13px/20px Geist,\
-                    'Segoe UI',sans-serif;color:#929292\">Texte cité</summary><div style=\"margin-top:10px\">";
+const FOLD: &str = "<details style=\"margin:12px 0 0\"><summary style=\"cursor:pointer;list-style:none;font:13px/20px Inter,\
+                    'Segoe UI',sans-serif;color:#989898\">Texte cité</summary><div style=\"margin-top:10px\">";
 const UNFOLD: &str = "</div></details>";
 
 fn escaped(text: &str, out: &mut String) {

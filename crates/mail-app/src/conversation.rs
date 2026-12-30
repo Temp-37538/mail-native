@@ -112,25 +112,25 @@ fn escaped(text: &str) -> String {
 /// The styles of the page around the mails. No mail can change them.
 const STYLES: &str = "\
     body { padding: 0 20px 24px }\
-    article { padding: 22px 0 26px; border-top: 1px solid #222; scroll-margin-top: 0 }\
+    article { padding: 22px 0 26px; border-top: 1px solid #323232; scroll-margin-top: 0 }\
     article:first-of-type { border-top: 0; padding-top: 6px }\
-    header { display: flex; align-items: baseline; gap: 10px; font-size: 13px; line-height: 20px; color: #929292 }\
+    header { display: flex; align-items: baseline; gap: 10px; font-size: 13px; line-height: 20px; color: #989898 }\
     header b { font-size: 14px; font-weight: 600; color: #ededed; flex: 0 1 auto }\
     header span { flex: 1 1 0; min-width: 0 }\
     header b, header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }\
     header time { flex: none }\
-    .act { color: #a1a1a1; text-decoration: none }\
+    .act { color: #a6a6a6; text-decoration: none }\
     .act:hover { color: #ededed }\
     .mail { contain: content; margin-top: 12px; color: #e8e8e8; overflow-x: auto }\
     .light { background: #fff; color: #111; color-scheme: light; border-radius: 8px; padding: 16px }\
-    .files { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 16px; font-size: 13px; color: #7d7d7d }\
+    .files { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 16px; font-size: 13px; color: #8a8a8a }\
     .files a:first-child { color: #ededed; text-decoration: none }\
     .files a:first-child:hover { text-decoration: underline }\
     .earlier { display: block; padding: 14px 0; font-size: 13px }\
-    nav { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 22px; border-top: 1px solid #222 }\
+    nav { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 22px; border-top: 1px solid #323232 }\
     nav a { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px; border-radius: 8px;\
     font-size: 13px; font-weight: 500; color: #ededed; text-decoration: none }\
-    nav a:hover { background: #1c1c1c }\
+    nav a:hover { background: #2c2c2c }\
     nav a:first-child { background: #fff; color: #000 }\
     nav a:first-child:hover { background: #d0d0d0 }\
     nav svg { width: 15px; height: 15px }";

@@ -35,7 +35,7 @@ const READ: Color = Color(205, 205, 205, 255);
 /// What such a mail is about.
 const READ_SUBJECT: Color = Color(178, 178, 178, 255);
 /// The first words and the time: small, so lighter than `FAINT`.
-const DETAIL: Color = Color(146, 146, 146, 255);
+const DETAIL: Color = Color(152, 152, 152, 255);
 
 pub fn list(app: &App) -> View {
     let app = app.clone();

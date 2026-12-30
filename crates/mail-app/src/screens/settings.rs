@@ -316,13 +316,13 @@ fn general(app: &App, within: &Signal<Option<Within>>) -> View {
         .child(setting(
             symbol(Icon::Bell),
             NOTICES,
-            "Quand un mail arrive et que Mail n'est pas devant toi. Fenêtre fermée, il faut aussi le réglage suivant.",
+            "Quand Mail n'est pas devant toi. Fenêtre fermée, il faut aussi le réglage suivant.",
             notices,
         ))
         .child(setting(
             symbol(Icon::Window),
             "Garder Mail en arrière-plan",
-            "Mail démarre avec Windows sans montrer sa fenêtre. La fermer ne l'arrête plus : elle revient aussitôt.",
+            "Mail démarre avec Windows sans montrer sa fenêtre. La fermer ne l'arrête plus.",
             background,
         ))
         .child(quit.flex_col().items_stretch())
