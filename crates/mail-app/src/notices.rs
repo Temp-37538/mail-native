@@ -26,13 +26,18 @@ pub struct Desk {
 impl Desk {
     /// Brings the window to what a notification was about.
     fn show(&self, tag: &str) {
-        self.window.set_visible(true);
-        self.window.set_minimized(false);
-        self.window.request_focus();
+        bring_back(&self.window);
         if let Some(app) = (self.app)() {
             app.show_told(tag);
         }
     }
+}
+
+/// In front, wherever it was: hidden, minimized or behind.
+pub fn bring_back(window: &WindowHandle) {
+    window.set_visible(true);
+    window.set_minimized(false);
+    window.request_focus();
 }
 
 #[derive(Clone, Default)]

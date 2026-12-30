@@ -5,6 +5,10 @@
 mod opening;
 #[cfg(windows)]
 pub use opening::Opening;
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+pub use tray::{Asked, Tray};
 
 /// Elsewhere than on Windows, a maximized window comes as it should.
 #[cfg(not(windows))]
@@ -19,6 +23,24 @@ impl Opening {
     pub fn show(&self) {}
 
     pub fn done(&self) {}
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub enum Asked {
+    Open,
+    Quit,
+}
+
+/// Only Windows has the icon.
+#[cfg(not(windows))]
+pub struct Tray;
+
+#[cfg(not(windows))]
+impl Tray {
+    pub fn new(_: impl Fn(Asked) + 'static) -> Option<Self> {
+        None
+    }
 }
 
 /// The window's own edge, as those inside it (`ui::EDGE`). Windows 11 only:
@@ -163,6 +185,8 @@ mod registry {
     const TEXT: u32 = 1;
     /// `RRF_RT_REG_SZ`
     const ONLY_TEXT: u32 = 2;
+    /// `RRF_RT_REG_DWORD`
+    const ONLY_NUMBER: u32 = 0x10;
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -226,6 +250,25 @@ mod registry {
         };
         let end = value.iter().position(|unit| *unit == 0)?;
         (answer == 0).then(|| String::from_utf16_lossy(&value[..end]))
+    }
+
+    pub fn number(path: &str, name: &str) -> Option<u32> {
+        let (path, name) = (wide(path), wide(name));
+        let mut value = 0_u32;
+        let mut bytes = size_of::<u32>() as u32;
+        // SAFETY: Windows writes no more than `bytes`, the size of `value`.
+        let answer = unsafe {
+            RegGetValueW(
+                CURRENT_USER,
+                path.as_ptr(),
+                name.as_ptr(),
+                ONLY_NUMBER,
+                null::<u32>().cast_mut(),
+                (&raw mut value).cast(),
+                &mut bytes,
+            )
+        };
+        (answer == 0).then_some(value)
     }
 
     /// Whether it is gone, or never was.
