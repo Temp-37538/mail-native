@@ -35,5 +35,3 @@ Pimalaya (github.com/pimalaya), versions figées. Ne réécrire ni IMAP, ni SMTP
 5. Plusieurs comptes et boîte unifiée.
 
 Plus tard : envoi différé, rappels.
-
-L'avancement et les décisions sont dans `REPRISE.md`, à tenir à jour.
