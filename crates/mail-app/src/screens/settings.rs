@@ -58,43 +58,18 @@ pub fn behind(app: &App, mails: View) -> View {
     let app = app.clone();
     component(move |cx| {
         let part = follow(cx, 0., VEIL, with!([app] move || if app.settings.get().is_some() { 1. } else { 0. }));
-        watch(cx, &app, &part);
         cx.retain(app.runtime.effect(with!([app, part] move || {
-            app.blurred.set(part.get() > 0.);
+            let blurred = part.get() > 0.;
+            if app.blurred.set(blurred) && blurred {
+                let over = if app.sheet.is_image() { "l'image" } else { "la page" };
+                crate::sheet::measure(&format!("flou sur {over}\n"));
+            }
         })));
         mails.reactive_style(move || match part.get() {
             0. => Styles::new(),
             part => Styles::new().filter_blur(BLUR * part),
         })
     })
-}
-
-/// For the trials on Windows: each frame while the settings open and close, how
-/// far the blur is, and whether the page itself (`p`) or its image (`i`) shows.
-fn watch(cx: &mut Context, app: &App, part: &Signal<f32>) {
-    if std::env::var_os("MAIL_MESURE").is_none() {
-        return;
-    }
-    let (tasks, frames) = (cx.tasks(), cx.frames());
-    // The trials wait for this file, which the first page makes.
-    let opened = std::cell::Cell::new(false);
-    cx.retain(app.runtime.effect(with!([app, part] move || {
-        let open = app.settings.with(Option::is_some);
-        if !opened.replace(opened.get() || open) && !open {
-            return;
-        }
-        let (app, part, frames) = (app.clone(), part.clone(), frames.clone());
-        tasks.spawn(async move {
-            let began = std::time::Instant::now();
-            let mut line = format!("reglages {} :", if open { "ouverts" } else { "fermes" });
-            while began.elapsed() < Duration::from_millis(1800) {
-                frames.next().await;
-                let what = if app.sheet.is_image() { 'i' } else { 'p' };
-                line += &format!(" {}ms/{:.2}{what}", began.elapsed().as_millis(), part.with_untracked(|part| *part));
-            }
-            crate::sheet::measure(&(line + "\n"));
-        });
-    })));
 }
 
 pub fn dialog(app: &App) -> View {

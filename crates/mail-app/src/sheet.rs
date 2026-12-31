@@ -673,7 +673,7 @@ impl Sheet {
     }
 }
 
-/// For the trials on Windows: how long pages take.
+/// For the trials on Windows: how long pages take, and what the blur is over.
 pub fn measure(line: &str) {
     use std::io::Write;
     let Some(file) = std::env::var_os("MAIL_MESURE") else { return };
