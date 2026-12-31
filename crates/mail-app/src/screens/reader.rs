@@ -7,7 +7,7 @@ use super::{
     write,
 };
 use crate::{
-    app::{App, Peek, Shown},
+    app::{App, Shown},
     clock,
     conversation::Opened,
     menu::{Item, entry, on_right_click},
