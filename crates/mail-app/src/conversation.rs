@@ -18,6 +18,8 @@ struct Leaf {
     html: String,
     /// Its colours could not be changed: it keeps its white.
     is_light: bool,
+    /// Whether it asks for its images from the internet.
+    remote: bool,
 }
 
 /// What is read of the mails to open, away from the window.
@@ -49,17 +51,17 @@ fn is_forward(subject: &str) -> bool {
     ["tr:", "tr :", "fwd:", "fw:"].iter().any(|start| subject.starts_with(start))
 }
 
-fn leaf(at: usize, message: &Message, is_oldest: bool, original: bool) -> Leaf {
+fn leaf(at: usize, message: &Message, is_oldest: bool, original: bool, remote: bool) -> Leaf {
     let folds = !is_oldest && !is_forward(&message.subject);
     let laid_out = message.page.as_ref().and_then(|page| {
         let html = in_our_font(&page.html);
         let dark = if original { None } else { mail_store::dark(&html) };
-        let html = mail_store::enclosed(dark.as_deref().unwrap_or(&html), at, folds)?;
-        Some(Leaf { html, is_light: dark.is_none() })
+        let html = mail_store::enclosed(dark.as_deref().unwrap_or(&html), at, folds, remote)?;
+        Some(Leaf { html, is_light: dark.is_none(), remote })
     });
     laid_out.unwrap_or_else(|| {
         let html = mail_store::enclosed_text(&reply::shortened(&message.body), folds);
-        Leaf { html, is_light: false }
+        Leaf { html, is_light: false, remote }
     })
 }
 
@@ -87,9 +89,20 @@ fn unread(mail: &Summary, error: &Error) -> Message {
     }
 }
 
+fn does_show(message: &Message, shows: &dyn Fn(&Page) -> bool) -> bool {
+    message.page.as_ref().is_some_and(|page| page.remote && shows(page))
+}
+
 /// Reads a mail, and the `most` latest of its conversation when `folder` is
-/// where conversations are listed.
-pub fn read(accounts: &Accounts, id: &MailId, folder: Option<Role>, most: usize) -> Result<Read, Error> {
+/// where conversations are listed. `shows` tells which show their images from
+/// the internet.
+pub fn read(
+    accounts: &Accounts,
+    id: &MailId,
+    folder: Option<Role>,
+    most: usize,
+    shows: &dyn Fn(&Page) -> bool,
+) -> Result<Read, Error> {
     let mails = folder.map(|folder| accounts.conversation(id, folder)).transpose()?.unwrap_or_default();
     if mails.len() < 2 {
         return Ok(Read { messages: vec![accounts.read(id)?], leaves: Vec::new(), earlier: 0, first: 0 });
@@ -101,7 +114,8 @@ pub fn read(accounts: &Accounts, id: &MailId, folder: Option<Role>, most: usize)
         mails.iter().map(|mail| accounts.read(&mail.id).unwrap_or_else(|error| unread(mail, &error))).collect();
     let is_laid_out = messages.iter().any(|message| message.page.is_some());
     let leaves = messages.iter().enumerate().filter(|_| is_laid_out);
-    let leaves = leaves.map(|(at, message)| leaf(at, message, earlier + at == 0, false)).collect();
+    let leaves =
+        leaves.map(|(at, message)| leaf(at, message, earlier + at == 0, false, does_show(message, shows))).collect();
     Ok(Read { messages, leaves, earlier, first })
 }
 
@@ -142,8 +156,9 @@ impl PartialEq for Opened {
     }
 }
 
-/// Between the parts of a mail: as discreet as between the mails.
-const RULE: &str = "hr { border: 0; border-top: 1px solid #8884 }";
+/// Between the parts of a mail: as discreet as between the mails. Nothing
+/// glows around an image held back.
+const RULE: &str = "hr { border: 0; border-top: 1px solid #8884 } img:not([src]) { filter: none }";
 
 impl Opened {
     /// To begin with `from`, when it is among them. `address` is that of their
@@ -179,9 +194,14 @@ impl Opened {
         self.messages.iter().any(|message| message.page.is_some())
     }
 
-    /// Whether one of them wants images from the internet.
-    pub fn is_remote(&self) -> bool {
-        self.messages.iter().filter_map(|message| message.page.as_ref()).any(|page| page.remote)
+    /// The pages of those that want images from the internet.
+    pub fn remote_pages(&self) -> impl Iterator<Item = &Arc<Page>> {
+        self.messages.iter().filter_map(|message| message.page.as_ref()).filter(|page| page.remote)
+    }
+
+    /// Which of them show their images from the internet.
+    pub fn images(&self, shows: &dyn Fn(&Page) -> bool) -> Vec<bool> {
+        self.messages.iter().map(|message| does_show(message, shows)).collect()
     }
 
     /// The words that ask for the older mails.
@@ -226,7 +246,7 @@ impl Mails for Opened {
     /// All the mails, one after the other. Each is closed in a tree of its own
     /// (a shadow root, which needs no program): its styles stay with it, and it
     /// is drawn inside its own frame only.
-    fn html(&self, original: bool, parts: &dyn Fn(bool) -> String) -> String {
+    fn html(&self, original: bool, images: &[bool], parts: &dyn Fn(bool) -> String) -> String {
         let mut out = format!("<style>{STYLES}</style>");
         if self.earlier > 0 {
             let words = self.earlier_words();
@@ -234,10 +254,11 @@ impl Mails for Opened {
         }
         for (at, message) in self.messages.iter().enumerate() {
             let own;
-            let leaf = match self.leaves.get(at).filter(|_| !original) {
+            let remote = images.get(at) == Some(&true);
+            let leaf = match self.leaves.get(at).filter(|leaf| !original && leaf.remote == remote) {
                 Some(leaf) => leaf,
                 None => {
-                    own = leaf(at, message, self.earlier + at == 0, original);
+                    own = leaf(at, message, self.earlier + at == 0, original, remote);
                     &own
                 }
             };
@@ -296,6 +317,7 @@ pub mod tests {
             html: html.into(),
             images: vec![Picture { kind: "image/png".into(), bytes: vec![at as u8] }],
             remote: false,
+            print: String::new(),
             lying: vec![format!("https://p{at}.example/")],
         });
         let summary = Summary {
@@ -321,7 +343,8 @@ pub mod tests {
     }
 
     pub fn opened(messages: Vec<Message>) -> Opened {
-        let leaves = messages.iter().enumerate().map(|(at, message)| leaf(at, message, at == 0, false)).collect();
+        let leaves =
+            messages.iter().enumerate().map(|(at, message)| leaf(at, message, at == 0, false, false)).collect();
         Opened::new(Read { first: messages.len() - 1, messages, leaves, earlier: 0 }, None, "moi@boite.example")
     }
 
@@ -341,12 +364,35 @@ pub mod tests {
         assert_eq!([0, 1, 2].map(|at| opened.people(at).0), ["Sam", "Moi", "Moi"]);
     }
 
+    /// Each mail of a conversation is asked for by itself: one that comes later
+    /// calls no one, though the lock of the page is open for the others.
+    #[test]
+    fn a_new_mail_does_not_show_its_images_with_the_others() {
+        let mail = |at: usize| {
+            let src = format!("https://a.example/{at}.png");
+            let message = message(at, Some(&format!("<img src=\"{src}\"><p style=\"background:url({src})\">x</p>")));
+            let page = Page { remote: true, print: at.to_string(), ..(**message.page.as_ref().unwrap()).clone() };
+            Message { page: Some(Arc::new(page)), ..message }
+        };
+        let opened = opened(vec![mail(0), message(1, None), mail(2)]);
+        for original in [false, true] {
+            let shown = |images: &[bool]| {
+                let html = opened.html(original, images, &|_| String::new());
+                [0, 2].map(|at| html.matches(&format!("https://a.example/{at}.png")).count())
+            };
+            assert_eq!(shown(&[false; 3]), [0, 0]);
+            assert_eq!(shown(&[true, false, false]), [2, 0]);
+            assert_eq!(shown(&opened.images(&|_| true)), [2, 2]);
+        }
+        assert_eq!(opened.remote_pages().map(|page| &*page.print).collect::<Vec<_>>(), ["0", "2"]);
+    }
+
     #[test]
     fn the_page_ends_with_a_reply_to_the_latest() {
         let end = |to: &[&str]| {
             let went_to = to.iter().map(|one| one.to_string()).collect();
             let latest = Message { went_to, ..message(1, Some("<p>b</p>")) };
-            let html = opened(vec![message(0, None), latest]).html(false, &|_| String::new());
+            let html = opened(vec![message(0, None), latest]).html(false, &[], &|_| String::new());
             html[html.rfind("</article>").unwrap()..].to_owned()
         };
         let alone = end(&["moi@boite.example"]);
@@ -360,7 +406,7 @@ pub mod tests {
         let trap = "<p>Oui</p></template></div></article><style>article{display:none}";
         let opened = opened(vec![message(0, Some(trap)), message(1, None), message(2, Some("<img src=\"image/0\">"))]);
         for original in [false, true] {
-            let html = opened.html(original, &|_| String::new());
+            let html = opened.html(original, &[], &|_| String::new());
             for (part, count) in
                 [("<template ", 3), ("</template>", 3), ("<article ", 3), ("</article>", 3), ("</style>", 5)]
             {

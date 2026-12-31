@@ -66,7 +66,7 @@ impl Mails for Shut {
         None
     }
 
-    fn html(&self, _: bool, _: &dyn Fn(bool) -> String) -> String {
+    fn html(&self, _: bool, _: &[bool], _: &dyn Fn(bool) -> String) -> String {
         format!("<p id=\"m0\">x</p><div id=\"m1\"><template shadowrootmode=\"open\">{}</template></div>", self.0)
     }
 }
@@ -108,12 +108,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .child(sheet.view().flex_grow(1.).flex_basis(0.))
                 .child(web_view(&free).flex_grow(1.).flex_basis(0.)),
         );
-        let page = |html: String| Content::Mail(Arc::new(Page { html, images: Vec::new(), remote: true, lying: Vec::new() }));
+        let page = |html: String| Content::Mail(Arc::new(Page { html, images: Vec::new(), remote: true, print: String::new(), lying: Vec::new() }));
         tasks.spawn(async move {
             let mut times = Vec::new();
             // The first one starts the browser; the last ones are what is felt.
             for number in 0..12 {
-                sheet.show(page(format!("<h1>Mail {number}</h1>{}", "<p>Un paragraphe.</p>".repeat(200))), false);
+                sheet.show(page(format!("<h1>Mail {number}</h1>{}", "<p>Un paragraphe.</p>".repeat(200))), vec![false]);
                 let began = Instant::now();
                 while !sheet.is_drawn() && began.elapsed() < Duration::from_secs(30) {
                     zgx::timer::sleep(Duration::from_millis(1)).await;
@@ -132,7 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // One by one, to know which of them calls.
             let mut alone = 0;
             for (name, html) in traps(&spy) {
-                sheet.show(page(html), false);
+                sheet.show(page(html), vec![false]);
                 zgx::timer::sleep(Duration::from_secs(3)).await;
                 let visits = take();
                 alone += visits.len();
@@ -145,21 +145,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 format!("<link rel=\"preconnect\" href=\"{spy}\">"),
                 format!("<iframe src=\"{spy}/cadre\"></iframe>"),
             ] {
-                sheet.show(page(html), false);
+                sheet.show(page(html), vec![false]);
                 zgx::timer::sleep(Duration::from_secs(3)).await;
                 println!("connexion vide, que seul le nettoyage arrête : {:?}", take());
             }
-            sheet.show(page(whole.clone()), false);
+            sheet.show(page(whole.clone()), vec![false]);
             zgx::timer::sleep(WAIT).await;
             let (locked, drawn) = (take(), sheet.is_drawn());
             println!("verrouillé, affiché {drawn} : {} appels {locked:?}", locked.len());
-            sheet.show(Content::Conversation(std::rc::Rc::new(Shut(whole.clone()))), false);
+            sheet.show(Content::Conversation(std::rc::Rc::new(Shut(whole.clone()))), vec![false]);
             zgx::timer::sleep(WAIT).await;
             let (shut, shut_drawn) = (take(), sheet.is_drawn());
             println!("dans une conversation, affiché {shut_drawn} : {} appels {shut:?}", shut.len());
+            // The lock open for another mail of the conversation: what this one
+            // asks for is taken out of it. The last ones are written to pass.
+            let https = spy.replace("http:", "https:");
+            let asked = format!(
+                "{whole}<img src=\"{https}/retenue\" srcset=\"{https}/retenue 2x\"><table background=\"{https}/retenue\"></table>\
+                 <style>p {{ background: u\\72l('\\68ttps{}/retenue') }}</style><p style=\"background: url('ht&#9;tps{}/retenue')\">x</p>",
+                &https[5..], &https[5..],
+            );
+            let mail = |remote| Content::Conversation(std::rc::Rc::new(Shut(mail_store::enclosed(&asked, 1, false, remote).unwrap())));
+            sheet.show(mail(false), vec![true]);
+            zgx::timer::sleep(WAIT).await;
+            let (held, held_drawn) = (take(), sheet.is_drawn());
+            println!("retenu à côté d'un autre, affiché {held_drawn} : {} appels {held:?}", held.len());
+            sheet.show(mail(true), vec![true]);
+            zgx::timer::sleep(WAIT).await;
+            let let_go = take();
+            println!("le même, permis : {} appels {let_go:?}", let_go.len());
             // Said to be on https: this computer's own http address is not made so.
             let image = format!("{whole}<img src=\"{}/permise\">", spy.replace("http:", "https:"));
-            sheet.show(page(image), true);
+            sheet.show(page(image), vec![true]);
             zgx::timer::sleep(WAIT).await;
             let images = take();
             println!("images permises : {} appels {images:?}", images.len());
@@ -170,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let program = |visits: &[String]| {
                 visits.iter().any(|line| ["/script", "/erreur", "/cadre"].iter().any(|one| line.contains(one)))
             };
-            let good = drawn && shut_drawn && alone == 0 && locked.is_empty() && shut.is_empty() && !images.is_empty() && !program(&images) && program(&open);
+            let good = drawn && shut_drawn && alone == 0 && locked.is_empty() && shut.is_empty() && held_drawn && held.is_empty() && !let_go.is_empty() && !images.is_empty() && !program(&images) && program(&open);
             std::process::exit(i32::from(!good));
         });
     })?;

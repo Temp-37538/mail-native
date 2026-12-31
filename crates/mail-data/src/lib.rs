@@ -160,6 +160,8 @@ pub struct Page {
     /// Whether it wants images from the internet, which tell its sender that
     /// it was read.
     pub remote: bool,
+    /// Then what tells this mail from all others. Empty otherwise.
+    pub print: String,
     /// Where the links lead whose text names another site. The page has their
     /// place here instead: `lien/0`.
     pub lying: Vec<String>,

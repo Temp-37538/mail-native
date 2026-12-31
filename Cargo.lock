@@ -2110,6 +2110,7 @@ version = "0.1.0"
 name = "mail-store"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "chrono",
  "coffre",
  "cssparser 0.36.0",
