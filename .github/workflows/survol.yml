@@ -1,0 +1,41 @@
+name: Survol
+on:
+  push:
+    branches: ["temp/project-thread-1qqzgr"]
+permissions:
+  contents: read
+env:
+  RUSTFLAGS: -C target-feature=+crt-static
+  MAIL_OUTILS_GZ: ${{ github.workspace }}/emporte
+  ZGX_RENDERER: gpu
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: interface
+          save-if: false
+      - run: cargo build --release --locked -p mail-app --example survol
+      - name: Hover
+        run: |
+          ip=$(powershell -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { \$_.IPAddress -notlike '127.*' -and \$_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress" | tr -d '\r')
+          echo "adresse $ip"
+          powershell -Command "Set-NetFirewallProfile -All -Enabled False"
+          for name in mail-http mail-https mail-images libre-https web-https temoin pageweb; do
+            printf '%s %s.example\r\n' "$ip" "$name" >> /c/Windows/System32/drivers/etc/hosts
+          done
+          powershell -Command "(Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv"
+          for name in mail-http mail-https mail-images libre-https web-https temoin; do ping -n 1 "$name.example" | sed -n 2p; done
+          net="$(cygpath -w "$RUNNER_TEMP/net.json")"
+          export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--log-net-log=$net"
+          code=0; target/release/examples/survol.exe || code=$?
+          sleep 3
+          echo "--- noms vus par le moteur"
+          ls -la "$RUNNER_TEMP/net.json" && grep -oE '[a-z-]+\.example(:[0-9]+)?' "$RUNNER_TEMP/net.json" | sort | uniq -c
+          exit $code
