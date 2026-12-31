@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cas: [premier, premier-bis, suivant]
+        cas: [demarrage-agrandi, reduite, reduite-agrandie]
     env:
       GH_TOKEN: ${{ github.token }}
       ZGX_RENDERER: gpu

@@ -35,7 +35,7 @@ function Film($name, $subject, $html, $seconds = 7, $list = $null) {
   foreach ($i in 1..100) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 200 }
   Test-That "$name : affichee" (Test-Banner)
   if ($list) { Start-Sleep 8; Open-List; Start-Sleep 3; Save-Screen "liste-$name" }
-  $film = Start-Process ffmpeg -PassThru -RedirectStandardError "$name.txt" -ArgumentList "-hide_banner -y -f gdigrab -framerate 60 -draw_mouse 0 -offset_x 560 -offset_y 200 -video_size 440x360 -i desktop -t $seconds -c:v libx264 -preset ultrafast -qp 0 $name.mkv"
+  $film = Start-Process ffmpeg -PassThru -RedirectStandardError "$name.txt" -ArgumentList "-hide_banner -y -f gdigrab -framerate 60 -draw_mouse 0 -video_size 1024x570 -i desktop -t $seconds -c:v libx264 -preset ultrafast -qp 0 $name.mkv"
   Start-Sleep -Milliseconds 1500
   if ($list) { Click-Screen $list[0] $list[1] } else { Click-Screen 830 660 }
   $film.WaitForExit()
@@ -50,18 +50,24 @@ Click-At $app 72 692 1
 Click-At $app 130 188 1
 Click-At $app 942 500 1
 Press "{ESC}" 1
-if ($case -like "premier*") {
+if ($case -eq "demarrage-agrandi") {
+  [Win.Etc]::ShowWindow($window, 3) | Out-Null; Start-Sleep 3
+  # Quitter comme une personne : la place de la fenetre est gardee.
   foreach ($i in 1..5) {
-    $app.Kill(); $app.WaitForExit(); Start-Sleep 2
-    Remove-Item mesure.log -ErrorAction SilentlyContinue
+    Click-At $app 72 692 1
+    Save-Screen "reglages-$i"
+    Click-At $app 130 188 1
+    Click-At $app 942 566 1
+    if (-not $app.WaitForExit(5000)) { "Pas quittee"; $app.Kill(); $app.WaitForExit() }
+    Start-Sleep 1
     $app = Start-Process "out/Mail-essai.exe" "--arriere-plan" -PassThru
     Start-Sleep 14
-    Film "premier-$i" "Salon $i" $true 15
-    "mesure $i"; Get-Content mesure.log
+    Film "demarrage-agrandi-$i" "Salon $i" $true 8
+    $app.Refresh(); $script:window = $app.MainWindowHandle
   }
 } else {
-  Hide-App $app; Film "suivant-0" "Salon 0" $true 15
-  foreach ($i in 1..6) { Hide-App $app; Film "suivant-$i" "Salon $i" ($i -ne 3) 6 }
+  if ($case -eq "reduite-agrandie") { [Win.Etc]::ShowWindow($window, 3) | Out-Null; Start-Sleep 3 }
+  foreach ($i in 1..6) { [Win.Etc]::ShowWindow($window, 6) | Out-Null; Start-Sleep 2; Film "$case-$i" "Salon $i" $true 7 }
 }
 Get-Content mesure.log
 $app.Kill()
