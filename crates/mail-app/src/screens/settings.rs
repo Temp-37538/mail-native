@@ -73,8 +73,13 @@ fn watch(cx: &mut Context, app: &App, part: &Signal<f32>) {
         return;
     }
     let (tasks, frames) = (cx.tasks(), cx.frames());
+    // The trials wait for this file, which the first page makes.
+    let opened = std::cell::Cell::new(false);
     cx.retain(app.runtime.effect(with!([app, part] move || {
         let open = app.settings.with(Option::is_some);
+        if !opened.replace(opened.get() || open) && !open {
+            return;
+        }
         let (app, part, frames) = (app.clone(), part.clone(), frames.clone());
         tasks.spawn(async move {
             let began = std::time::Instant::now();
