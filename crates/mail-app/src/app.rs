@@ -1276,8 +1276,9 @@ impl App {
             _ => None,
         };
         let own = self.address_of(&id).to_owned();
+        let shows = self.preferences.shows_images(&own);
         self.ask(
-            move |accounts| conversation::read(accounts, &id, folder, most),
+            move |accounts| conversation::read(accounts, &id, folder, most, &shows),
             move |app, read| {
                 if app.reading.get() != turn {
                     return;
@@ -1316,6 +1317,22 @@ impl App {
                 },
             );
         }
+    }
+
+    /// Shows the images from the internet of the mails open, now and each time
+    /// they are opened again.
+    pub fn show_images(&self) {
+        let Some(opened) = self.opened.get_untracked() else { return };
+        let mails = opened.remote_pages().map(|page| page.print.clone()).collect();
+        let address = self.address_of(&opened.latest().id);
+        // Shown even when that cannot be written.
+        self.kept(self.preferences.show_images_of(address, mails));
+        self.sheet.show_images(self.images_of(&opened));
+    }
+
+    /// Which of the mails open show their images from the internet.
+    pub fn images_of(&self, opened: &Opened) -> Vec<bool> {
+        opened.images(&self.preferences.shows_images(self.address_of(&opened.latest().id)))
     }
 
     /// Shows the mails that came in the conversation open.

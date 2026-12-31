@@ -51,10 +51,17 @@ impl Parts {
         let lists = tree.root.body_lists();
         // Beside text parts alone, the text is shown as it always was.
         let laid_out = lists.html.iter().any(|part| part.content_type().is("text", "html"));
-        let page = laid_out.then(|| shown(&lists.html, &lists.attachments)).flatten().map(Arc::new);
+        let page = laid_out.then(|| shown(&lists.html, &lists.attachments)).flatten();
+        let page = page.map(|page| Arc::new(if page.remote { Page { print: print(mail), ..page } } else { page }));
         let attachments = beside(&tree).iter().map(|part| Attachment { name: name(part), bytes: size(part) }).collect();
         Self { page, attachments }
     }
+}
+
+/// What tells a mail from all others: every byte of it, not its `Message-ID`,
+/// which its sender could give to the next one.
+fn print(mail: &[u8]) -> String {
+    blake3::hash(mail).to_string()
 }
 
 /// The content of the attachment at this place.
@@ -111,7 +118,7 @@ fn shown(parts: &[&MimeEntity], others: &[&MimeEntity]) -> Option<Page> {
             whole.push_str(&page::of_text(&text));
         }
     }
-    Some(Page { html: whole, images, remote, lying })
+    Some(Page { html: whole, images, remote, print: String::new(), lying })
 }
 
 /// The files to offer: neither the images the page shows, nor the seals of a
@@ -197,6 +204,18 @@ mod tests {
         assert_eq!(attachment(MAIL.as_bytes(), 0).unwrap(), b"DEF");
         assert!(attachment(MAIL.as_bytes(), 1).unwrap().starts_with(b"Subject: dedans"));
         assert_eq!(attachment(MAIL.as_bytes(), 2), None);
+    }
+
+    #[test]
+    fn a_mail_that_wants_images_is_told_from_the_others() {
+        let print = |id: &str, src: &str| {
+            let mail = format!("Message-ID: <{id}>\r\nContent-Type: text/html\r\n\r\n<img src=\"{src}\">");
+            Parts::of(mail.as_bytes()).page.unwrap().print.clone()
+        };
+        let one = print("a", "https://a.example/1");
+        assert_eq!((one.len(), &one), (64, &print("a", "https://a.example/1")));
+        assert!(one != print("a", "https://a.example/2") && one != print("b", "https://a.example/1"));
+        assert_eq!(print("a", "data:image/png;base64,AA=="), "");
     }
 
     /// Each of these took minutes, or ended the program: a mail anyone can

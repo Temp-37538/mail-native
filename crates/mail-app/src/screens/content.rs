@@ -78,8 +78,8 @@ pub fn folded(body: &str) -> View {
 }
 
 /// Mails as their senders laid them out, with what to do about their images.
-pub fn page(app: &App, is_remote: bool) -> View {
-    let hidden = with!([app] move || is_remote && !app.sheet.remote.get());
+pub fn page(app: &App) -> View {
+    let hidden = with!([app] move || app.sheet.held.get());
     let banner = switch_or_none(hidden, with!([app] move |hidden, _| hidden.then(|| banner(&app))));
     let pointed = with!([app] move || app.sheet.pointed());
     let pointed = switch_or_none(pointed, |address, _| address.map(|target| destination(&target)));
@@ -137,7 +137,7 @@ pub fn page(app: &App, is_remote: bool) -> View {
 
 /// The images would tell the sender that the mail is read: only when asked.
 fn banner(app: &App) -> View {
-    let show = with!([app] move || app.sheet.show_images());
+    let show = with!([app] move || app.show_images());
     row()
         .w_full()
         .h(34.)

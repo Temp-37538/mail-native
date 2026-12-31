@@ -135,9 +135,11 @@ pub trait Mails {
     /// The one the page begins with.
     fn first(&self) -> usize;
     fn page(&self, at: usize) -> Option<&Arc<Page>>;
-    /// All of them. `parts` are the styles each one starts from, on white or
-    /// else on dark grey.
-    fn html(&self, original: bool, parts: &dyn Fn(bool) -> String) -> String;
+    /// All of them. Only those that `images` tells, by their place, may ask the
+    /// internet for theirs: the lock is open for all as soon as it is for one.
+    /// `parts` are the styles each one starts from, on white or else on dark
+    /// grey.
+    fn html(&self, original: bool, images: &[bool], parts: &dyn Fn(bool) -> String) -> String;
 }
 
 /// What a page is made of.
@@ -147,29 +149,46 @@ pub enum Content {
     Conversation(Rc<dyn Mails>),
 }
 
+impl Content {
+    /// Whether the mail at this place wants images from the internet that are
+    /// held back.
+    fn is_held(&self, at: usize, shows: bool) -> bool {
+        let page = match self {
+            Self::Mail(page) => Some(page),
+            Self::Conversation(mails) => mails.page(at),
+        };
+        !shows && page.is_some_and(|page| page.remote)
+    }
+}
+
 /// The mail on the page, or those of its conversation.
 #[derive(Default)]
 struct Served {
     /// Another one for each showing: an earlier page gets nothing more.
     number: u64,
     content: Option<Content>,
-    remote: bool,
+    /// Which of its mails show their images from the internet.
+    images: Vec<bool>,
     /// As its sender wrote it, on white mostly, or else on dark grey.
     original: bool,
 }
 
 impl Served {
+    fn is_remote(&self) -> bool {
+        self.images.contains(&true)
+    }
+
     fn html(&self, content: &Content) -> String {
         let page = match content {
             Content::Mail(page) => page,
             Content::Conversation(mails) => {
-                let mails = mails.html(self.original, &|is_light| parts(is_light, self.remote));
-                return format!("{}{mails}</body></html>", head(false, self.remote));
+                let mails = mails.html(self.original, &self.images, &|is_light| parts(is_light, self.is_remote()));
+                return format!("{}{mails}</body></html>", head(false, self.is_remote()));
             }
         };
         let html = in_our_font(&page.html);
         let dark = if self.original { None } else { mail_store::dark(&html) };
-        let head = head(dark.is_none(), self.remote);
+        let head = head(dark.is_none(), self.is_remote());
         format!("{head}{}</body></html>", dark.as_deref().unwrap_or(&html))
     }
 
@@ -229,7 +248,7 @@ impl Served {
         };
         let headers = [
             ("Content-Type", kind),
-            ("Content-Security-Policy", lock(self.remote)),
+            ("Content-Security-Policy", lock(self.is_remote())),
             ("Referrer-Policy", "no-referrer".into()),
             // Else a link alone has the name of its site looked up.
             ("X-DNS-Prefetch-Control", "off".into()),
@@ -318,8 +337,8 @@ pub struct Sheet {
     drawn: Signal<u64>,
     /// The one asked for.
     wanted: Signal<u64>,
-    /// Whether the images of the internet were asked for, for this mail.
-    pub remote: Signal<bool>,
+    /// Whether images of the internet are held back, until asked for.
+    pub held: Signal<bool>,
     /// Whether this mail shows in its own colours.
     pub original: Signal<bool>,
     /// Nothing can be shown here: the text is.
@@ -388,7 +407,7 @@ impl Sheet {
             tasks: tasks.clone(),
             drawn,
             wanted: runtime.signal(0),
-            remote: runtime.signal(false),
+            held: runtime.signal(false),
             original: runtime.signal(false),
             broken,
             still: runtime.signal(Still::Live),
@@ -404,33 +423,35 @@ impl Sheet {
     }
 
     /// Puts a mail or a conversation on the page, in place of the one before.
-    pub fn show(&self, content: Content, remote: bool) {
-        self.draw(content, remote, false);
+    /// `images` tells which of its mails show those from the internet.
+    pub fn show(&self, content: Content, images: Vec<bool>) {
+        self.draw(content, images, false);
     }
 
-    /// The same mail, with its images from the internet.
-    pub fn show_images(&self) {
+    /// The same mail, with these images from the internet.
+    pub fn show_images(&self, images: Vec<bool>) {
         let (content, original) = (self.served.borrow().content.clone(), self.served.borrow().original);
         if let Some(content) = content {
-            self.draw(content, true, original);
+            self.draw(content, images, original);
         }
     }
 
     /// The same mail in its own colours, or back on dark grey.
     pub fn show_original(&self, original: bool) {
-        let (content, remote) = (self.served.borrow().content.clone(), self.served.borrow().remote);
+        let (content, images) = (self.served.borrow().content.clone(), self.served.borrow().images.clone());
         if let Some(content) = content {
-            self.draw(content, remote, original);
+            self.draw(content, images, original);
         }
     }
 
-    fn draw(&self, content: Content, remote: bool, original: bool) {
+    fn draw(&self, content: Content, images: Vec<bool>, original: bool) {
+        let held = images.iter().enumerate().any(|(at, shows)| content.is_held(at, *shows));
         let number = self.served.borrow().number + 1;
-        *self.served.borrow_mut() = Served { number, content: Some(content), remote, original };
+        *self.served.borrow_mut() = Served { number, content: Some(content), images, original };
         self.original.set(original);
         self.began.set(Some(std::time::Instant::now()));
         self.wanted.set(number);
-        self.remote.set(remote);
+        self.held.set(held);
         self.web.load_url(self.served.borrow().start());
         let (drawn, wanted, broken) = (self.drawn.clone(), self.wanted.clone(), self.broken.clone());
         self.tasks.spawn(async move {
@@ -547,9 +568,10 @@ mod tests {
             html: "<p>x</p>".into(),
             images: vec![picture],
             remote: true,
+            print: "a".into(),
             lying: vec!["https://p.example/".into()],
         };
-        Served { number: 3, content: Some(Content::Mail(Arc::new(page))), remote, original: false }
+        Served { number: 3, content: Some(Content::Mail(Arc::new(page))), images: vec![remote], original: false }
     }
 
     fn get(url: &str) -> SchemeRequest {
@@ -575,7 +597,7 @@ mod tests {
     fn a_mail_is_on_black_or_in_its_own_colours() {
         let body = |original| {
             let html = "<p style=\"color:#000\">x</p>".into();
-            let page = Page { html, images: Vec::new(), remote: false, lying: Vec::new() };
+            let page = Page { html, images: Vec::new(), remote: false, print: String::new(), lying: Vec::new() };
             let served = Served { content: Some(Content::Mail(Arc::new(page))), original, ..served(false) };
             let answer = served.answer(&get("courrier://m3/")).unwrap();
             assert!(rule(&answer).starts_with("sandbox; default-src 'none';"));
