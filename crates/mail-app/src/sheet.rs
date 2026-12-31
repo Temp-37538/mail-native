@@ -120,7 +120,7 @@ fn head(original: bool, remote: bool) -> String {
 
 /// How long Windows takes to show again a page that was out of sight.
 const BACK_IN: Duration = Duration::from_millis(100);
-/// How long until what is put over the page is on the screen: two frames.
+/// How long until what is put under the page is drawn: two frames.
 const SHOWN_IN: Duration = Duration::from_millis(34);
 /// How long the settings wait for the image of the page.
 const LONGEST_WAIT: Duration = Duration::from_millis(400);
@@ -348,6 +348,7 @@ struct Placed {
     places: Rc<Cell<usize>>,
     still: Signal<Still>,
     aside: Signal<bool>,
+    over: Signal<bool>,
 }
 
 impl Drop for Placed {
@@ -356,6 +357,7 @@ impl Drop for Placed {
         // The next one to show is not this one.
         if self.places.get() == 0 {
             self.aside.set(false);
+            self.over.set(false);
             self.still.set(Still::Live);
         }
     }
@@ -380,6 +382,8 @@ pub struct Sheet {
     /// Whether the page itself is out of sight, for its image to be blurred:
     /// zgx draws what is over a page of WebView2 apart, and sharp.
     aside: Signal<bool>,
+    /// Whether its image is over the page that comes back, and not only under.
+    over: Signal<bool>,
     /// How many places it has in the window: two at most, from a mail to the next.
     places: Rc<Cell<usize>>,
     /// Its image, asked for ahead.
@@ -451,6 +455,7 @@ impl Sheet {
             broken,
             still: runtime.signal(Still::Live),
             aside: runtime.signal(false),
+            over: runtime.signal(false),
             places: Rc::default(),
             ahead: RefCell::default(),
             covering: Rc::default(),
@@ -530,7 +535,8 @@ impl Sheet {
     /// The page has its place in the window, until what this gives is dropped.
     pub fn placed(&self) -> impl Drop + 'static {
         self.places.set(self.places.get() + 1);
-        Placed { places: self.places.clone(), still: self.still.clone(), aside: self.aside.clone() }
+        let (still, aside, over) = (self.still.clone(), self.aside.clone(), self.over.clone());
+        Placed { places: self.places.clone(), still, aside, over }
     }
 
     /// Whether the page itself shows, with nothing in its place.
@@ -586,7 +592,7 @@ impl Sheet {
             let is_same = || places.get() > 0 && served.borrow().number == number;
             if let Some(image) = shot.image(LONGEST_WAIT).await.filter(|_| is_same()) {
                 still.set(image);
-                // Over the page before the page goes: no gap between the two.
+                // Under the page before the page goes: no gap between the two.
                 zgx::timer::sleep(SHOWN_IN).await;
                 if is_same() {
                     aside.set(true);
@@ -615,8 +621,12 @@ impl Sheet {
             let image = shot.image(PATIENCE).await;
             freezing.set(false);
             // It takes a moment: the settings may be closed already.
+            if !needed() {
+                return;
+            }
+            still.set(image.unwrap_or(Still::Hidden));
+            zgx::timer::sleep(SHOWN_IN).await;
             if needed() {
-                still.set(image.unwrap_or(Still::Hidden));
                 aside.set(true);
             }
         });
@@ -624,15 +634,17 @@ impl Sheet {
 
     /// The page comes back under its image, which then goes.
     pub fn thaw(&self) {
+        self.over.set(self.is_image());
         self.aside.set(false);
         if !self.is_image() {
             return;
         }
-        let (still, aside) = (self.still.clone(), self.aside.clone());
+        let (still, aside, over) = (self.still.clone(), self.aside.clone(), self.over.clone());
         self.tasks.spawn(async move {
             zgx::timer::sleep(BACK_IN).await;
             if !aside.with_untracked(|aside| *aside) {
                 still.set(Still::Live);
+                over.set(false);
             }
         });
     }
@@ -647,22 +659,28 @@ impl Sheet {
         );
         // Empty, it is still over the page: the pointer goes through it.
         let cover = cover.w_full().h_full().pointer_events(false);
-        let still = self.still.clone();
-        let still = switch_or_none(
-            move || still.get(),
-            |still, _| match still {
-                Still::Live => None,
-                Still::Image(page) => Some(image("Le mail", page).w_full().h_full().object_fit(ObjectFit::Fill)),
-                Still::Hidden => Some(div().w_full().h_full().bg(BACKGROUND)),
-            },
-        );
-        let still = still.w_full().h_full().pointer_events(false);
+        // Windows shows the page, and what is over it, apart from the rest of
+        // the window: an image that waits under it is there the moment it goes.
+        let image_if = |shows: Rc<dyn Fn() -> bool>| {
+            let still = self.still.clone();
+            let image = switch_or_none(
+                move || if shows() { still.get() } else { Still::Live },
+                |still, _| match still {
+                    Still::Live => None,
+                    Still::Image(page) => Some(image("Le mail", page).w_full().h_full().object_fit(ObjectFit::Fill)),
+                    Still::Hidden => Some(div().w_full().h_full().bg(BACKGROUND)),
+                },
+            );
+            image.w_full().h_full().pointer_events(false)
+        };
+        let over = self.over.clone();
+        let (under, over) = (image_if(Rc::new(|| true)), image_if(Rc::new(move || over.get())));
         let (aside, web) = (self.aside.clone(), self.web.clone());
         // Taken away, not faded: as long as it has a place, what is over it is
         // drawn apart.
         let page =
             switch_or_none(move || aside.get(), move |aside, _| (!aside).then(|| web_view(&web).w_full().h_full()));
-        overlay().child(page.w_full().h_full()).child(cover).child(still)
+        overlay().child(under).child(page.w_full().h_full()).child(cover).child(over)
     }
 
     /// Where the link under the pointer leads.
@@ -728,7 +746,7 @@ mod tests {
         assert!(!app.sheet.is_image());
         // Gone behind the settings, it leaves nothing to the next one.
         app.sheet.freeze(|| true);
-        here.until("image", || app.sheet.is_image());
+        here.until("page retirée", || app.sheet.aside.with_untracked(|aside| *aside));
         drop(place);
         assert!(!app.sheet.is_image() && !app.sheet.aside.with_untracked(|aside| *aside));
     }

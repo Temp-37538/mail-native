@@ -201,6 +201,8 @@ jobs:
               Start-Sleep -Milliseconds 40
             }
             "$what : $seen"
+            # A cote des reglages, le mail se voit toujours, meme un instant.
+            if ($seen | Where-Object { [int]($_ -split "/")[2] -lt 60 }) { Write-Error "Le mail disparait un instant"; exit 1 }
           }
           Watch-Page "Avant" 200
           Click-At $app 72 692 0
