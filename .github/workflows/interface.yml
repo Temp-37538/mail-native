@@ -189,37 +189,13 @@ jobs:
           if ((Get-Color 1010 560).R -le 26) { Write-Error "Le mail reste net derriere les reglages"; exit 1 }
           Press "{ESC}" 2
           Test-Page "De retour" { $args[0] -gt 180 }
-          Add-Type -Namespace Win -Name Who -MemberDefinition @'
-          [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, int[] info);
-          [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int most);
-          public static string Has() {
-            var info = new int[18]; info[0] = 72;
-            GetGUIThreadInfo(0, info);
-            var name = new System.Text.StringBuilder(200);
-            GetClassName(new IntPtr(info[4]), name, 200);
-            return string.Join(",", info) + " " + name;
-          }
-          '@
-          function Show-Choice($what) {
-            "$what, clavier : $([Win.Who]::Has())"
-            Press "^a" 2
-            "$what, choisis : $(Get-Color 256 300), mail : $(Get-Color 680 560)"
-            Press "{ESC}" 2
-            "$what, ensuite : $(Get-Color 256 300), mail : $(Get-Color 680 560)"
-          }
-          Show-Choice "Apres les reglages"
-          Click-At $app 440 200 3
           # Echap et le bouton retour, quand la page a le clavier et la souris.
           Click-At $app 680 560 1
           Press "{ESC}" 2
           Test-Page "Ferme par Echap" { $args[0] -lt 40 }
           Click-At $app 440 200 3
-          Show-Choice "Rouvert dans la liste"
-          Click-At $app 440 200 3
           Click-At $app 920 53 3
           Test-Page "Rouvert" { $args[0] -gt 180 }
-          Show-Choice "Apres l'original"
-          Write-Error "Mesure du clavier faite"; exit 1
           # Choisir tous les mails ne cache pas celui qui est ouvert.
           Press "^a" 2
           Save-Screen 32-selection
@@ -565,7 +541,7 @@ jobs:
           Test-That "Fenetre cachee" (-not (Test-Shown))
           Send-Mail "Été à Noël & <devis> 🎉 السلام" ("Bonjour, voici les plans du salon. " * 6)
           foreach ($i in 1..80) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
-          # Recue sans bandeau : « Ne pas deranger » est reste.
+          # Recue mais sans bandeau : « Ne pas deranger » est reste.
           "Gardees par Windows : $(@(Get-Notices).Count)"
           Test-That "Affichee" (Test-Banner)
           Start-Sleep -Milliseconds 700

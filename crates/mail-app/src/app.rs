@@ -62,6 +62,8 @@ const HEAR_EVERY: Duration = Duration::from_secs(1);
 /// times what it took, nor so late that agents would think the window closed.
 const REST: u32 = 9;
 const REST_MOST: Duration = Duration::from_secs(100);
+/// How long the same press of Escape can be said again.
+const ONE_PRESS: Duration = Duration::from_millis(10);
 /// Why Microsoft takes no mail from here, for a recent account mostly.
 const BLOCKED: &str =
     "Microsoft n'autorise pas cette boîte à envoyer depuis une autre appli que la sienne. Envoie depuis outlook.com.";
@@ -419,7 +421,9 @@ pub struct Shared {
     pub selected: Signal<Option<MailId>>,
     /// The last one closed to come back to the list.
     left: Rc<RefCell<Option<MailId>>>,
-    /// Those chosen together, in place of the one open.
+    /// Whether a press of Escape is being answered.
+    escaping: Rc<Cell<bool>>,
+    /// Those chosen together. The one open stays.
     pub marked: Signal<HashSet<MailId>>,
     /// Too many to move without asking.
     pub crowd: Signal<Option<Moving>>,
@@ -542,6 +546,7 @@ impl App {
             offset: r.signal(0.),
             turn: Arc::default(),
             selected: r.signal(None),
+            escaping: Rc::default(),
             marked: r.signal(HashSet::new()),
             crowd: r.signal(None),
             anchor: RefCell::default(),
@@ -1095,6 +1100,20 @@ impl App {
             return false;
         }
         true
+    }
+
+    /// The same, for the Escape key. Once a page was clicked, zgx says each press
+    /// twice: to the page's own binding, and to the window.
+    pub fn escape(&self) -> bool {
+        if self.escaping.replace(true) {
+            return true;
+        }
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            zgx::timer::sleep(ONE_PRESS).await;
+            app.escaping.set(false);
+        });
+        self.go_back()
     }
 
     /// The same, then the place shown before: the "back" button of a mouse.
@@ -2585,7 +2604,9 @@ mod tests {
         let shows = || app.is_open(&first) && app.opened.get_untracked().is_some_and(|opened| opened.has(&first));
         app.mark_all();
         assert!(shows() && app.is_marking());
-        app.unmark();
+        // One press of Escape, said twice.
+        assert!(app.escape() && app.escape());
+        assert!(shows() && !app.is_marking());
         // Without the one open, which leaves nothing when they go.
         app.press(&second, ctrl);
         app.press(&first, ctrl);
