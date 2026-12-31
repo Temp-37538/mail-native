@@ -6,7 +6,6 @@ permissions:
   contents: read
 env:
   RUSTFLAGS: -C target-feature=+crt-static
-  MAIL_OUTILS_GZ: ${{ github.workspace }}/emporte
   ZGX_RENDERER: gpu
 jobs:
   exe:
