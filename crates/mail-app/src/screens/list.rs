@@ -67,7 +67,7 @@ pub fn list(app: &App) -> View {
             .border_color(BORDER)
             .child(title_strip())
             .child(search_field(&app))
-            .child(title(&app))
+            .child(head(&app))
             .child(request::waiting(&app))
             .child(content.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.))
     })
@@ -112,6 +112,54 @@ fn search_field(app: &App) -> View {
         .child(icon(Icon::Search, 15., FAINT))
         .child(filling(field))
         .child(end.shrink_0())
+}
+
+/// Over the mails: what they are, or what can be done with those chosen together.
+fn head(app: &App) -> View {
+    switch(
+        with!([app] move || app.marked.with(|marked| !marked.is_empty())),
+        with!([app] move |marking, _| if marking { chosen(&app) } else { title(&app) }),
+    )
+    .w_full()
+    .shrink_0()
+}
+
+/// How many mails are chosen, and what can be done with them. The mail open
+/// stays where it is.
+fn chosen(app: &App) -> View {
+    let count = with!([app] move || match app.whole(&app.chosen()).len().max(app.marked.with(HashSet::len)) {
+        1 => "1 sélectionné".to_owned(),
+        count => format!("{} sélectionnés", thousands(count)),
+    });
+    let button = |symbol: View, label: &str, keys: &str, click: Box<dyn Fn()>| {
+        square_button(symbol, 30., label, &format!("{label} ({keys})"), click)
+    };
+    let offered = switch(
+        with!([app] move || Offered::of(&app, &app.chosen())),
+        with!([app] move |offered, _| {
+            let one = |(symbol, label, keys, act): Offer| {
+                let symbol = match symbol {
+                    Icon::Star if offered.starred => icon_filled(symbol, 16., TEXT),
+                    _ => icon(symbol, 16., MUTED),
+                };
+                button(symbol, label, keys, Box::new(with!([app] move || app.with_chosen(act))))
+            };
+            row().gap(2.).items_center().children(offered.offers().into_iter().map(one).collect::<Vec<_>>())
+        }),
+    );
+    let none =
+        button(icon(Icon::X, 16., MUTED), "Tout désélectionner", "Échap", Box::new(with!([app] move || app.unmark())));
+    row()
+        .w_full()
+        .h(50.)
+        .pt(6.)
+        .pl(20.)
+        .pr(12.)
+        .gap(2.)
+        .items_center()
+        .child(filling(text_signal(count).text_size(15.).font_weight(600).letter_spacing(-0.2).truncate()))
+        .child(offered.shrink_0())
+        .child(none)
 }
 
 /// What is listed, how many or of which account, and the unread filter.

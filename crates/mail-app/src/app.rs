@@ -62,6 +62,8 @@ const HEAR_EVERY: Duration = Duration::from_secs(1);
 /// times what it took, nor so late that agents would think the window closed.
 const REST: u32 = 9;
 const REST_MOST: Duration = Duration::from_secs(100);
+/// How long the same press of Escape can be said again.
+const ONE_PRESS: Duration = Duration::from_millis(10);
 /// Why Microsoft takes no mail from here, for a recent account mostly.
 const BLOCKED: &str =
     "Microsoft n'autorise pas cette boîte à envoyer depuis une autre appli que la sienne. Envoie depuis outlook.com.";
@@ -419,7 +421,9 @@ pub struct Shared {
     pub selected: Signal<Option<MailId>>,
     /// The last one closed to come back to the list.
     left: Rc<RefCell<Option<MailId>>>,
-    /// Those chosen together, in place of the one open.
+    /// Whether a press of Escape is being answered.
+    escaping: Rc<Cell<bool>>,
+    /// Those chosen together. The one open stays.
     pub marked: Signal<HashSet<MailId>>,
     /// Too many to move without asking.
     pub crowd: Signal<Option<Moving>>,
@@ -542,6 +546,7 @@ impl App {
             offset: r.signal(0.),
             turn: Arc::default(),
             selected: r.signal(None),
+            escaping: Rc::default(),
             marked: r.signal(HashSet::new()),
             crowd: r.signal(None),
             anchor: RefCell::default(),
@@ -1097,6 +1102,20 @@ impl App {
         true
     }
 
+    /// The same, for the Escape key. Once a page was clicked, zgx says each press
+    /// twice: to the page's own binding, and to the window.
+    pub fn escape(&self) -> bool {
+        if self.escaping.replace(true) {
+            return true;
+        }
+        let app = self.clone();
+        self.tasks.spawn(async move {
+            zgx::timer::sleep(ONE_PRESS).await;
+            app.escaping.set(false);
+        });
+        self.go_back()
+    }
+
     /// The same, then the place shown before: the "back" button of a mouse.
     pub fn go_further_back(&self) {
         if self.go_back() {
@@ -1487,11 +1506,9 @@ impl App {
         }
     }
 
-    /// Does something with the mail open, if there is one and it shows.
+    /// Does something with the mail open, if there is one, whatever others are
+    /// chosen.
     pub fn with_current(&self, act: impl FnOnce(&Self, &Arc<Summary>)) {
-        if self.is_marking() {
-            return;
-        }
         if let Some(mail) = self.runtime.untracked(|| self.current()) {
             act(self, &mail);
         }
@@ -2572,6 +2589,38 @@ mod tests {
         app.press(&id(4), ctrl);
         app.with_chosen(App::archive);
         assert_eq!(app.sections.get_untracked()[1].0, 2);
+    }
+
+    #[test]
+    fn the_mail_open_stays_while_others_are_chosen() {
+        let here = Trial::new();
+        let app = &here.app;
+        here.until("la liste", || app.loaded.get_untracked());
+        let id = |at: usize| app.items.with_untracked(|items| items[at].id.clone());
+        let (first, second, third) = (id(1), id(2), id(3));
+        let ctrl = Modifiers { control: true, ..Default::default() };
+        app.press(&first, Modifiers::default());
+        here.until("il s'ouvre", || app.opened.get_untracked().is_some());
+        let shows = || app.is_open(&first) && app.opened.get_untracked().is_some_and(|opened| opened.has(&first));
+        app.mark_all();
+        assert!(shows() && app.is_marking());
+        // One press of Escape, said twice.
+        assert!(app.escape() && app.escape());
+        assert!(shows() && !app.is_marking());
+        // Without the one open, which leaves nothing when they go.
+        app.press(&second, ctrl);
+        app.press(&first, ctrl);
+        app.press(&third, ctrl);
+        app.with_chosen(App::delete);
+        assert!(shows() && !app.is_marking());
+        assert!(app.position_of(&second).is_none() && app.position_of(&third).is_none());
+        // What is over the mail is for it alone, and leaves the others chosen.
+        let (next, after) = (id(2), id(3));
+        app.press(&next, ctrl);
+        app.press(&after, ctrl);
+        app.with_current(|app, mail| app.archive(std::slice::from_ref(mail)));
+        assert!(app.position_of(&first).is_none() && app.opened.get_untracked().is_none());
+        assert_eq!(app.chosen().iter().map(|mail| mail.id.clone()).collect::<Vec<_>>(), [next, after]);
     }
 
     #[test]

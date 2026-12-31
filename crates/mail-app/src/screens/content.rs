@@ -111,7 +111,7 @@ pub fn page(app: &App, is_remote: bool) -> View {
         let keys = escape.map_or_else(|_| Keymap::new(), |escape| Keymap::new().bind(escape.reserved()));
         sheet.keymap(keys).on_action(with!([app] move |_: &Leave, event| {
             event.stop_propagation();
-            app.go_back();
+            app.escape();
         }))
     });
     column()

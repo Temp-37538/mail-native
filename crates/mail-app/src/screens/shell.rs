@@ -132,7 +132,7 @@ fn key_down(app: &App, key: &Key, modifiers: Modifiers, repeat: bool, typing: bo
         Key::Home => app.open_at(0),
         Key::End => app.open_at(usize::MAX),
         Key::Delete | Key::Backspace => app.with_chosen(App::delete),
-        Key::Escape if !repeat => return app.go_back(),
+        Key::Escape if !repeat => return app.escape(),
         Key::Character(letter) => return letter_down(app, &letter.to_lowercase(), repeat),
         _ => return false,
     }

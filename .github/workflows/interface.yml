@@ -196,6 +196,12 @@ jobs:
           Click-At $app 440 200 3
           Click-At $app 920 53 3
           Test-Page "Rouvert" { $args[0] -gt 180 }
+          # Choisir tous les mails ne cache pas celui qui est ouvert.
+          Press "^a" 2
+          Save-Screen 32-selection
+          Test-Page "Garde pendant la selection" { $args[0] -gt 180 }
+          Press "{ESC}" 1
+          Test-Page "Garde apres la selection" { $args[0] -gt 180 }
           $point = [int[]](680, 560)
           [Win.Mouse]::ClientToScreen($window, $point) | Out-Null
           [Win.Mouse]::SetCursorPos($point[0] - 3, $point[1]) | Out-Null
@@ -535,6 +541,8 @@ jobs:
           Test-That "Fenetre cachee" (-not (Test-Shown))
           Send-Mail "Été à Noël & <devis> 🎉 السلام" ("Bonjour, voici les plans du salon. " * 6)
           foreach ($i in 1..80) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 250 }
+          # Recue mais sans bandeau : « Ne pas deranger » est reste.
+          "Gardees par Windows : $(@(Get-Notices).Count)"
           Test-That "Affichee" (Test-Banner)
           Start-Sleep -Milliseconds 700
           Save-Screen 52-notification
@@ -734,7 +742,7 @@ jobs:
   publier:
     needs: [exe, verifier, lire, rouvrir, prevenir, notifier, montrer]
     # L'exe du proprietaire vient de main ; l'essai, publie a part, ne le remplace jamais.
-    if: github.event_name == 'push' && contains(fromJSON('["main", "temp/project-thread-8rc5m4"]'), github.ref_name)
+    if: github.event_name == 'push' && contains(fromJSON('["main"]'), github.ref_name)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

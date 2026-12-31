@@ -1,5 +1,8 @@
 # Les gestes des essais de l'appli sous Windows, sur GitHub : voir interface.yml.
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# Juste apres minuit, les mails d'il y a une heure passent sous « Hier » : une
+# ligne de plus dans la liste, et les clics tombent a cote. La, c'est encore le soir.
+if ([DateTime]::UtcNow.Hour -lt 8) { tzutil /s "Pacific Standard Time" }
 function Save-Screen($name) {
   $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
