@@ -108,9 +108,12 @@ mod trial {
                 .child(web_view(&free).flex_grow(1.).flex_basis(0.)));
             tasks.spawn(async move {
                 let sleep = |ms| zgx::timer::sleep(Duration::from_millis(ms));
-                let mut good = true;
+                let (mut good, began_at) = (true, Instant::now());
+                println!("debut {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() % 3600);
                 // Whether what must be seen is: the mouse over it, then the site called.
                 let cases = [
+                    ("mail-nom", "https", ""), ("libre-nom", "https", ""),
+                    ("temoin-nom", "https", "<link rel=\"dns-prefetch\" href=\"SITE\">"),
                     ("mail-http", "http", ""), ("mail-https", "https", ""), ("mail-images", "https", ""),
                     ("libre-https", "https", ""),
                     ("web-https", "https", ""),
@@ -143,7 +146,7 @@ mod trial {
                     sleep(4000).await;
                     let over = if mail { sheet.pointed().map(|to| format!("{to:?}")) } else { free.hovered_link() };
                     let hovered = take();
-                    println!("{name} : souris sur {over:?} | avant {before:?} | survol {hovered:?}");
+                    println!("{} {name} : souris sur {over:?} | avant {before:?} | survol {hovered:?}", began_at.elapsed().as_millis());
                     // Let go from a thread of its own: a drag would hold this one.
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(2600));
@@ -155,7 +158,7 @@ mod trial {
                     sleep(2500).await;
                     let pressed = take();
                     sleep(700).await;
-                    println!("{name} : appui {pressed:?}");
+                    println!("{} {name} : appui {pressed:?}", began_at.elapsed().as_millis());
                     good &= over.is_some() && before.is_empty() && hovered.is_empty() == (name != "temoin");
                 }
                 println!("bon : {good}");

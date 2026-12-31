@@ -521,6 +521,7 @@ impl Sheet {
     /// Where the link under the pointer leads.
     pub fn pointed(&self) -> Option<Target> {
         let url = self.web.hovered_link()?;
+        println!("brut : {url}");
         let target = self.served.borrow().target(&url)?;
         matches!(target, Target::Site(_) | Target::Lying(_) | Target::Mail(_)).then_some(target)
     }

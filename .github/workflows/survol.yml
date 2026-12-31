@@ -32,10 +32,12 @@ jobs:
           done
           powershell -Command "(Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv"
           for name in mail-http mail-https mail-images libre-https web-https temoin; do ping -n 1 -w 500 "$name.example" | sed -n 2p; done
-          net="$(cygpath -w "$RUNNER_TEMP/net.json")"
-          export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--log-net-log=$net"
+          powershell -Command "wevtutil sl Microsoft-Windows-DNS-Client/Operational /e:true"
+          pktmon filter add dns -p 53; pktmon start --capture --pkt-size 0 --file-name 'D:\noms.etl' > /dev/null
           code=0; target/release/examples/survol.exe || code=$?
-          sleep 3
-          echo "--- noms vus par le moteur"
-          ls -la "$RUNNER_TEMP/net.json" && grep -oE '[a-z-]+\.example(:[0-9]+)?' "$RUNNER_TEMP/net.json" | sort | uniq -c
+          pktmon stop > /dev/null; pktmon etl2txt 'D:\noms.etl' --out 'D:\noms.txt' > /dev/null || true
+          echo "--- noms demandes a Windows"
+          powershell -Command "Get-WinEvent -LogName Microsoft-Windows-DNS-Client/Operational | Where-Object { \$_.Message -match '(mail|libre|temoin)-nom' } | ForEach-Object { \$_.TimeCreated.ToString('HH:mm:ss.f') + ' ' + \$_.Message.Substring(0, [Math]::Min(110, \$_.Message.Length)) } | Sort-Object | Select-Object -First 30"
+          echo "--- noms sur le reseau"
+          grep -aoE '(mail|libre|temoin)-nom[.a-z]*' /d/noms.txt | sort | uniq -c || true
           exit $code
