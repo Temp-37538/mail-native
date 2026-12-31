@@ -58,7 +58,7 @@ macro_rules! icons {
 icons! {
     Light = "sun", Dark = "moon",
     Agents = "sparkles", History = "history", Image = "image", Power = "power", Window = "app-window",
-    Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Bell = "bell", Bold = "bold", List = "list", Numbers = "list-ordered", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
+    Alert = "circle-alert", Archive = "archive", Back = "archive-restore", Bell = "bell", Bold = "bold", Circle = "circle", List = "list", Numbers = "list-ordered", Block = "thumbs-down", Clip = "paperclip", Copy = "copy", Cut = "scissors", Paste = "clipboard-paste", SelectAll = "text-select", Person = "user-search",
     Done = "circle-check", Down = "chevron-down", Download = "download",
     Draft = "file-pen-line", Failed = "octagon-x", Folder = "folder", Forward = "forward", Inbox = "inbox",
     Keyboard = "keyboard", Mail = "mail", MailOpen = "mail-open", Next = "chevron-right", Pencil = "pencil", Refresh = "refresh-cw", Reply = "reply", ReplyAll = "reply-all",

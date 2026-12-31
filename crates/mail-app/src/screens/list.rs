@@ -8,7 +8,7 @@ use crate::{
     app::App,
     clock,
     menu::{self, Item, entry, on_right_click},
-    motion::watch_pointer,
+    motion::{on_hover, watch_pointer},
     reply,
     ui::*,
     with,
@@ -16,11 +16,12 @@ use crate::{
 use mail_data::{Found, Place, Role, Search, Summary, Thread, text::fold};
 use std::{cell::Cell, collections::HashSet, sync::Arc};
 use zgx::{
-    compose::{VariableHeights, prelude::*, variable_virtual_list},
+    compose::{Placement, PlacementEdge, PlacementSide, Tooltip, VariableHeights, prelude::*, variable_virtual_list},
     input::{EventContext, InputEvent},
     reactive::Signal,
     scene::{Color, Insets},
     semantics::Role as Semantic,
+    theme::mix,
 };
 
 const WIDTH: f32 = 388.;
@@ -28,6 +29,12 @@ const WIDTH: f32 = 388.;
 /// 175 %. Elsewhere a line falls between two pixels, and one in two is blurred.
 const HEIGHT: f32 = 84.;
 const TITLE_HEIGHT: f32 = 44.;
+/// Before the words of a mail: the dot of the unread, and what is done most.
+const SIDE: f32 = 34.;
+const DOT: f32 = 7.;
+/// The side of what can be pressed there.
+const PRESS: f32 = 26.;
+const LEFT: Placement = Placement { side: PlacementSide::Left, align: PlacementEdge::Center, offset: 4. };
 /// Under each mail and each day, from one side of the list to the other.
 const UNDER: Insets = Insets { top: 0., right: 0., bottom: 1., left: 0. };
 /// The sender of a mail already read, and the days.
@@ -446,10 +453,9 @@ fn line(
     let strong = if mail.seen { 400 } else { 600 };
     let found = app.runtime.untracked(|| app.listed()) == Place::Everywhere;
     let over = cx.state(false);
-    let dot = div().size(7., 7.).shrink_0().rounded(3.5).when(!mail.seen, |view| view.bg(PRIMARY));
-    let end = switch(
+    let side = switch(
         with!([over] move || over.get()),
-        with!([app, mail] move |over, _| if over { quick(&app, &mail) } else { facts(&mail) }),
+        with!([app, mail] move |over, _| if over { quick(&app, &mail) } else { dot(&mail) }),
     );
     let top = row()
         .w_full()
@@ -473,7 +479,7 @@ fn line(
                     view.child(text(format!("({})", talk.count)).text_size(13.5).text_color(DETAIL).shrink_0())
                 }),
         ))
-        .child(end.shrink_0());
+        .child(facts(mail).shrink_0());
     let middle = row()
         .w_full()
         .gap(6.)
@@ -511,9 +517,7 @@ fn line(
     let line = row()
         .w_full()
         .h(HEIGHT)
-        .pl(18.)
         .pr(20.)
-        .gap(9.)
         .items_center()
         .border_edges(UNDER)
         .border_color(BETWEEN)
@@ -528,7 +532,7 @@ fn line(
             (false, false) => Styles::new(),
         }))
         .selected_when(selected)
-        .child(dot)
+        .child(side.w(SIDE).h_full().shrink_0())
         .child(filling(words))
         .on_event(watch_pointer(over))
         .on_click_with(with!([app] move |modifiers| {
@@ -538,7 +542,7 @@ fn line(
     on_right_click(line, with!([app, mail] move || for_mail(&app, &mail)))
 }
 
-/// What a line says at its end, before the pointer comes.
+/// What a line says at its end.
 fn facts(mail: &Summary) -> View {
     row()
         .gap(6.)
@@ -548,24 +552,43 @@ fn facts(mail: &Summary) -> View {
         .child(text(clock::short(mail.date)).text_size(13.).text_color(DETAIL))
 }
 
-/// What is done most, in the place of the date. As tall as the line of text it
-/// is on, for nothing to move.
+/// Before a line: whether it is unread.
+fn dot(mail: &Summary) -> View {
+    let dot = div().size(DOT, DOT).shrink_0().rounded(DOT / 2.).when(!mail.seen, |view| view.bg(PRIMARY));
+    column().size(SIDE, HEIGHT - UNDER.bottom).items_center().justify_center().child(dot)
+}
+
+/// What is done most, before the line under the pointer: a ring around the
+/// dot, which stays where it is, and the trash under it.
 fn quick(app: &App, mail: &Arc<Summary>) -> View {
-    let button = |symbol: Icon, label: &str, act: fn(&App, &[Arc<Summary>])| {
-        let click = with!([app, mail] move || act(&app, &app.with_it(&mail)));
-        square_button(icon(symbol, 16., MUTED), 28., label, label, click)
+    let button = |symbol: View, label: &str, act: fn(&App, &[Arc<Summary>])| {
+        let view = plain(label).size(PRESS, PRESS).shrink_0().items_center().justify_center().child(symbol);
+        on_hover(view, |part| Styles::new().text_color(mix(DETAIL, TEXT, part)))
+            .on_click(with!([app, mail] move || act(&app, &app.with_it(&mail))))
+            // On the left: over it, it would hide who the mail is from.
+            .tooltip(Tooltip::from(label).placement(LEFT))
     };
     let seen = match mail.seen {
-        true => button(Icon::Mail, "Marquer comme non lu", App::toggle_seen),
-        false => button(Icon::MailOpen, "Marquer comme lu", App::toggle_seen),
+        true => button(icon_plain(Icon::Circle, 14.), "Marquer comme non lu", App::toggle_seen),
+        false => {
+            let ring = row().size(PRESS, PRESS).items_center().justify_center().child(icon_plain(Icon::Circle, 14.));
+            let ring = div().absolute().left(0.).top(0.).pointer_events(false).child(ring);
+            button(dot(mail).size(PRESS, PRESS).relative().child(ring), "Marquer comme lu", App::toggle_seen)
+        }
     };
-    row()
-        .h(16.)
-        .mr(-6.)
-        .gap(2.)
+    let none = || div().size(PRESS, PRESS).shrink_0();
+    // As much over the ring as under it.
+    column()
+        .size(SIDE, HEIGHT - UNDER.bottom)
         .items_center()
-        .when(mail.folder != Role::Drafts, |view| view.child(seen))
-        .when(mail.folder != Role::Trash, |view| view.child(button(Icon::Trash, "Supprimer", App::delete)))
+        .justify_center()
+        .child(none())
+        .child(if mail.folder == Role::Drafts { dot(mail).size(PRESS, PRESS) } else { seen })
+        .child(if mail.folder == Role::Trash {
+            none()
+        } else {
+            button(icon_plain(Icon::Trash, 14.), "Supprimer", App::delete)
+        })
 }
 
 /// Its icon, its name, its key, and what it does to the mails chosen.

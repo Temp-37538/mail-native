@@ -691,6 +691,13 @@ jobs:
           Click-At $app 72 692 2
           Save-Screen 11-reglages
           Press "{ESC}" 1
+          # Le rond puis la poubelle, a gauche du premier mail, deja lu.
+          Test-That "Mail lu, sans point" ((Get-Color 269 206).R -lt 60)
+          Click-At $app 269 206 1
+          Save-Screen 31-rond
+          Test-That "Mail redevenu non lu" ((Get-Color 269 206).R -gt 200)
+          Click-At $app 269 232 1
+          Save-Screen 32-poubelle
           Close-App $app
           Remove-Item Env:MAIL_DEMO
       # Une conversation mise en page. Un de ses mails ne peut pas couvrir les autres.
