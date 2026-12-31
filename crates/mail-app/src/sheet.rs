@@ -446,6 +446,11 @@ impl Sheet {
         self.wanted.get() == self.drawn.get()
     }
 
+    /// Whether its image shows, for the trials.
+    pub fn is_image(&self) -> bool {
+        self.still.with_untracked(|still| *still != Still::Live)
+    }
+
     /// Whether the mouse is over the page.
     #[allow(dead_code)]
     pub fn is_pointed(&self) -> bool {
@@ -463,7 +468,9 @@ impl Sheet {
     /// Has the image of the page show in its place, while `needed` holds.
     pub fn freeze(&self, needed: impl Fn() -> bool + 'static) {
         let (still, aside) = (self.still.clone(), self.aside.clone());
+        let began = std::time::Instant::now();
         self.web.snapshot(SnapshotArea::Visible, move |image| {
+            measure(&format!("image de la page : {} ms\n", began.elapsed().as_millis()));
             // It takes a moment: the settings may be closed already.
             if needed() {
                 if let Err(error) = &image {
@@ -527,7 +534,7 @@ impl Sheet {
 }
 
 /// For the trials on Windows: how long pages take.
-fn measure(line: &str) {
+pub fn measure(line: &str) {
     use std::io::Write;
     let Some(file) = std::env::var_os("MAIL_MESURE") else { return };
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
