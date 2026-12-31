@@ -193,17 +193,20 @@ jobs:
           # Une seconde fois, avec les animations de Windows, coupees au depart ici.
           [Win.Motion]::SystemParametersInfo(0x1043, 0, [IntPtr]1, 3) | Out-Null
           Start-Sleep -Seconds 1
-          Click-At $app 72 692 3
-          Press "{ESC}" 1
-          # Sans carte graphique, chaque image du flou prend jusqu'a une demi-seconde.
-          $clock = [Diagnostics.Stopwatch]::StartNew()
-          $seen = while ($clock.ElapsedMilliseconds -lt 10000) {
-            $red = (Get-Color 680 560).R
-            "$($clock.ElapsedMilliseconds)ms/$red"
-            if ($red -gt 180) { break }
-            Start-Sleep -Milliseconds 250
+          # Au milieu des reglages, puis a cote d'eux, sur le mail.
+          function Watch-Page($what, $time) {
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $seen = while ($clock.ElapsedMilliseconds -lt $time) {
+              "$($clock.ElapsedMilliseconds)ms/$((Get-Color 680 560).R)/$((Get-Color 1000 560).R)"
+              Start-Sleep -Milliseconds 40
+            }
+            "$what : $seen"
           }
-          "Fermeture : $seen"
+          Watch-Page "Avant" 200
+          Click-At $app 72 692 0
+          Watch-Page "Ouverture" 6000
+          Press "{ESC}" 0
+          Watch-Page "Fermeture" 5000
           Get-Content $env:MAIL_MESURE
           Test-Page "De retour, avec les animations" { $args[0] -gt 180 }
           # L'image du mail est en place avant que le flou commence, sinon ca saccade.
