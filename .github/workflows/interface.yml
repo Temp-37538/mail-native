@@ -129,6 +129,8 @@ jobs:
           . ./outils/fenetre.ps1
           Add-Type -Namespace Win -Name Motion -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint what, uint value, IntPtr on, uint how);'
           $env:MAIL_MESURE = "$env:RUNNER_TEMP/mesure.txt"
+          # Sans carte graphique, une image met une demi-seconde a s'afficher.
+          $env:MAIL_IMAGE_LENTE = "1500"
           $app = Connect-Gmail
           Press "{DOWN}" 2
           Save-Screen 4-lecture
@@ -206,7 +208,7 @@ jobs:
           }
           Watch-Page "Avant" 200
           Click-At $app 72 692 0
-          Watch-Page "Ouverture" 6000
+          Watch-Page "Ouverture" 8000
           Press "{ESC}" 0
           Watch-Page "Fermeture" 5000
           Get-Content $env:MAIL_MESURE

@@ -120,8 +120,13 @@ fn head(original: bool, remote: bool) -> String {
 
 /// How long Windows takes to show again a page that was out of sight.
 const BACK_IN: Duration = Duration::from_millis(100);
-/// How long until what is put under the page is drawn: two frames.
-const SHOWN_IN: Duration = Duration::from_millis(34);
+/// How long until what is put under the page is on the screen: three frames.
+/// Without a graphics card, one alone takes half a second: the trials on
+/// Windows say how long to wait.
+static SHOWN_IN: LazyLock<Duration> = LazyLock::new(|| {
+    let slow = std::env::var("MAIL_IMAGE_LENTE").ok().and_then(|time| time.parse().ok());
+    Duration::from_millis(slow.unwrap_or(50))
+});
 /// How long the settings wait for the image of the page.
 const LONGEST_WAIT: Duration = Duration::from_millis(400);
 /// How long an image asked for ahead is still that of the page.
@@ -593,7 +598,7 @@ impl Sheet {
             if let Some(image) = shot.image(LONGEST_WAIT).await.filter(|_| is_same()) {
                 still.set(image);
                 // Under the page before the page goes: no gap between the two.
-                zgx::timer::sleep(SHOWN_IN).await;
+                zgx::timer::sleep(*SHOWN_IN).await;
                 if is_same() {
                     aside.set(true);
                 } else {
@@ -625,7 +630,7 @@ impl Sheet {
                 return;
             }
             still.set(image.unwrap_or(Still::Hidden));
-            zgx::timer::sleep(SHOWN_IN).await;
+            zgx::timer::sleep(*SHOWN_IN).await;
             if needed() {
                 aside.set(true);
             }
