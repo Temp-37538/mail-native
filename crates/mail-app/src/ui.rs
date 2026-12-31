@@ -224,6 +224,24 @@ pub fn mark(letter: &str, size: f32) -> View {
         .child(text(letter.to_owned()).text_size(size * 0.5).font_weight(600).text_color(MUTED))
 }
 
+/// The first letter of who wrote, else that of their address.
+pub fn initial(name: &str, address: &str) -> String {
+    let letter = [name, address].into_iter().flat_map(str::chars).find(|c| c.is_alphanumeric());
+    letter.map(|letter| letter.to_uppercase().to_string()).unwrap_or_default()
+}
+
+/// Who wrote, as a letter in a grey circle.
+pub fn badge(letter: String, size: f32) -> View {
+    row()
+        .size(size, size)
+        .shrink_0()
+        .rounded(size / 2.)
+        .items_center()
+        .justify_center()
+        .bg(RAISED)
+        .child(text(letter).text_size(size * 0.42).font_weight(600).text_color(MUTED))
+}
+
 /// A button that stands back: only its words, until the pointer comes.
 pub fn quiet(symbol: Option<Icon>, label: &str) -> View {
     tinted(worded(symbol, label), fade(RAISED, 0.), RAISED)
@@ -374,6 +392,13 @@ mod tests {
         assert_eq!(weight(74_000), "74\u{a0}Ko");
         assert_eq!(weight(1), "1\u{a0}Ko");
         assert_eq!(weight(2_410_000), "2,4\u{a0}Mo");
+    }
+
+    #[test]
+    fn whoever_wrote_has_a_letter() {
+        assert_eq!(initial("« élodie »", "x@y.example"), "É");
+        assert_eq!(initial("🎉", "contact@y.example"), "C");
+        assert_eq!(initial("", ""), "");
     }
 
     #[test]
