@@ -30,12 +30,12 @@ function Send-Html($subject) {
   "From: Lea <lea@atelier.example>`r`nTo: moi@boite.example`r`nSubject: $subject`r`nMessage-ID: <$id@atelier.example>`r`nDate: $([DateTime]::UtcNow.ToString('r').Replace('GMT', '+0000'))`r`nMIME-Version: 1.0`r`nContent-Type: text/html; charset=utf-8`r`n`r`n$page`r`n" | Set-Content -NoNewline mail.eml
   curl.exe -sSk --url smtps://localhost:4022 --user "moi@boite.example:abcdefghijklmnop" --mail-from moi@boite.example --mail-rcpt moi@boite.example -T mail.eml
 }
-function Film($name, $subject, $html, $list) {
+function Film($name, $subject, $html, $seconds = 7, $list = $null) {
   if ($html) { Send-Html $subject } else { Send-Mail $subject }
   foreach ($i in 1..100) { if (Test-Banner) { break }; Start-Sleep -Milliseconds 200 }
   Test-That "$name : affichee" (Test-Banner)
   if ($list) { Start-Sleep 8; Open-List; Start-Sleep 3; Save-Screen "liste-$name" }
-  $film = Start-Process ffmpeg -PassThru -RedirectStandardError "$name.txt" -ArgumentList "-hide_banner -y -f gdigrab -framerate 60 -draw_mouse 0 -i desktop -t 7 -c:v libx264 -preset ultrafast -qp 0 $name.mkv"
+  $film = Start-Process ffmpeg -PassThru -RedirectStandardError "$name.txt" -ArgumentList "-hide_banner -y -f gdigrab -framerate 60 -draw_mouse 0 -offset_x 560 -offset_y 200 -video_size 440x360 -i desktop -t $seconds -c:v libx264 -preset ultrafast -qp 0 $name.mkv"
   Start-Sleep -Milliseconds 1500
   if ($list) { Click-Screen $list[0] $list[1] } else { Click-Screen 830 660 }
   $film.WaitForExit()
@@ -50,28 +50,18 @@ Click-At $app 72 692 1
 Click-At $app 130 188 1
 Click-At $app 942 500 1
 Press "{ESC}" 1
-if ($case -eq "cachee") {
-  Hide-App $app; Film "1-html-premier" "Salon un" $true
-  Hide-App $app; Film "2-html-suivant" "Salon deux" $true
-  Hide-App $app; Film "3-texte" "Salon trois" $false
-}
-if ($case -eq "demarrage") {
-  Click-At $app 72 692 1
-  Click-At $app 130 188 1
-  Click-At $app 942 566 1
-  Test-That "Quittee" ($app.WaitForExit(5000))
-  $app = Start-Process "out/Mail-essai.exe" "--arriere-plan" -PassThru
-  Start-Sleep 14
-  Film "4-demarrage" "Salon quatre" $true
-}
-if ($case -eq "agrandie") {
-  [Win.Etc]::ShowWindow($window, 3) | Out-Null; Start-Sleep 3
-  Hide-App $app; Film "5-agrandie" "Salon cinq" $true
-  Hide-App $app; Film "6-agrandie-suivant" "Salon six" $true
-}
-if ($case -eq "centre") {
-  Hide-App $app; Film "7-centre" "Salon sept" $true @(850, 130)
-  Hide-App $app; Film "8-centre-suivant" "Salon huit" $true @(850, 130)
+if ($case -like "premier*") {
+  foreach ($i in 1..5) {
+    $app.Kill(); $app.WaitForExit(); Start-Sleep 2
+    Remove-Item mesure.log -ErrorAction SilentlyContinue
+    $app = Start-Process "out/Mail-essai.exe" "--arriere-plan" -PassThru
+    Start-Sleep 14
+    Film "premier-$i" "Salon $i" $true 15
+    "mesure $i"; Get-Content mesure.log
+  }
+} else {
+  Hide-App $app; Film "suivant-0" "Salon 0" $true 15
+  foreach ($i in 1..6) { Hide-App $app; Film "suivant-$i" "Salon $i" ($i -ne 3) 6 }
 }
 Get-Content mesure.log
 $app.Kill()

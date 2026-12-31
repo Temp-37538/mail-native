@@ -3,7 +3,7 @@ name: Flash
 on:
   push:
     branches: ["temp/project-thread-dst5gr"]
-    paths: [".github/workflows/flash.yml", "outils/flash.*"]
+    paths: [".github/workflows/flash.yml", ".github/flash/**"]
 permissions:
   contents: read
 concurrency:
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cas: [cachee, demarrage, agrandie, centre]
+        cas: [premier, premier-bis, suivant]
     env:
       GH_TOKEN: ${{ github.token }}
       ZGX_RENDERER: gpu
@@ -32,7 +32,7 @@ jobs:
           echo "MAIL_GOOGLE=$(cygpath -w "$RUNNER_TEMP/google")" >> "$GITHUB_ENV"
           wait %1
       - shell: pwsh
-        run: ./outils/flash.ps1 ${{ matrix.cas }}
+        run: ./.github/flash/flash.ps1 ${{ matrix.cas }}
       - if: always()
         shell: bash
-        run: python outils/flash.py
+        run: python .github/flash/flash.py
