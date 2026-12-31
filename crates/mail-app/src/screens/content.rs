@@ -86,8 +86,11 @@ pub fn page(app: &App, is_remote: bool) -> View {
     let sheet = app.sheet.view().w_full().h_full().rounded(8.).overflow_hidden();
     let app = app.clone();
     let sheet = component(move |cx| {
+        cx.retain(app.sheet.placed());
+        // Until the blur is gone: over the page itself, there is none.
         cx.retain(app.runtime.effect(with!([app] move || {
-            match app.settings.with(Option::is_some) {
+            let (open, blurred) = (app.settings.with(Option::is_some), app.blurred.get());
+            match open || blurred {
                 true => app.sheet.freeze(with!([app] move || app.settings.with_untracked(Option::is_some))),
                 false => app.sheet.thaw(),
             }

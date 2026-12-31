@@ -127,6 +127,7 @@ jobs:
         shell: pwsh
         run: |
           . ./outils/fenetre.ps1
+          Add-Type -Namespace Win -Name Motion -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint what, uint value, IntPtr on, uint how);'
           $env:MAIL_MESURE = "$env:RUNNER_TEMP/mesure.txt"
           $app = Connect-Gmail
           Press "{DOWN}" 2
@@ -190,6 +191,14 @@ jobs:
           if ((Get-Color 1010 560).R -le 26) { Write-Error "Le mail reste net derriere les reglages"; exit 1 }
           Press "{ESC}" 2
           Test-Page "De retour" { $args[0] -gt 180 }
+          # Une seconde fois, avec les animations de Windows, coupees ici.
+          [Win.Motion]::SystemParametersInfo(0x1043, 0, [IntPtr]1, 3) | Out-Null
+          Start-Sleep -Seconds 1
+          Click-At $app 72 692 3
+          Press "{ESC}" 3
+          Click-At $app 72 692 3
+          Press "{ESC}" 3
+          Get-Content $env:MAIL_MESURE | Select-String "reglages|image de"
           # Echap et le bouton retour, quand la page a le clavier et la souris.
           Click-At $app 680 560 1
           Press "{ESC}" 2

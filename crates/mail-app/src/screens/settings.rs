@@ -59,6 +59,9 @@ pub fn behind(app: &App, mails: View) -> View {
     component(move |cx| {
         let part = follow(cx, 0., VEIL, with!([app] move || if app.settings.get().is_some() { 1. } else { 0. }));
         watch(cx, &app, &part);
+        cx.retain(app.runtime.effect(with!([app, part] move || {
+            app.blurred.set(part.get() > 0.);
+        })));
         mails.reactive_style(move || match part.get() {
             0. => Styles::new(),
             part => Styles::new().filter_blur(BLUR * part),
