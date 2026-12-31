@@ -85,11 +85,16 @@ mod trial {
     }
 
     fn link(to: &str, more: &str) -> String {
-        format!("{more}<a href=\"{to}\" style=\"display:block;height:400px;font-size:40px\">Un lien {to}</a>")
+        format!("{more}<a draggable=\"false\" href=\"{to}\" style=\"display:block;height:400px;font-size:40px\">Un lien {to}</a>")
     }
 
     pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         let shown: Arc<Mutex<String>> = Arc::default();
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(120));
+            println!("bloqué");
+            std::process::exit(2);
+        });
         Application::new().window(WindowOptions { title: "Survol".into(), width: 900., height: 600., ..Default::default() }).run(move |cx| {
             let (runtime, tasks) = (cx.ui.runtime.clone(), tasks::Tasks::from(&cx.tasks));
             let sheet = std::rc::Rc::new(Sheet::new(&runtime, &tasks));
@@ -138,14 +143,19 @@ mod trial {
                     sleep(4000).await;
                     let over = if mail { sheet.pointed().map(|to| format!("{to:?}")) } else { free.hovered_link() };
                     let hovered = take();
+                    println!("{name} : souris sur {over:?} | avant {before:?} | survol {hovered:?}");
+                    // Let go from a thread of its own: a drag would hold this one.
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(2600));
+                        move_to(x, 590);
+                        std::thread::sleep(Duration::from_millis(100));
+                        button(4);
+                    });
                     button(2);
                     sleep(2500).await;
                     let pressed = take();
-                    // Let go elsewhere: no click.
-                    for step in 0..10 { move_to(x + step * 4, 200 + step * 38); sleep(20).await }
-                    button(4);
-                    sleep(500).await;
-                    println!("{name} : souris sur {over:?} | avant {before:?} | survol {hovered:?} | appui {pressed:?}");
+                    sleep(700).await;
+                    println!("{name} : appui {pressed:?}");
                     good &= over.is_some() && before.is_empty() && hovered.is_empty() == (name != "temoin");
                 }
                 println!("bon : {good}");

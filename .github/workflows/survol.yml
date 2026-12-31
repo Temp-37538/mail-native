@@ -22,6 +22,7 @@ jobs:
           save-if: false
       - run: cargo build --release --locked -p mail-app --example survol
       - name: Hover
+        timeout-minutes: 4
         run: |
           ip=$(powershell -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { \$_.IPAddress -notlike '127.*' -and \$_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress" | tr -d '\r')
           echo "adresse $ip"
@@ -30,7 +31,7 @@ jobs:
             printf '%s %s.example\r\n' "$ip" "$name" >> /c/Windows/System32/drivers/etc/hosts
           done
           powershell -Command "(Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv"
-          for name in mail-http mail-https mail-images libre-https web-https temoin; do ping -n 1 "$name.example" | sed -n 2p; done
+          for name in mail-http mail-https mail-images libre-https web-https temoin; do ping -n 1 -w 500 "$name.example" | sed -n 2p; done
           net="$(cygpath -w "$RUNNER_TEMP/net.json")"
           export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--log-net-log=$net"
           code=0; target/release/examples/survol.exe || code=$?
