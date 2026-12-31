@@ -13,7 +13,11 @@ use mail_data::{
     text::{fold, is_of_outlook},
 };
 use std::{f32::consts::FRAC_PI_2, rc::Rc};
-use zgx::{compose::prelude::*, scene::Insets};
+use zgx::{
+    compose::prelude::*,
+    input::{EventContext, InputEvent, PointerButton},
+    scene::Insets,
+};
 
 /// Wide enough for an address under its folder.
 const WIDTH: f32 = 252.;
@@ -96,7 +100,12 @@ pub fn sidebar(app: &App) -> View {
             .min_h(0.)
             .child(places);
         let settings = row_button("Réglages", Some(Icon::Settings))
-            .on_click(with!([app] move || { app.settings.set(Some(Settings::Accounts)); }));
+            .on_event(with!([app] move |event: &mut EventContext| {
+                if matches!(event.event, InputEvent::PointerDown { button: PointerButton::Primary, .. }) {
+                    app.sheet.prepare();
+                }
+            }))
+            .on_click(with!([app] move || app.open_settings(Settings::Accounts)));
         column()
             .w(WIDTH)
             .h_full()

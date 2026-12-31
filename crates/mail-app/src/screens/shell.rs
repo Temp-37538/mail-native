@@ -156,9 +156,7 @@ fn letter_down(app: &App, letter: &str, repeat: bool) -> bool {
         "f" => app.with_current(App::forward),
         "m" => app.with_current(App::edit_draft),
         "/" => focus_search(app),
-        "?" => {
-            app.settings.set(Some(Settings::Keys));
-        }
+        "?" => app.open_settings(Settings::Keys),
         _ => return false,
     }
     true
