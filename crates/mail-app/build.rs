@@ -21,10 +21,14 @@ fn main() {
     carried += "]\n";
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("outils.rs"), carried).expect("outils.rs written");
 
-    println!("cargo:rerun-if-changed=assets/mail.ico");
+    for icon in ["mail", "tray-dark", "tray-light"] {
+        println!("cargo:rerun-if-changed=assets/{icon}.ico");
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut resource = winresource::WindowsResource::new();
         resource.set_icon("assets/mail.ico").set("ProductName", "Mail").set("FileDescription", "Mail");
+        // Their numbers are in `native/tray.rs`; the first is the one of the file.
+        resource.set_icon_with_id("assets/tray-dark.ico", "2").set_icon_with_id("assets/tray-light.ico", "3");
         resource.compile().expect("icon embedded");
     }
 }
