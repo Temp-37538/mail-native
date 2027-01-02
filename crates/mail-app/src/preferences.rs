@@ -1,6 +1,7 @@
 //! What the person chose in the settings, kept from one start to the next.
 use crate::{arrivals::Notice, native};
-use mail_store::{Period, Right, Rights, Sending, Signature, Signatures, commands};
+use mail_data::Page;
+use mail_store::{Images, Period, Right, Rights, Sending, Signature, Signatures, commands};
 use std::{cell::RefCell, env, fs, path::PathBuf, rc::Rc};
 use zgx::reactive::{Runtime, Signal};
 
@@ -75,6 +76,8 @@ pub struct Preferences {
     pub rights_changed: Signal<u32>,
     /// What the mails of each address end with.
     signatures: RefCell<Signatures>,
+    /// The mails whose images are fetched without asking again.
+    images: RefCell<Images>,
     /// Counts their changes, for the mail being written.
     pub signatures_changed: Signal<u32>,
     /// Whether Claude Code was taught to read the mails.
@@ -96,8 +99,10 @@ impl Preferences {
         let period = data.as_deref().map(Period::of).unwrap_or_default();
         let skill = data.is_some() && commands::has_skill();
         let signatures = RefCell::new(Signatures::open(data.as_deref()));
+        let images = RefCell::new(Images::open(data.as_deref()));
         Rc::new(Self {
             data,
+            images,
             signatures,
             signatures_changed: r.signal(0),
             skill: r.signal(skill),
@@ -127,6 +132,22 @@ impl Preferences {
     pub fn show_images(&self, on: bool) -> Result<(), String> {
         self.always_images.set(on);
         self.keep()
+    }
+
+    /// Tells whether a mail of this address shows its images from the internet.
+    pub fn shows_images(&self, address: &str) -> impl Fn(&Page) -> bool + Send + 'static {
+        let (always, asked) = (self.always_images.with_untracked(|on| *on), self.images.borrow().of(address));
+        move |page| always || asked.contains(&page.print)
+    }
+
+    /// Keeps that these mails show theirs. They alone: not their senders.
+    pub fn show_images_of(&self, address: &str, mails: Vec<String>) -> Result<(), String> {
+        self.images.borrow_mut().show(address, mails).map_err(|error| error.to_string())
+    }
+
+    /// The address leaves this computer.
+    pub fn forget_images_of(&self, address: &str) -> Result<(), String> {
+        self.images.borrow_mut().forget(address).map_err(|error| error.to_string())
     }
 
     pub fn wait_before_sending(&self, seconds: u32) -> Result<(), String> {
@@ -212,6 +233,7 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trial::Trial;
 
     #[test]
     fn what_is_chosen_is_found_again_and_the_rest_is_as_at_first() {
@@ -220,5 +242,23 @@ mod tests {
         assert_eq!(Saved::read("images : peut-être\ndelai-envoi : 7\n"), first);
         let chosen = Saved { always_images: true, send_delay: 30, background: true, notices: false };
         assert_eq!(Saved::read(&chosen.write()), chosen);
+    }
+
+    #[test]
+    fn images_are_shown_for_the_mail_they_were_asked_for() {
+        let here = Trial::new();
+        let preferences = &here.app.preferences;
+        let page = |print: &str| {
+            let (images, lying) = Default::default();
+            Page { html: String::new(), images, remote: true, print: print.into(), lying }
+        };
+        let shows = |address: &str, print: &str| preferences.shows_images(address)(&page(print));
+        assert!(!shows("a@x.example", "1"));
+        preferences.show_images_of("a@x.example", vec!["1".into()]).unwrap();
+        assert!(shows("a@x.example", "1") && !shows("a@x.example", "2") && !shows("b@x.example", "1"));
+        preferences.forget_images_of("a@x.example").unwrap();
+        assert!(!shows("a@x.example", "1"));
+        preferences.show_images(true).unwrap();
+        assert!(shows("a@x.example", "2"));
     }
 }

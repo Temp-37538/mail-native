@@ -224,6 +224,16 @@ jobs:
           Test-Alive $app
           "Titre : $($app.MainWindowTitle), memoire : $([int]($app.WorkingSet64 / 1MB)) Mo"
           Close-App $app
+          # Rouverte, elle se souvient des images demandees pour ce mail : elles
+          # viennent sans qu'on clique, et aucune avant qu'on l'ouvre.
+          $app = Open-App
+          $before = (Get-Item $visits).Length
+          Click-At $app 440 200 1
+          foreach ($i in 1..30) { if ((Get-Item $visits).Length -ne $before) { break }; Start-Sleep -Seconds 1 }
+          Start-Sleep -Seconds 2
+          Save-Screen 28-images-retenues
+          Test-That "Images retenues" ((Get-Item $visits).Length -ne $before)
+          Close-App $app
           $data = "$env:LOCALAPPDATA/mail-native"
           Get-ChildItem $data -Recurse -File | ForEach-Object { "$($_.Length) $($_.FullName.Substring($data.Length))" }
           Get-ChildItem $data -Filter journal-*.txt | ForEach-Object { $_.Name; Get-Content $_ }

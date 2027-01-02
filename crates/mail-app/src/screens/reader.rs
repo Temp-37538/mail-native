@@ -7,7 +7,7 @@ use super::{
     write,
 };
 use crate::{
-    app::{App, Peek, Shown},
+    app::{App, Shown},
     clock,
     conversation::Opened,
     menu::{Item, entry, on_right_click},
@@ -80,17 +80,17 @@ fn open(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
         false => answers(app, opened),
     };
     let head = |view: View| view.child(heading(&message.subject)).child(people(app, message));
-    if let (Some(page), Some(content)) = (&message.page, opened.content()) {
-        app.sheet.show(content, page.remote && app.preferences.always_images.get_untracked());
+    if let Some(content) = opened.content() {
+        app.sheet.show(content, app.images_of(opened));
         let bar = toolbar(app, is_draft, opened.has_others);
         let top = head(column().w_full().px(SIDE).pt(22.).items_stretch())
             .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mb(14.)));
         let top = column().w_full().shrink_0().items_start().child(readable(app, top));
-        let (app, message, is_remote) = (app.clone(), message.clone(), page.remote);
+        let (app, message) = (app.clone(), message.clone());
         // The text, where nothing can show the page.
         let broken = with!([app] move || app.sheet.broken.get());
         let body = switch(broken, move |broken, cx| match broken {
-            false => content::page(&app, is_remote),
+            false => content::page(&app),
             true => scroll(cx.state(0.))
                 .scrollbar_style(edge_bar())
                 .w_full()
@@ -172,12 +172,12 @@ fn exchange(app: &App, opened: &Rc<Opened>) -> View {
     let content = opened.content();
     let has_page = content.is_some();
     if let Some(content) = content {
-        app.sheet.show(content, opened.is_remote() && app.preferences.always_images.get_untracked());
+        app.sheet.show(content, app.images_of(opened));
     }
     let body = switch(
         with!([app] move || has_page && !app.sheet.broken.get()),
         with!([app, opened] move |has_page, cx| match has_page {
-            true => content::page(&app, opened.is_remote()),
+            true => content::page(&app),
             false => mails(&app, &opened, cx),
         }),
     );

@@ -85,23 +85,52 @@ fn placed(css: &str, at: usize) -> String {
     out
 }
 
+/// A style that can ask for nothing on the internet. An address there begins
+/// with `http`, or with letters a browser reads as that: written `\68ttp`, or
+/// cut by a tab.
+fn quieted(css: &str) -> String {
+    const NAME: &str = "http";
+    let css = css.replace(|c: char| c == '\\' || c.is_ascii_control(), " ");
+    let lower = css.to_ascii_lowercase();
+    let mut out = String::with_capacity(css.len());
+    let mut from = 0;
+    for (found, _) in lower.match_indices(NAME) {
+        out.push_str(&css[from..found]);
+        out.push_str("x-none");
+        from = found + NAME.len();
+    }
+    out.push_str(&css[from..]);
+    out
+}
+
+/// The style of a mail, for its place among the others.
+fn styled(css: &str, at: usize, remote: bool) -> String {
+    if remote { placed(css, at) } else { placed(&quieted(css), at) }
+}
+
+/// Whether an image came with its mail.
+fn is_inside(address: &str) -> bool {
+    ["image/", "data:"].iter().any(|start| address.get(..start.len()).is_some_and(|a| a.eq_ignore_ascii_case(start)))
+}
+
 fn is_plain(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_alphabetic())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
 }
 
-fn attributes(element: &Element, at: usize, out: &mut String) {
+fn attributes(element: &Element, at: usize, remote: bool, out: &mut String) {
     for (name, value) in element.attrs() {
         if !is_plain(name) || name.starts_with("on") {
             continue;
         }
         let value = match name {
+            "src" | "background" | "srcset" if !remote && !is_inside(value) => continue,
             "src" | "background" if value.starts_with("image/") => value.replacen("image/", &format!("image/{at}/"), 1),
             "href" if value.starts_with("lien/") => value.replacen("lien/", &format!("lien/{at}/"), 1),
             // To a place of its own page, which is no longer one.
             // Nor to those of the page of all, which only the app writes.
             "href" if !value.contains(':') => continue,
-            "style" => placed(value, at),
+            "style" => styled(value, at, remote),
             _ => value.to_owned(),
         };
         out.push_str(&format!(" {name}=\""));
@@ -177,11 +206,14 @@ fn is_shallow(html: &str) -> bool {
 /// The page of the mail at `at` of its conversation, for a part of the page of
 /// all. With `folds`, the mail it repeats is folded: it is just above. None for
 /// a page that no real mail has: its text is shown then.
-pub fn enclosed(html: &str, at: usize, folds: bool) -> Option<String> {
-    is_shallow(html).then(|| written(html, at, folds))
+///
+/// Without `remote`, nothing in it asks for an image from the internet: the
+/// lock of the page is one for all its mails, and opens for another of them.
+pub fn enclosed(html: &str, at: usize, folds: bool, remote: bool) -> Option<String> {
+    is_shallow(html).then(|| written(html, at, folds, remote))
 }
 
-fn written(html: &str, at: usize, folds: bool) -> String {
+fn written(html: &str, at: usize, folds: bool, remote: bool) -> String {
     let page = Html::parse_document(html);
     let mut out = String::with_capacity(html.len() + 256);
     // What is being left out, the part to close a fold after, and the one to
@@ -205,7 +237,7 @@ fn written(html: &str, at: usize, folds: bool) -> String {
                     node.parent().is_some_and(|one| one.value().as_element().is_some_and(|e| e.name() == "style"));
                 match is_style {
                     // It ends at the first `</`: there can be none in it.
-                    true => out.push_str(&placed(text, at).replace("</", "")),
+                    true => out.push_str(&styled(text, at, remote).replace("</", "")),
                     false => {
                         is_said |= !text.trim().is_empty();
                         escaped(text, &mut out);
@@ -259,9 +291,9 @@ fn written(html: &str, at: usize, folds: bool) -> String {
         }
         out.push_str(&format!("<{name}"));
         if element.name() == "body" {
-            body(element, at, &mut out);
+            body(element, at, remote, &mut out);
         } else {
-            attributes(element, at, &mut out);
+            attributes(element, at, remote, &mut out);
         }
         out.push('>');
     }
@@ -269,7 +301,7 @@ fn written(html: &str, at: usize, folds: bool) -> String {
 }
 
 /// The colours a page has as a whole, for the part it becomes.
-fn body(element: &Element, at: usize, out: &mut String) {
+fn body(element: &Element, at: usize, remote: bool, out: &mut String) {
     let mut style = String::new();
     for (name, sets) in [("bgcolor", "background-color"), ("text", "color")] {
         let color = element.attr(name).filter(|value| value.chars().all(|c| c.is_ascii_alphanumeric() || c == '#'));
@@ -277,7 +309,7 @@ fn body(element: &Element, at: usize, out: &mut String) {
             style.push_str(&format!("{sets}:{color};"));
         }
     }
-    style.push_str(&placed(element.attr("style").unwrap_or_default(), at));
+    style.push_str(&styled(element.attr("style").unwrap_or_default(), at, remote));
     if !style.is_empty() {
         out.push_str(" style=\"");
         escaped(&style, out);
@@ -304,7 +336,7 @@ mod tests {
     use super::*;
 
     fn enclosed(html: &str, at: usize, folds: bool) -> String {
-        super::enclosed(html, at, folds).unwrap()
+        super::enclosed(html, at, folds, true).unwrap()
     }
 
     #[test]
@@ -353,6 +385,27 @@ mod tests {
     }
 
     #[test]
+    fn a_mail_held_back_asks_for_nothing() {
+        let html = "<body background=\"https://a.example/1\" style=\"background:URL(HTTPS://a.example/2)\">\
+                    <style>p{background:url(https://a.example/3)} b{background:u\\72l('\\68ttps://a.example/4')}\
+                    i{background:url('ht\ttps://a.example/5')} u{background:image-set('https://a.example/6' 1x)}</style>\
+                    <img src=\"https://a.example/7\" srcset=\"https://a.example/8 2x\" alt=\"Photo\"><img src=\"image/0\">\
+                    <img src=\"data:image/png;base64,AA==\"><td style=\"background:url(&#104;ttps://a.example/9)\">\
+                    <p style=\"background:url(image/1);color:red\">x</p><a href=\"https://a.example/\">y</a>";
+        let made = super::enclosed(html, 2, false, false).unwrap();
+        let lower = made.to_lowercase();
+        // The link alone: it is for a click.
+        assert_eq!((lower.matches("http").count(), made.contains("href=\"https://a.example/\"")), (1, true), "{made}");
+        assert!(!made.contains('\\') && !made.contains('\t'), "{made}");
+        for part in
+            ["src=\"image/2/0\"", "src=\"data:image/png;base64,AA==\"", "url(image/2/1);color:red", "alt=\"Photo\""]
+        {
+            assert!(made.contains(part), "{part} : {made}");
+        }
+        assert!(enclosed(html, 2, false).contains("src=\"https://a.example/7\""));
+    }
+
+    #[test]
     fn what_an_answer_repeats_is_folded() {
         let folded = |html: &str| {
             let made = enclosed(html, 1, true);
@@ -387,8 +440,8 @@ mod tests {
 
     #[test]
     fn a_mail_without_end_is_not_read() {
-        assert!(super::enclosed(&"<div>".repeat(200_000), 0, true).is_none());
+        assert!(super::enclosed(&"<div>".repeat(200_000), 0, true, true).is_none());
         let long = "<table><tr><td>a<br><p>b".to_owned() + &"<tr><td><b>a</b><br><p>b".repeat(5_000);
-        assert!(super::enclosed(&long, 0, true).is_some());
+        assert!(super::enclosed(&long, 0, true, true).is_some());
     }
 }
