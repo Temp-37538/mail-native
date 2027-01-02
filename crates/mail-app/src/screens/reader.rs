@@ -83,9 +83,9 @@ fn open(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
     if let Some(content) = opened.content() {
         app.sheet.show(content, app.images_of(opened));
         let bar = toolbar(app, is_draft, opened.has_others);
-        let top = head(column().w_full().px(SIDE).pt(22.).items_stretch())
-            .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mb(14.)));
-        let top = column().w_full().shrink_0().items_start().child(readable(app, top));
+        let top = head(column().w_full().px(SIDE).pt(12.).items_stretch())
+            .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mb(12.)));
+        let top = column().w_full().shrink_0().items_start().child(readable(app, top)).child(rule());
         let (app, message) = (app.clone(), message.clone());
         // The text, where nothing can show the page.
         let broken = with!([app] move || app.sheet.broken.get());
@@ -107,7 +107,8 @@ fn open(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
             .child(top)
             .child(body.flex_col().items_stretch().w_full().flex_grow(1.).flex_basis(0.).min_h(0.));
     }
-    let content = head(column().w_full().px(SIDE).pt(22.).pb(56.).items_stretch())
+    let content = head(column().w_full().px(SIDE).pt(12.).pb(56.).items_stretch())
+        .child(rule().mb(20.))
         .child(content::draft(&message.body, &message.bold))
         .when(!message.attachments.is_empty(), |view| view.child(content::files(app, message).mt(28.)))
         .child(div().h(1.).mt(32.).mb(22.).bg(BORDER))
@@ -143,13 +144,18 @@ fn answers(app: &App, opened: &Opened) -> View {
         .child(on(quiet(Some(Icon::Forward), "Transférer"), App::forward_on))
 }
 
+/// Between who wrote and what they say.
+fn rule() -> View {
+    div().w_full().h(1.).shrink_0().bg(BORDER)
+}
+
 fn heading(words: &str) -> View {
     text(subject(words))
         .heading(1)
-        .text_size(26.)
+        .text_size(20.)
         .font_weight(600)
-        .letter_spacing(-0.6)
-        .line_height(33.)
+        .letter_spacing(-0.3)
+        .line_height(27.)
         .text_wrap(true)
         .selectable(true)
 }
@@ -159,15 +165,15 @@ fn exchange(app: &App, opened: &Rc<Opened>) -> View {
     let latest = opened.latest();
     let account = app.line(latest.id.account).filter(|_| app.several());
     let count = row()
-        .pt(8.)
-        .pb(18.)
+        .pt(4.)
+        .pb(4.)
         .gap(7.)
         .items_center()
         .when_some(account, |view, line| view.child(account_mark(line, 13.)))
         .child(muted(format!("{} mails", thousands(opened.count())), 13.));
     // The first one began it: those after say « Re: ».
     let words = &opened.messages[0].subject;
-    let top = column().w_full().px(SIDE).pt(22.).items_stretch().child(heading(words)).child(count);
+    let top = column().w_full().px(SIDE).pt(12.).items_stretch().child(heading(words)).child(count);
     let top = column().w_full().shrink_0().items_stretch().child(readable(app, top)).child(fresh(app));
     let content = opened.content();
     let has_page = content.is_some();
@@ -235,6 +241,7 @@ fn mails(app: &App, opened: &Rc<Opened>, cx: &mut Context) -> View {
             .w_full()
             .gap(10.)
             .items_center()
+            .child(badge(initial(&who, &message.from.address), 26.))
             .child(text(who).text_size(14.).font_weight(600).truncate().min_w(0.).tooltip(message.from.address.clone()))
             .child(filling(muted(to, 13.).truncate()))
             .child(answer)
@@ -437,52 +444,75 @@ fn people(app: &App, message: &Message) -> View {
         .gap_x(8.)
         .flex_wrap()
         .items_center()
-        .child(text(message.from.name.clone()).text_size(14.).font_weight(600).truncate().min_w(0.).max_w(280.))
+        .child(text(message.from.name.clone()).text_size(14.5).font_weight(600).truncate().min_w(0.).max_w(280.))
         .child(row().min_w(0.).child(copied(app, &message.from.address)));
-    let name = row().w_full().gap(8.).items_start().child(filling(named)).child(
-        text(clock::medium(message.date))
-            .text_size(12.5)
-            .text_color(FAINT)
-            .shrink_0()
-            .tooltip(clock::long(message.date)),
-    );
-    let to = if message.to.trim().is_empty() {
-        "Sans destinataire".into()
-    } else {
-        format!("À {}", short_line(&message.to, MOST_NAMED))
-    };
-    let copies = [("Cc", &message.cc), ("Cci", &message.bcc)].into_iter().filter(|(_, line)| !line.trim().is_empty());
-    let copies = copies.map(|(label, line)| unrolled(format!("{label} {}", short_line(line, MOST_NAMED))));
+    let when = text(clock::medium(message.date))
+        .text_size(12.5)
+        .line_height(20.)
+        .text_color(FAINT)
+        .shrink_0()
+        .tooltip(clock::long(message.date));
     let account = app.line(message.id.account).filter(|_| app.several());
-    column().w_full().pt(16.).pb(26.).gap(5.).items_stretch().child(name).child(
-        row()
-            .w_full()
-            .gap(7.)
-            .items_start()
-            .when_some(account, |view, line| view.child(account_mark(line, 13.).h(20.)))
-            .child(filling(column().items_stretch().gap(3.).child(unrolled(to)).children(copies.collect::<Vec<_>>()))),
-    )
+    let to = row()
+        .w_full()
+        .gap(7.)
+        .items_start()
+        .when_some(account, |view, line| view.child(account_mark(line, 13.).h(20.)))
+        .child(filling(receivers(message)));
+    // Too narrow for both, the date goes under the address.
+    let first = row().gap_x(8.).flex_wrap().items_start().child(filling(named).min_w(160.)).child(when);
+    let lines = column().items_stretch().gap(1.).child(first);
+    row()
+        .w_full()
+        .pt(14.)
+        .pb(18.)
+        .gap(12.)
+        .items_start()
+        .child(badge(initial(&message.from.name, &message.from.address), 36.))
+        .child(filling(lines.child(to)))
 }
 
-/// Words on one line, that a click shows whole and back.
-fn unrolled(words: String) -> View {
+/// All those a mail went to, on one line, that a click parts and shows whole.
+fn receivers(message: &Message) -> View {
+    let lines = [("À", &message.to), ("Cc", &message.cc), ("Cci", &message.bcc)];
+    let lines = lines.map(|(label, line)| (label, short_line(line, MOST_NAMED)));
+    let lines: Vec<_> = lines.into_iter().filter(|(_, line)| !line.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return muted("Sans destinataire", 13.).line_height(20.);
+    }
+    let all = lines.iter().map(|(_, line)| &**line).collect::<Vec<_>>().join(", ");
+    let has_more = lines.len() > 1 || all.contains(',');
+    let all = format!("à {all}");
     component(move |cx| {
         let whole = cx.state(false);
         let shown = switch(
             with!([whole] move || whole.get()),
-            with!([words] move |whole, _| {
-                let line = muted(words.clone(), 13.).line_height(20.);
-                if whole { line.text_wrap(true) } else { line.truncate() }
+            with!([all] move |whole, _| match whole {
+                false => muted(all.clone(), 13.).line_height(20.).truncate(),
+                true => column().items_stretch().gap(2.).children(
+                    lines
+                        .iter()
+                        .map(|(label, line)| {
+                            let label = text(*label).w(24.).shrink_0().text_size(13.).line_height(20.);
+                            let line = muted(line.clone(), 13.).line_height(20.).text_wrap(true);
+                            row().items_start().child(label.text_color(FAINT)).child(line.min_w(0.))
+                        })
+                        .collect::<Vec<_>>(),
+                ),
             }),
         );
-        plain(words)
-            .w_full()
+        let arrow = row().h(20.).shrink_0().items_center().child(folding(with!([whole] move || whole.get())));
+        // As wide as its words: beside them, a click does nothing.
+        let words = plain(all)
+            .min_w(0.)
+            .gap(4.)
             .rounded(4.)
+            .items_start()
             .justify_start()
-            .child(shown.flex_col().items_stretch().w_full().min_w(0.))
-            .on_click(move || {
-                whole.update(|whole| *whole = !*whole);
-            })
+            .child(shown.flex_col().items_stretch().min_w(0.))
+            .when(has_more, |view| view.child(arrow))
+            .on_click(on_or_off(&whole));
+        row().w_full().child(words)
     })
     .w_full()
 }

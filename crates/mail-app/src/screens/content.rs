@@ -123,6 +123,7 @@ pub fn page(app: &App) -> View {
         .flex_basis(0.)
         .min_h(0.)
         .px(EDGE_OF_PAGE)
+        .pt(12.)
         .pb(16.)
         .items_stretch()
         .child(banner)
@@ -144,12 +145,14 @@ fn banner(app: &App) -> View {
         .w_full()
         .h(34.)
         .px(SIDE - EDGE_OF_PAGE)
-        .mb(14.)
-        .gap(12.)
+        .mt(-6.)
+        .mb(6.)
+        .gap(8.)
         .shrink_0()
         .items_center()
-        .child(filling(muted("Images d'internet bloquées", 13.).truncate()))
-        .child(quiet(None, "Afficher les images ?").mr(-14.).on_click(show))
+        .child(icon(Icon::Image, 15., FAINT))
+        .child(muted("Images bloquées", 13.).truncate().min_w(0.))
+        .child(quiet(None, "Afficher les images ?").on_click(show))
 }
 
 /// A site with its end always in sight: that is where its owner is.

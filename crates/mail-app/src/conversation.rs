@@ -3,7 +3,7 @@
 use crate::{
     clock, files, reply,
     sheet::{Content, Mails, in_our_font},
-    ui::{Icon, weight},
+    ui::{Icon, initial, weight},
 };
 use mail_data::{Accounts, Error, MailId, Message, Page, Role, Summary, text::short_line};
 use std::{rc::Rc, sync::Arc};
@@ -128,11 +128,13 @@ const STYLES: &str = "\
     body { padding: 0 20px 24px }\
     article { padding: 22px 0 26px; border-top: 1px solid #323232; scroll-margin-top: 0 }\
     article:first-of-type { border-top: 0; padding-top: 6px }\
-    header { display: flex; align-items: baseline; gap: 10px; font-size: 13px; line-height: 20px; color: #989898 }\
+    header { display: flex; align-items: center; gap: 10px; font-size: 13px; line-height: 20px; color: #989898 }\
     header b { font-size: 14px; font-weight: 600; color: #ededed; flex: 0 1 auto }\
     header span { flex: 1 1 0; min-width: 0 }\
     header b, header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }\
     header time { flex: none }\
+    .who { flex: none; width: 26px; height: 26px; line-height: 26px; border-radius: 13px; background: #2c2c2c;\
+    color: #a6a6a6; font-size: 11px; font-weight: 600; text-align: center }\
     .act { color: #a6a6a6; text-decoration: none }\
     .act:hover { color: #ededed }\
     .mail { contain: content; margin-top: 12px; color: #e8e8e8; overflow-x: auto }\
@@ -265,9 +267,10 @@ impl Mails for Opened {
             let (who, to) = self.people(at);
             let address = if self.own[at] { "" } else { &*message.from.address };
             out.push_str(&format!(
-                "<article id=\"m{at}\"><header><b title=\"{}\">{}</b><span title=\"{to}\">{to}</span>\
+                "<article id=\"m{at}\"><header><div class=\"who\">{}</div><b title=\"{}\">{}</b><span title=\"{to}\">{to}</span>\
                  <a class=\"act\" href=\"repondre/{at}\">Répondre</a><time title=\"{}\">{}</time></header>\
                  <div class=\"mail{}\"><div><template shadowrootmode=\"open\"><style>{}{RULE}</style>{}</template></div></div>",
+                escaped(&initial(&who, &message.from.address)),
                 escaped(address),
                 escaped(&who),
                 clock::long(message.date),
