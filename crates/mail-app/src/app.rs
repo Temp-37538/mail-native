@@ -444,6 +444,8 @@ pub struct Shared {
     pub picture: Signal<Option<(String, Arc<ImageData>)>>,
     pub writing: Signal<Option<Shown>>,
     pub settings: Signal<Option<Settings>>,
+    /// Whether the mails are blurred, behind the settings.
+    pub blurred: Signal<bool>,
     /// The mails that agents ask to send.
     pub requests: Signal<Vec<Request>>,
     /// The one shown to the person, as it is then.
@@ -561,6 +563,7 @@ impl App {
             writing: r.signal(None),
             searching: Cell::new(false),
             settings: r.signal(None),
+            blurred: r.signal(false),
             requests: r.signal(accounts.requests()),
             request: r.signal(None),
             toasts: Toasts::new(r),
@@ -905,6 +908,14 @@ impl App {
         for account in ids.iter().map(|id| id.account).collect::<BTreeSet<_>>() {
             self.tell_server(account);
         }
+    }
+
+    /// Opens the settings, once the mail behind them can be blurred like the rest.
+    pub fn open_settings(&self, part: Settings) {
+        let settings = self.settings.clone();
+        self.sheet.cover(move || {
+            settings.set(Some(part));
+        });
     }
 
     /// Closes the settings, to leave these mails for a while or for good.

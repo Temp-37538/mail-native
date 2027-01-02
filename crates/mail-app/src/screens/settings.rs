@@ -57,7 +57,14 @@ enum Within {
 pub fn behind(app: &App, mails: View) -> View {
     let app = app.clone();
     component(move |cx| {
-        let part = follow(cx, 0., VEIL, move || if app.settings.get().is_some() { 1. } else { 0. });
+        let part = follow(cx, 0., VEIL, with!([app] move || if app.settings.get().is_some() { 1. } else { 0. }));
+        cx.retain(app.runtime.effect(with!([app, part] move || {
+            let blurred = part.get() > 0.;
+            if app.blurred.set(blurred) && blurred {
+                let over = if app.sheet.is_image() { "l'image" } else { "la page" };
+                crate::sheet::measure(&format!("flou sur {over}\n"));
+            }
+        })));
         mails.reactive_style(move || match part.get() {
             0. => Styles::new(),
             part => Styles::new().filter_blur(BLUR * part),

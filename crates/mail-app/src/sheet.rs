@@ -6,9 +6,12 @@ use mail_data::{Page, text};
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
+    future::poll_fn,
+    pin::pin,
     rc::Rc,
     sync::{Arc, LazyLock},
-    time::Duration,
+    task::{Poll, Waker},
+    time::{Duration, Instant},
 };
 use zgx::{
     compose::prelude::*,
@@ -117,6 +120,17 @@ fn head(original: bool, remote: bool) -> String {
 
 /// How long Windows takes to show again a page that was out of sight.
 const BACK_IN: Duration = Duration::from_millis(100);
+/// How long until what is put under the page is on the screen: three frames.
+/// Without a graphics card, one alone takes half a second: the trials on
+/// Windows say how long to wait.
+static SHOWN_IN: LazyLock<Duration> = LazyLock::new(|| {
+    let slow = std::env::var("MAIL_IMAGE_LENTE").ok().and_then(|time| time.parse().ok());
+    Duration::from_millis(slow.unwrap_or(50))
+});
+/// How long the settings wait for the image of the page.
+const LONGEST_WAIT: Duration = Duration::from_millis(400);
+/// How long an image asked for ahead is still that of the page.
+const FRESH: Duration = Duration::from_secs(1);
 
 /// What the page may do: no program, no form, no window, no other document,
 /// and no request but for its images, from the internet only when `remote`.
@@ -328,6 +342,51 @@ impl PartialEq for Still {
     }
 }
 
+/// The image of the page, asked for: it takes a moment.
+struct Shot {
+    /// The showing it is of.
+    number: u64,
+    began: Instant,
+    image: RefCell<Option<Still>>,
+    waiting: RefCell<Option<Waker>>,
+}
+
+impl Shot {
+    /// Waits for it, no longer than `most`.
+    async fn image(&self, most: Duration) -> Option<Still> {
+        let mut late = pin!(zgx::timer::sleep(most));
+        poll_fn(|cx| {
+            let image = self.image.take();
+            if image.is_some() || late.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(image);
+            }
+            *self.waiting.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+/// While it lives, the page has a place in the window.
+struct Placed {
+    places: Rc<Cell<usize>>,
+    still: Signal<Still>,
+    aside: Signal<bool>,
+    over: Signal<bool>,
+}
+
+impl Drop for Placed {
+    fn drop(&mut self) {
+        self.places.set(self.places.get() - 1);
+        // The next one to show is not this one.
+        if self.places.get() == 0 {
+            self.aside.set(false);
+            self.over.set(false);
+            self.still.set(Still::Live);
+        }
+    }
+}
+
 pub struct Sheet {
     web: WebView,
     served: Rc<RefCell<Served>>,
@@ -347,7 +406,15 @@ pub struct Sheet {
     /// Whether the page itself is out of sight, for its image to be blurred:
     /// zgx draws what is over a page of WebView2 apart, and sharp.
     aside: Signal<bool>,
-    began: Rc<Cell<Option<std::time::Instant>>>,
+    /// Whether its image is over the page that comes back, and not only under.
+    over: Signal<bool>,
+    /// How many places it has in the window: two at most, from a mail to the next.
+    places: Rc<Cell<usize>>,
+    /// Its image, asked for ahead.
+    ahead: RefCell<Option<Rc<Shot>>>,
+    covering: Rc<Cell<bool>>,
+    freezing: Rc<Cell<bool>>,
+    began: Rc<Cell<Option<Instant>>>,
     _heard: WebViewSubscription,
 }
 
@@ -388,7 +455,7 @@ impl Sheet {
             false
         }));
         let (drawn, broken) = (runtime.signal(0), runtime.signal(false));
-        let began: Rc<Cell<Option<std::time::Instant>>> = Rc::default();
+        let began: Rc<Cell<Option<Instant>>> = Rc::default();
         let heard = web.on_event(with!([served, drawn, broken, began] move |event| {
             let WebViewEvent::NavigationFinished { url } = event else { return };
             let served = served.borrow();
@@ -412,6 +479,11 @@ impl Sheet {
             broken,
             still: runtime.signal(Still::Live),
             aside: runtime.signal(false),
+            over: runtime.signal(false),
+            places: Rc::default(),
+            ahead: RefCell::default(),
+            covering: Rc::default(),
+            freezing: Rc::default(),
             began,
             _heard: heard,
         }
@@ -449,7 +521,7 @@ impl Sheet {
         let number = self.served.borrow().number + 1;
         *self.served.borrow_mut() = Served { number, content: Some(content), images, original };
         self.original.set(original);
-        self.began.set(Some(std::time::Instant::now()));
+        self.began.set(Some(Instant::now()));
         self.wanted.set(number);
         self.held.set(held);
         self.web.load_url(self.served.borrow().start());
@@ -467,6 +539,11 @@ impl Sheet {
         self.wanted.get() == self.drawn.get()
     }
 
+    /// Whether its image shows in its place.
+    pub fn is_image(&self) -> bool {
+        self.still.with_untracked(|still| *still != Still::Live)
+    }
+
     /// Whether the mouse is over the page.
     #[allow(dead_code)]
     pub fn is_pointed(&self) -> bool {
@@ -481,16 +558,101 @@ impl Sheet {
         })
     }
 
+    /// The page has its place in the window, until what this gives is dropped.
+    pub fn placed(&self) -> impl Drop + 'static {
+        self.places.set(self.places.get() + 1);
+        let (still, aside, over) = (self.still.clone(), self.aside.clone(), self.over.clone());
+        Placed { places: self.places.clone(), still, aside, over }
+    }
+
+    /// Whether the page itself shows, with nothing in its place.
+    fn is_bare(&self) -> bool {
+        self.places.get() > 0 && !self.is_image()
+    }
+
+    fn shoot(&self) -> Rc<Shot> {
+        let shot = Rc::new(Shot {
+            number: self.served.borrow().number,
+            began: Instant::now(),
+            image: RefCell::default(),
+            waiting: RefCell::default(),
+        });
+        let asked = shot.clone();
+        self.web.snapshot(SnapshotArea::Visible, move |image| {
+            let took = asked.began.elapsed().as_millis();
+            measure(&match &image {
+                Ok(_) => format!("image de la page : {took} ms\n"),
+                Err(error) => format!("pas d'image de la page : {error}\n"),
+            });
+            *asked.image.borrow_mut() = Some(image.map_or(Still::Hidden, Still::Image));
+            if let Some(waiting) = asked.waiting.take() {
+                waiting.wake();
+            }
+        });
+        shot
+    }
+
+    /// Asks for the image of the page ahead of `cover`: the button is pressed.
+    pub fn prepare(&self) {
+        if self.is_bare() {
+            *self.ahead.borrow_mut() = Some(self.shoot());
+        }
+    }
+
+    /// Puts the image of the page in its place, then goes on. Reading that
+    /// image holds the window up, so nothing may move before. Goes on at once
+    /// without a page, and without its image if that is too long to come.
+    pub fn cover(&self, then: impl FnOnce() + 'static) {
+        if !self.is_bare() {
+            return then();
+        }
+        if self.covering.replace(true) {
+            return;
+        }
+        let number = self.served.borrow().number;
+        let ahead = self.ahead.take().filter(|shot| shot.number == number && shot.began.elapsed() < FRESH);
+        let shot = ahead.unwrap_or_else(|| self.shoot());
+        let (served, places, covering) = (self.served.clone(), self.places.clone(), self.covering.clone());
+        let (still, aside) = (self.still.clone(), self.aside.clone());
+        self.tasks.spawn(async move {
+            let is_same = || places.get() > 0 && served.borrow().number == number;
+            if let Some(image) = shot.image(LONGEST_WAIT).await.filter(|_| is_same()) {
+                still.set(image);
+                // Under the page before the page goes: no gap between the two.
+                zgx::timer::sleep(*SHOWN_IN).await;
+                if is_same() {
+                    aside.set(true);
+                } else {
+                    still.set(Still::Live);
+                }
+            }
+            covering.set(false);
+            then();
+        });
+    }
+
     /// Has the image of the page show in its place, while `needed` holds.
     pub fn freeze(&self, needed: impl Fn() -> bool + 'static) {
+        // There already, from `cover`, or not gone since the last time.
+        if self.is_image() {
+            self.aside.set(true);
+            return;
+        }
+        if self.freezing.replace(true) {
+            return;
+        }
+        let (shot, freezing) = (self.shoot(), self.freezing.clone());
         let (still, aside) = (self.still.clone(), self.aside.clone());
-        self.web.snapshot(SnapshotArea::Visible, move |image| {
+        self.tasks.spawn(async move {
+            let image = shot.image(PATIENCE).await;
+            freezing.set(false);
             // It takes a moment: the settings may be closed already.
+            if !needed() {
+                return;
+            }
+            still.set(image.unwrap_or(Still::Hidden));
+            zgx::timer::sleep(*SHOWN_IN).await;
             if needed() {
-                if let Err(error) = &image {
-                    measure(&format!("pas d'image de la page : {error}\n"));
-                }
-                still.set(image.map_or(Still::Hidden, Still::Image));
                 aside.set(true);
             }
         });
@@ -498,15 +660,17 @@ impl Sheet {
 
     /// The page comes back under its image, which then goes.
     pub fn thaw(&self) {
-        if !self.aside.set(false) {
-            self.still.set(Still::Live);
+        self.over.set(self.is_image());
+        self.aside.set(false);
+        if !self.is_image() {
             return;
         }
-        let (still, aside) = (self.still.clone(), self.aside.clone());
+        let (still, aside, over) = (self.still.clone(), self.aside.clone(), self.over.clone());
         self.tasks.spawn(async move {
             zgx::timer::sleep(BACK_IN).await;
             if !aside.with_untracked(|aside| *aside) {
                 still.set(Still::Live);
+                over.set(false);
             }
         });
     }
@@ -521,22 +685,28 @@ impl Sheet {
         );
         // Empty, it is still over the page: the pointer goes through it.
         let cover = cover.w_full().h_full().pointer_events(false);
-        let still = self.still.clone();
-        let still = switch_or_none(
-            move || still.get(),
-            |still, _| match still {
-                Still::Live => None,
-                Still::Image(page) => Some(image("Le mail", page).w_full().h_full().object_fit(ObjectFit::Fill)),
-                Still::Hidden => Some(div().w_full().h_full().bg(BACKGROUND)),
-            },
-        );
-        let still = still.w_full().h_full().pointer_events(false);
+        // Windows shows the page, and what is over it, apart from the rest of
+        // the window: an image that waits under it is there the moment it goes.
+        let image_if = |shows: Rc<dyn Fn() -> bool>| {
+            let still = self.still.clone();
+            let image = switch_or_none(
+                move || if shows() { still.get() } else { Still::Live },
+                |still, _| match still {
+                    Still::Live => None,
+                    Still::Image(page) => Some(image("Le mail", page).w_full().h_full().object_fit(ObjectFit::Fill)),
+                    Still::Hidden => Some(div().w_full().h_full().bg(BACKGROUND)),
+                },
+            );
+            image.w_full().h_full().pointer_events(false)
+        };
+        let over = self.over.clone();
+        let (under, over) = (image_if(Rc::new(|| true)), image_if(Rc::new(move || over.get())));
         let (aside, web) = (self.aside.clone(), self.web.clone());
         // Taken away, not faded: as long as it has a place, what is over it is
         // drawn apart.
         let page =
             switch_or_none(move || aside.get(), move |aside, _| (!aside).then(|| web_view(&web).w_full().h_full()));
-        overlay().child(page.w_full().h_full()).child(cover).child(still)
+        overlay().child(under).child(page.w_full().h_full()).child(cover).child(over)
     }
 
     /// Where the link under the pointer leads.
@@ -547,8 +717,8 @@ impl Sheet {
     }
 }
 
-/// For the trials on Windows: how long pages take.
-fn measure(line: &str) {
+/// For the trials on Windows: how long pages take, and what the blur is over.
+pub fn measure(line: &str) {
     use std::io::Write;
     let Some(file) = std::env::var_os("MAIL_MESURE") else { return };
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
@@ -559,7 +729,11 @@ fn measure(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation::tests::{message, opened};
+    use crate::{
+        app::Settings,
+        conversation::tests::{message, opened},
+        trial::Trial,
+    };
     use mail_data::Picture;
 
     fn served(remote: bool) -> Served {
@@ -572,6 +746,61 @@ mod tests {
             lying: vec!["https://p.example/".into()],
         };
         Served { number: 3, content: Some(Content::Mail(Arc::new(page))), images: vec![remote], original: false }
+    }
+
+    #[test]
+    fn the_settings_open_once_the_page_has_its_image() {
+        let here = Trial::new();
+        let app = &here.app;
+        let is_open = || app.settings.with_untracked(Option::is_some);
+        // No page: at once.
+        app.open_settings(Settings::Accounts);
+        assert!(is_open() && !app.sheet.is_image());
+        app.settings.set(None);
+        // Without WebView2 there is no image: the page goes all the same.
+        let place = app.sheet.placed();
+        app.open_settings(Settings::Accounts);
+        assert!(!is_open());
+        here.until("réglages ouverts", is_open);
+        assert!(app.sheet.is_image() && app.sheet.aside.with_untracked(|aside| *aside));
+        app.sheet.thaw();
+        here.until("page de retour", || !app.sheet.is_image());
+        // Another mail in between: the image would not be of it.
+        app.settings.set(None);
+        app.open_settings(Settings::Accounts);
+        app.sheet.served.borrow_mut().number += 1;
+        here.until("réglages ouverts", is_open);
+        assert!(!app.sheet.is_image());
+        // Gone behind the settings, it leaves nothing to the next one.
+        app.sheet.freeze(|| true);
+        here.until("page retirée", || app.sheet.aside.with_untracked(|aside| *aside));
+        drop(place);
+        assert!(!app.sheet.is_image() && !app.sheet.aside.with_untracked(|aside| *aside));
+    }
+
+    #[test]
+    fn an_image_too_long_to_come_is_not_waited_for() {
+        let here = Trial::new();
+        let shot = || {
+            let (image, waiting) = (RefCell::default(), RefCell::default());
+            Rc::new(Shot { number: 0, began: Instant::now(), image, waiting })
+        };
+        let given = |shot: &Rc<Shot>, most| {
+            let (shot, given) = (shot.clone(), Rc::new(RefCell::new(None)));
+            here.app.tasks.spawn(with!([given] async move { *given.borrow_mut() = Some(shot.image(most).await) }));
+            given
+        };
+        let late = given(&shot(), Duration::from_millis(10));
+        here.until("fin de l'attente", || late.borrow().is_some());
+        assert!(late.take().flatten().is_none());
+        let coming = shot();
+        let came = given(&coming, Duration::from_secs(60));
+        here.go_on(Duration::from_millis(20));
+        assert!(came.borrow().is_none());
+        *coming.image.borrow_mut() = Some(Still::Hidden);
+        coming.waiting.take().unwrap().wake();
+        here.until("image", || came.borrow().is_some());
+        assert!(came.take().flatten() == Some(Still::Hidden));
     }
 
     fn get(url: &str) -> SchemeRequest {
